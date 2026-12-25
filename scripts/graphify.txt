@@ -1,0 +1,87 @@
+# Graphify and what it needs, each version fixed and checked by its hash.
+graphifyy==0.9.133 \
+    --hash=sha256:ad28346253898d79d75c36bd7a9ec8090482e5a01dc3683bcc3076f43a20b662
+networkx==3.7 \
+    --hash=sha256:e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0
+numpy==2.5.5 \
+    --hash=sha256:20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710 \
+    --hash=sha256:410eab02c6718cb42d06ccbb8604659f3522d2ce06ae70cacd5042092659f5af \
+    --hash=sha256:84dfb1611993a3525b250c955b1e2ebab6ce0ed36e4ab4dd5746432dd362fb5d \
+    --hash=sha256:919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30 \
+    --hash=sha256:ae9cfe4e985139c5f2db69d4310de7348bd0abc02cfdc06991c4419065f6fdca \
+    --hash=sha256:e0608d1585557b68dcb6a70a41654f7536567960afad79d91752d2863b242b68
+PyYAML==6.0.5 \
+    --hash=sha256:062fea43a552b0ffbf93d8da953736ec9968bae79439e54aefb697e13fd5d954 \
+    --hash=sha256:0ca525bb8f626a083c253ec7ce5ab1df26e9452055511fab49b936b080a012fd \
+    --hash=sha256:141dbb7ddd9207ca020721adc8e4ab8ace1e05303a9c92d0d22f1a40201d30e1 \
+    --hash=sha256:3070a496f8da53a60a49c809704bb9114f12ddada9eac7c5adabf7b41dd62230 \
+    --hash=sha256:7a96540ef91a14000deb0c261d0cd4e4c8c68615bcee32fbfbcdf3a61cee7b89 \
+    --hash=sha256:bcc5c900edf28be86ef0062dd9f5e84502f2de0172d61cf8f8465cb1b4bad4be \
+    --hash=sha256:e5e6d932c47ac683ea3d13749264b9d79595bf0dc0bf8d978fb118f10c6b9f32 \
+    --hash=sha256:f570b8a68c24563f835c398a63114daabc93edac6d96500018bf944ebe6b3e17
+RapidFuzz==4.0.1 \
+    --hash=sha256:049ee179ce8524bbaf27fbabbfcb79931a43e6f09199a271f8437a198103587f \
+    --hash=sha256:107f75627780ab28f67112eb0303894334a62a4061dd9ecbacaf6d8ea36fe2d4 \
+    --hash=sha256:2b132d5c5897e62c7b6016fc40df47128debdbb0d83149e89a1bdfe9eecaedda \
+    --hash=sha256:5d0cf2006f62bc0ae130923ec21ad0809f556ad195f485f251cd221caab59de5 \
+    --hash=sha256:7eba70f5ddf5b2d8074a6332fea38a70ed4e244821f6dda4745ca417cd11b399 \
+    --hash=sha256:ab6a03146411f100176a2b3bfaa7eb2b5ad429738f36f72a1a7f2bc850f270a9 \
+    --hash=sha256:e2b762c7cb3e73c1cecc3234ae1138b562fa2a0ae3dc5ecbf01901a98f5ac101 \
+    --hash=sha256:e61549c123c965e795e6f13be5b47a99c20910bc19c1064433a7d9afcfcb9bbf \
+    --hash=sha256:fbd24a5401095d25a24de48797d675b1771b178b5c708f0e133b23896348d3d1
+tree-sitter==0.25.2 \
+    --hash=sha256:463c032bd02052d934daa5f45d183e0521ceb783c2548501cf034b0beba92c9b \
+    --hash=sha256:4973b718fcadfb04e59e746abfbb0288694159c6aeecd2add59320c03368c721 \
+    --hash=sha256:56ac6602c7d09c2c507c55e58dc7026b8988e0475bd0002f8a386cce5e8e8adc \
+    --hash=sha256:6d0302550bbe4620a5dc7649517c4409d74ef18558276ce758419cf09e578897 \
+    --hash=sha256:7712335855b2307a21ae86efe949c76be36c6068d76df34faa27ce9ee40ff444
+tree-sitter-bash==0.25.1 \
+    --hash=sha256:52a6802d9218f86278aa3e8b459c3abdad67eed0fde1f9f13aca5b6c634217a6
+tree-sitter-c==0.24.2 \
+    --hash=sha256:abb549225091f7b25df2dd3a0143ece6e208f7055d8bcb4700b41ee79b9ef1e1
+tree-sitter-c-sharp==0.24.0 \
+    --hash=sha256:f23bfec0bb3dd7b5bc1387255a0d4c955878fb24df78135597d89e63d8295ffa
+tree-sitter-cpp==0.23.4 \
+    --hash=sha256:68606a45bea92669d155399e1239f771a7767d8683cd8f8e30e7d813107030ca
+tree-sitter-elixir==0.3.5 \
+    --hash=sha256:c0b5df229405d42ba5c94254d92e414b1f200be8422561d243ae5b3558e84f76
+tree-sitter-fortran==0.6.0 \
+    --hash=sha256:cccd5bce1cdebcf34d3a130ecf4944bc409ddc93096317e3249838ffdaf927eb
+tree-sitter-go==0.25.0 \
+    --hash=sha256:30d4ada57a223dfc2c32d942f44d284d40f3d1215ddcf108f96807fd36d53022
+tree-sitter-groovy==0.1.2 \
+    --hash=sha256:bb8b20e2c92a18509ad3b830aeba9f5754778903e7dfd6999c3efb3c79c43d76
+tree-sitter-java==0.23.5 \
+    --hash=sha256:1ee45e790f8d31d416bc84a09dac2e2c6bc343e89b8a2e1d550513498eedfde7
+tree-sitter-javascript==0.25.0 \
+    --hash=sha256:e5ed840f5bd4a3f0272e441d19429b26eedc257abe5574c8546da6b556865e3c
+tree-sitter-json==0.24.8 \
+    --hash=sha256:e4849a03cd7197267b2688a4506a90a13568a8e0e8588080bd0212fcb38974e3
+tree-sitter-julia==0.23.1 \
+    --hash=sha256:13031aa4c9ac7d0665aa3ecd9fbc6f9c6afd601c68f6ae67a8eeaca01465aeed
+tree-sitter-kotlin==1.1.0 \
+    --hash=sha256:d4d3f330f515ba8b91da04a5335eb9ff3ce071c7b7855958912f2560f6e14976
+tree-sitter-lua==0.5.0 \
+    --hash=sha256:ace3dd61218124ee08410a55601cb5fbbb00be3ee004b30e705cef9ef25165a9
+tree-sitter-objc==3.0.2 \
+    --hash=sha256:f3c93e991a86e96b8996cc735a4b31b38c65820913bf5a96904d07a51a8d9423
+tree-sitter-php==0.24.1 \
+    --hash=sha256:1a1b65b72a8410d421f914ee13d38fd546a94d01cb834f69b27c78ba7589a5b5
+tree-sitter-powershell==0.26.4 \
+    --hash=sha256:702eadf70ec8b1fd0bbf9b4169ed58f0ee0bcab333e5103e97c0f562be299088
+tree-sitter-python==0.25.0 \
+    --hash=sha256:9bcde33f18792de54ee579b00e1b4fe186b7926825444766f849bf7181793a76
+tree-sitter-ruby==0.23.1 \
+    --hash=sha256:02e2c19ebefe29226c14aa63e11e291d990f5b5c20a99940ab6e7eda44e744e5
+tree-sitter-rust==0.24.2 \
+    --hash=sha256:4529c125d928882ddfb879fdc6bc0704913261ecc078b6fa7902559e0daf200d
+tree-sitter-scala==0.26.15 \
+    --hash=sha256:39a5bc6fbbf1dce4d90a46c4c25c53e42dc3ef913921c726f1ea309fde60315a
+tree-sitter-swift==0.7.4 \
+    --hash=sha256:6edfdeff86d842e7ee54f2a5d77dad9b6d9cc8b9f1ae0342e1c4349c44348803
+tree-sitter-typescript==0.23.2 \
+    --hash=sha256:3f730b66396bc3e11811e4465c41ee45d9e9edd6de355a58bbbc49fa770da8f9
+tree-sitter-verilog==1.0.3 \
+    --hash=sha256:da82da153a8d515941da26d84d51b6b79d0fe42d0a0de19845562c3b1dd091c1
+tree-sitter-zig==1.1.2 \
+    --hash=sha256:7b94f00a0e69231ac4ebf0aa763734b9b5637e0ff13634ebfe6d13fadece71e9

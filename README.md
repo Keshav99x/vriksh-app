@@ -1,0 +1,124 @@
+# Vriksh
+
+**V**ersatile **R**untime **I**ntegrating **K**nowledge, **S**kills & **H**istory.
+
+One Windows app for using Claude Code, Codex, OpenCode and Grok Build (formerly Cursor) side by side. It is written in Rust and runs
+the official command-line programs with your own sign-ins.
+
+![A chat asking for approval](docs/screenshots/look-approval.png)
+
+## Get it
+
+You need Windows 10 or 11 (64-bit) and an account for at least one of the agents. OpenCode also has free models without an account.
+
+1. Download **Vriksh.zip** from the [newest release](https://github.com/Keshav99x/vriksh-app/releases/latest).
+2. Unpack it where it can stay, such as `C:\`. There is no installer.
+3. Open `Vriksh.exe` in the folder. Windows may say that it does not know the app, because it is new and not signed. If you trust it, click **More info**, then **Run anyway**.
+4. Click **Add agent** and pick one. Vriksh looks for it on your PC, or downloads it from its maker after you say yes.
+5. Sign in. This happens on the agent's own page, and Vriksh never sees your password.
+6. Choose a project folder and write a message.
+
+![The first start](docs/screenshots/first-start.png)
+
+**Good to know**
+
+- This is an early version. Agents can change files and run commands. Vriksh asks first, so read the question before you click **Allow**.
+- Your messages use the limits of your own accounts.
+- The browser for agents needs [Node.js 20 or newer](https://nodejs.org) and Edge or Chrome. Without it, everything else works.
+- If Windows does not let Vriksh write in a folder such as Documents, allow `Vriksh.exe` in Windows Security > Virus & threat
+  protection > Manage ransomware protection > Allow an app through Controlled folder access.
+
+**Search and code map.** With **Search in this project** in the **•••** menu, agents find things in your PDFs and long texts by meaning, and get a map
+of your code. Both run on your PC, without a graphics card. They need extra files once:
+
+1. For the code map, install [Python 3.12](https://www.python.org/downloads/windows/). The search in documents works without it.
+2. Open PowerShell in the Vriksh folder and run `powershell -ExecutionPolicy Bypass -File scripts\get-tools.ps1`. It loads about 60 MB.
+
+**Voice dictation** needs a PC with an NVIDIA card and about 1.5 GB: run `scripts\get-whisper.ps1` in the same way.
+
+**A new version:** close Vriksh and replace `Vriksh.exe` with the new one. Your chats stay.
+
+**Where your data is:** on your PC only, in `%LOCALAPPDATA%\Vriksh`, in `.vriksh` in your user folder, and in the notes of each project.
+Vriksh has no server and collects nothing. What you write goes to the agent that you picked. To remove Vriksh, delete `Vriksh.exe` and these folders.
+
+## What it does
+
+- Find past chats on the left and active chats on the right. Drag either sidebar edge to resize, or use its title bar toggle to hide it. Right-click a chat to pin it.
+- Make projects with the plus beside **Projects**: a name, one or more folders, and a primary one where agents work. Point at a project to start a chat in it or to change it.
+- Each active chat has its own agent, model, effort, approval mode and project folder. Chats can work at the same time.
+- Press **Shift+Enter** for a new line and **Enter** to send. The send button turns into Stop while an agent works.
+- The model and effort lists show real names. A new chat takes the ones you last chose for that agent.
+- The ring beside the model shows how much of the limits is used. Click it for each limit, when it starts again, and the tokens of this chat.
+- Each account is kept apart, and shows who is signed in. The app never switches between accounts by itself.
+- The agent asks before it acts unless you choose another mode.
+- Use **+** for files or slash commands. Pictures are saved in the project's `pasted-images` folder. Other files are added to the draft by path.
+- The microphone transcribes locally with Whisper. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats discards unfinished dictation.
+- Press the middle mouse button in a chat and move the pointer up or down to scroll. The farther, the faster.
+- Point at a chat on the left for its full name and the day it was last used.
+- Stop ends the agent and everything it started. The next message carries on the same chat.
+- Switch agents below the message box, including at a limit. The chat keeps its history. The next message shares recent context with the agent you chose.
+- Agents can ask each other for help. You are asked each time, or you set a chat to automatic.
+- Like or dislike a reply, and the agent learns it with your next message. How a liked result was made is saved as a recipe.
+- Point at your own message to copy it, or to change it and send it again.
+- Turn on **Search in this project** in the title bar’s **•••** menu, and agents can search its PDFs, long texts and code on
+  your PC.
+- Every agent can use a browser by itself when a task needs a website, and you watch in a small live picture. Click it to make it large,
+  look at any of its tabs, and press **Take over** to click and type yourself, for example to sign in. Sign-ins stay for the next time.
+  When a file is downloaded, Vriksh asks where it goes. It asks before anything is bought, sent or deleted. The browser is the Edge or
+  Chrome of this PC with a profile of its own, and needs Node.js 20 or newer. Vriksh asks before it gets Playwright (3.3 MB).
+- Private notes such as `project.md` stay out of the Git repository of a project by themselves.
+- Add MCP servers and skills once for all agents in **Settings > Tools**, and switch them on for a chat or a project. Vriksh shows the whole
+  command before a server runs for the first time, asks before each use, and keeps keys in the Credential Manager of Windows. **Add Blender** has the steps for Blender.
+- `project.md` in each project is kept up to date when something is worth saving, in labelled sections. Agents get only the part they need.
+- Change the agent in the middle of a chat, and the new one gets what matters: your messages, the answers, the changed files and what failed. It can look up the rest.
+- What looks like a password or key in the steps of an agent is hidden. Not everything can be found, so still take care where you put keys.
+- Vriksh also has a memory of all projects, in the folder `.vriksh` of your Windows user. `about-me.md` holds your rules for every
+  project, and each new conversation gets it. Nothing goes in without your click. The other projects are only looked up when an agent
+  needs them. What a task saved can be taken back with **Undo**. Open, edit or clear it all in **Settings > Memory**, and keep a project
+  out of it in its settings.
+
+![The limits and the tokens of a chat](docs/screenshots/usage-box.png)
+
+![Projects and the settings of one](docs/screenshots/projects-settings-wide-150.png)
+
+![Models with their numbers](docs/screenshots/look-menu.png)
+
+![The memory of all projects](docs/screenshots/memory-page-wide-150.png)
+
+![Asked before something is remembered](docs/screenshots/memory-card-wide-150.png)
+
+![Tools for all agents](docs/screenshots/tools-servers-wide-150.png)
+
+![Asked before a tool is used](docs/screenshots/tools-call-wide-150.png)
+
+![The browser of a chat](docs/screenshots/browser-small-wide.png)
+
+![Taking over the browser](docs/screenshots/browser-taken-wide.png)
+
+![Asked where a file goes](docs/screenshots/browser-file-asked-wide.png)
+
+![One agent asks for another](docs/screenshots/calls.png)
+
+![Search is on for this project](docs/screenshots/search.png)
+
+![A key is hidden until you want to see it](docs/screenshots/key-hidden-150.png)
+
+## What changed
+
+Every version, back to the first one, is in the [changelog](CHANGELOG.md). It was called CombiAgent before 0.9.0.
+
+## For developers
+
+- Build it on Windows with [Rust](https://rustup.rs): `powershell -ExecutionPolicy Bypass -File scripts/build.ps1`. It puts `Vriksh.exe` in this folder.
+  A later version waits in the folder `update` and goes in at the next start.
+- `scripts/get-claude.ps1` and `scripts/get-codex.ps1` get a fixed version of these agents for this app only.
+- `cargo test --workspace` runs the tests. They use no agent limits. `vriksh-probe` and the `live_window` example talk to the real agents and use a little.
+- The `Vriksh.exe` of a release is built by [GitHub](.github/workflows/release.yml) from the code of its tag.
+- [Decisions and known pitfalls](docs/decisions.md) · [Connection test](docs/connection-test.md)
+
+## License
+
+The code can be read here, but no license is given for it yet, so all rights stay with the author. The parts made by others are in
+[THIRD-PARTY.md](THIRD-PARTY.md).
+
+Vriksh is a private project. It is not made, checked or supported by Anthropic, OpenAI, xAI, Anomaly or Microsoft. Their names belong to them.

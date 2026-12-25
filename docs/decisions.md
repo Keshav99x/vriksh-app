@@ -1,0 +1,399 @@
+# Decisions
+
+## The window is drawn with egui
+
+The choice was between extending the Direct2D drawing code of Task Manager and using a Rust toolkit.
+
+| Needed | Direct2D code | egui 0.38 |
+| --- | --- | --- |
+| Selecting and copying across messages | would have to be written | built in, tested |
+| Text input with IME | would have to be written | built in, IME not tested |
+| Markdown, tables, code colours | would have to be written | `egui_commonmark` |
+| Streaming and long chats | would have to be written | 600 messages: about 5 ms a frame in a debug build |
+| Glass look | already there | own blurred copy of the desktop picture, see below |
+
+Rust has not fallen short so far, so there is no web screen.
+
+### The look
+
+Dark neutral glass over the blurred desktop, after the control centre of phones and the ideas of Apple's Liquid Glass. All colour comes from the desktop picture. Amber and red are kept for warnings and errors.
+
+Three ways to get the blur were tried on a real screen:
+
+| Way | Result |
+| --- | --- |
+| Windows acrylic (`DWMSBT_TRANSIENTWINDOW`) | shows what is behind the window, but mixes in grey; Windows makes it plain when the window is not in use |
+| `Windows.UI.Composition` with the host backdrop | strong colours, but Windows draws it over the app's own content, so it would need a second window that follows the first |
+| **Own blur of the desktop picture** | strong colours, also without focus and when maximised. It shows the desktop, not other windows |
+
+- The picture is blurred once, on a small copy, and again only when the desktop, the screens or a Windows setting
+  change. Nothing runs in between, except that a slideshow is looked at every 20 seconds.
+- If the picture is missing or cannot be read, the copy that Windows keeps is used, else the desktop's own colour.
+- The lighter the desktop, the more light is taken away, so white text can be read over a white one. A test tries 125
+  colours in all strengths and asks for a contrast of 4.5 at least.
+- **Glass strength** (clear, normal, solid) is the only setting. It is solid by itself when Windows has transparency
+  off, or while the battery saver is on.
+- Another test looks for hues in every colour that egui uses, so a new version of it cannot bring one back.
+- `cargo run --release --example look <folder>` draws the pictures with a made-up project.
+
+![The main window](screenshots/look-main.png)
+
+### Known pitfalls
+
+- **Selection covers drawn messages only.** Messages far outside the view are not drawn, so a selection
+  that runs over many screens can miss some. Each reply also has a Copy button.
+- **A drawing fault can still close the app.** Broken agent messages are caught, but in one test a fault
+  inside egui's own drawing ended the program in spite of the guard. Chats are saved as they arrive.
+- **No video inside the window.** Videos have to be opened in another program.
+- **IME:** Plain Enter sends the message. Shift+Enter inserts a line break. Whether Enter only confirms a word while an IME is open is untested.
+
+## Agents
+
+- **The official programs do the work.** Vriksh starts them and talks to them. It never reads, copies
+  or stores a sign-in.
+- **Codex accounts are separate folders.** Codex 1 uses the normal Codex folder. Codex 2 and 3 have their
+  own under Vriksh's data folder. The app never changes account by itself.
+- **Stop ends the agent's whole process tree.** Codex otherwise leaves its command running. The next
+  message resumes the conversation.
+- **Its own Codex.** An older Codex can be refused the newer models. A copy in `tools/` is taken first,
+  then one that **Add agent** got, then the Codex on `PATH`. An installed one is never changed.
+- **Codex's sandbox.** The app starts Codex with `windows.sandbox="mxc"`, for its own runs only. It needs no
+  extra Windows accounts and no admin prompt. The older "elevated" sandbox could not always be set
+  up. The likely reason is another program that has registered itself as owner of its accounts.
+  Checked with 0.180.0: writing in the project works; writing elsewhere, writing in read-only mode and going
+  online are blocked; ending Codex ends its command. If `mxc` does not work, the app says so and asks.
+  Nothing runs without a sandbox unless the user allows that step or turns off all checks.
+- **A new agent version gives a warning, not a block.**
+
+## Accounts and models
+
+- **Signing in needs no project.** Codex then runs in the empty folder `sign-in` of the app's data folder, only for
+  its account. No conversation is opened there and no prompt is sent.
+- **The sign-in page** opens in the usual browser, and its link can be copied for another browser profile. The link
+  is kept in memory only.
+- **Signing out** asks first and goes through Codex's own `account/logout`, for that account's folder only. For
+  Codex 1 that is the usual folder, so other programs that use it are signed out too, and the question says so.
+- **When Codex answers 401**, the sign-in card is shown and the text goes back to the message box.
+- **Model numbers** come from what each agent reports, never from a list in the app. Claude Code tells its models in
+  `initialize`, and the one its settings pick in `get_settings`. Both work without a prompt.
+- **Only real models and efforts are listed.** There was an entry "Usual" for what the agent uses when nothing is picked. Now the app asks the
+  agent for it and keeps its real name in the chat, so that a later change of the agent's own setting does not move an old chat to another model.
+  A new chat takes the model and effort that were last chosen for that agent.
+- **Claude Code** comes from the app's own `tools` folder when it is there (`scripts/get-claude.ps1`, one fixed
+  version, checked), else from the PC. Its auto-update is off for the processes this app starts only.
+- **Two versions share one set of settings.** 2.1.358 and 2.1.212 were started in turn on one PC. `settings.json`
+  stayed the same. In `.claude.json` only saved lists, costs and a version mark changed, and both still started
+  signed in. The older one leaves its saved list of models behind, so the newer one may show a shorter list
+  the first time after it.
+- **Skills:** newer versions mark what comes with Claude Code as built in. Those are listed after the user's own.
+  Controls for the terminal window, such as `/model`, are left out because the app has its own.
+
+## At a limit
+
+The chat pauses and asks who should carry on. Switching accounts or agents leaves the history and draft in
+the same chat. A divider records the switch. The old agent disconnects and the new one starts with its
+usual approval checks. Only the next send includes the handover and the start described under project.md.
+The app keeps the full saved chat locally.
+
+**The handover** (`tab/handover.rs`) follows fixed rules, without a model, in at most about 5,200 bytes (1,500 tokens):
+
+- The user's messages are kept word for word. When there is not room for all, the first and the newest stay, and those between are shortened.
+- Of each reply only the last message, which is the answer. The newest one gets the most room, older ones are shortened. Agents do not mark their
+  last message in the same way, so it is simply the last text before the user writes again.
+- A reply that was stopped, failed or ended with a step keeps its last three messages, because they show where it stopped.
+- One line with the changed files and one with the commands that failed and did not work later. Both come from the steps, so files that
+  a command changed are not in it.
+- What the user asks now comes last, whole, and only once. Nothing is deleted.
+- `earlier_messages` (`earlier.rs`) reads the rest: only this chat, only reading, at most 3,600 bytes for each call. It is there only in a chat
+  that changed hands. Its description costs about 100 tokens.
+
+**Where it goes.** Codex gets Vriksh's part with `thread/inject_items`, just before the message, so the chat in the user's Codex account shows and
+is named after what they wrote. This was tried with the real Codex 0.180.0 against a stand-in for the model: it is sent once, and is still there
+after the conversation is opened again. A version without it gets everything in one message. It is not put into `developerInstructions`: they
+would have to be the same at each start, and text of a chat should not have the rank of instructions. OpenCode gets it as a part
+for the agent only (`audience: ["assistant"]`), which it does not show as the user's words. Claude Code has only its system prompt for that, which must be
+given again at each start, and nothing is known for Grok Build. Both get one message, as before.
+
+## Workspace and dictation
+
+The left sidebar lists saved conversations and projects. Search matches chat titles, project paths and
+message text locally in SQLite. The right sidebar shows running and idle chats. Each side remembers its
+own width and visibility. Account usage is shown only when reported by an agent during this run.
+
+The title bar uses a dark overlay. On the native Glow renderer, a reduced copy of the chat behind it
+is enlarged with linear filtering. Offscreen previews and solid mode use an opaque header.
+
+The microphone slides to the end and turns into the tick, and the plus turns into the cross, in 0.24 seconds. Both can be pressed at once where they
+are going to be. Escape discards a recording before it does anything else. The microphone starts only on a click. Audio stays in memory and is limited to five minutes per recording.
+A thread of its own holds the microphone, because a window that is minimised is not drawn. It also lets go when
+the window is minimised, as nobody sees then that it records, and when the PC sleeps. What was said is kept.
+The app sends mono 16 kHz PCM to a local whisper.cpp process over stdin. The result is editable before
+sending. Changing chats discards an unfinished recording or pending result.
+
+## The steps of an agent
+
+Steps that follow each other are one section, closed at first: "Running commands" with the present step, and later "Ran 8
+commands" with how many failed. Questions stay outside of it. A command is shown without the shell around it, and its
+details have all of it. Another agent that was asked keeps a card of its own, because its answer matters.
+
+## project.md
+
+Notes go into labelled sections between hidden markers, and only sections with something in them are made. Text outside
+them is the user's and is not changed. The Memory menu can undo the last change.
+
+**Only what is worth it is saved.** A plain question leaves nothing behind. Something is saved when files of the project
+changed in that turn, or when the agent says why it matters: the user decided something, something was learned, or the user
+asked for it. A liked result counts too. `changed.rs` compares the times of the files, because commands change files and no
+agent tells about that. It leaves out what tools make for themselves, and gives up after a quarter of a second. Then only
+the agent's own word about changed files counts. A file that another program changes in the meantime counts as well.
+
+**"Saved to project.md" opens** and shows the reason and the exact lines. Its Undo takes out only those lines.
+
+**A project.md that Vriksh did not make** is asked about once: add below, use `.vriksh/project.md` instead, or save
+nothing. The notes wait until the answer, which is kept for the project.
+
+If the page cannot be written, its notes wait in the app's own database and the chat says why. They are written
+when the user presses "Try again", when a later task ends, or when a chat of that project is opened again.
+Windows' "Controlled folder access" blocks unknown programs in folders such as Documents, and answers "file not
+found" (error 2) although the folder is there. The app tells the two apart.
+
+**Key facts** are named entries, such as "Website: ...", at most about 300 tokens together. A new value replaces only the entry with that name.
+**The current state** has one line for each of the last four chats, so that chats do not overwrite each other. Older ones go to `state-archive.md`.
+
+**Lasting wishes.** When a message sounds like one ("always", "from now on", "I prefer"), one sentence of 26 tokens reminds the agent to save it.
+A wish never changes what needs approval: that is only set in the window.
+
+**Few and short lines.** 30 in the log, 15 changes, 10 for what worked and 10 for what did not. Older ones go to an archive file. An agent can name a line
+that is outdated, and the new one takes its place. The user's own rules and wishes are never dropped for that.
+
+An agent does not read the whole page at the start. Vriksh puts the project's folders, the instructions, the
+preferences, the key facts and the current state in front of the first message, once per conversation and at most about 1,500
+tokens. The rest is only named. Instructions for the agent never change during a conversation, so it can keep
+them ready and they are not paid for again.
+
+## Projects
+
+A project is a name with one or more folders, saved in the app's database. Agents work in the primary folder and
+open the others only when the user asks. The others are not added as working folders, so the usual approvals stay.
+Removing a project removes only its line: files and chats stay. A chat also keeps its folder, so an older version
+still opens it. The database is copied once before the first change.
+
+## Recipes
+
+Liking a reply, or saying that it is good, makes the agent write down how the result was made:
+goal, sample, final settings, steps, style, and what was turned down and why. Each recipe is a file in the
+project's `recipes` folder with a link in `project.md`. Agents are told to open one only for a similar task.
+Undo moves the file to
+`.vriksh/removed` instead of deleting it.
+
+A recipe with the same title replaces the old one, which goes to `.vriksh/removed` too and comes back with Undo.
+
+## Hidden secrets
+
+`secrets.rs` looks for known forms of keys, for values behind words such as "password", and for long random words. In the steps of an agent they
+are replaced by `[hidden: 12 characters]` before the chat is saved. Older chats are covered in the window only, and what is stored stays as it was.
+The handover, `earlier_messages` and the notes are covered too. A question before a step says that something is hidden, and **Show** uncovers
+it, because nobody should allow what they cannot see. This goes by patterns, so it does not find everything. The user's own messages and
+the replies stay as they were written.
+
+## New versions
+
+A new version waits in the folder `update` beside the app, with its checksum. It goes in at the next start, never while Vriksh runs, and the
+window says that it is there. The chats are copied first. The new version has a minute to show its window. If it does not, the version and the chats from before
+come back, and the new one is kept as `did-not-start.exe`. Nothing is loaded from the internet. `scripts/build.ps1` puts a version there.
+
+## On other PCs
+
+- **No package from Microsoft.** The C runtime is inside the program (`.cargo/config.toml`), so it only needs what comes with Windows 10 and 11.
+- **Letters stand for the agents.** The makers' logos may not be passed on without their permission. A build with the feature
+  `own-logos` takes them from `crates/vriksh-app/icons/private`, which Git leaves out, and `scripts/build.ps1` does so when they are there.
+- **Nothing has to be installed first.** Without an agent the window offers to get one. Without Git, Node.js, Edge or Chrome, the search model or Whisper
+  only that part is missing, and the window says what it needs. The window itself needs OpenGL 2.
+
+## Agents asking each other
+
+The app offers each agent one tool, "ask another agent", over MCP.
+
+- **The user is asked every time.** A chat can be set to automatic. New chats always start with asking.
+- **One level.** The agent that helps does not get the tool.
+- **Checks stay on.** The helper starts in its own "Ask" mode, whatever the caller's mode is, and its questions
+  show in the same chat. A chat that may only look gets a helper that may only look.
+- **Stop ends the helper too.**
+- **No silent change of account.** At a limit the caller is told to leave the choice to the user. Once a Codex
+  account has run out in a chat, calls to any Codex account need a yes again, also when set to automatic.
+  The app forgets this when it is closed.
+- **This PC only.** The tool listens on 127.0.0.1. Every chat gets a new random token each time its agent
+  starts. The token is never logged or put on a command line. The agent, and so the commands it runs, can
+  read it, but it only opens that chat's own tool.
+
+## Search in a project
+
+One switch in the Memory menu, off for every project until the user turns it on. It gives every agent two
+tools that only look things up, so they need no approval: `search_documents` and `code_map`.
+Nothing is sent anywhere by the search itself. The passages that an agent finds become part of its
+conversation, like any file it reads.
+
+- **Documents.** PDFs, and text files of 4 KB or more. Each file is cut into passages, and
+  [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) (31 MB, MIT) turns them into vectors on
+  this PC, without a graphics card. Vectors and a word index are kept in `.vriksh/search.db`, with the
+  name of the model: another model makes the file again. The model is meant for English.
+- **Left out:** what Git ignores, hidden folders, `target`, `node_modules`, and files that look like they
+  hold keys or passwords. This is a guess by name and by common key formats, not a guarantee.
+- **Scans** have no text to search. The app names them. It does not read text from pictures.
+- **A process of its own** reads the files. A file that ends or blocks it is skipped after two tries.
+- **Code map.** [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.133, code only, with its AI
+  switched off and without the user's keys in its environment. Its `install` command and Git hooks are never
+  used. Its files are in `.vriksh/graph`.
+- **Updates** run after a task in which the agent used a tool, when a project is opened, and only for files
+  that changed.
+- **Git.** `.vriksh` (or `.combiagent` in older projects) holds a `.gitignore` of its own, so Git leaves the folder alone and the user's file is
+  not touched. If Git keeps files from it already, the app says what to do.
+- **Without the tools** the app works as before. `scripts/get-tools.ps1` gets both.
+
+## The name
+
+The app was called CombiAgent until 24 December 2026.
+
+- **The data folder is renamed, never copied,** because it holds sign-ins. It happens once, before the window opens, and
+  only when CombiAgent is closed and there is no Vriksh folder yet. Otherwise nothing is changed and Vriksh does not
+  start, because an empty list would look as if the chats were gone.
+- **A sign-in does not depend on the folder's name.** Codex keeps it in `auth.json` inside its folder, and Claude Code does
+  the same on Windows with a folder of its own. Codex set to use the Windows keyring would be different: its key is made
+  from the path.
+- **Codex lists its conversations with full paths.** After a move it says that there are none, so the app corrects the
+  path in `state_*.sqlite`. This was tried with Codex 0.180.0 and a made-up key.
+- **Projects keep what they have.** An existing `.combiagent` folder and the old markers in `project.md` stay in use. New
+  projects get `.vriksh`. Notes from an agent are read under both names.
+
+## Grok Build
+
+Cursor became Grok Build on 30 November 2026, so the new program is connected and not the old one.
+
+- **What it may do** is said when each conversation is opened (`yoloMode`, `autoMode`), both every time. Left out, the
+  user's default for the terminal would count.
+- **Plan mode** is chosen again before every message, because it leaves the mode when a plan is accepted. If that fails,
+  nothing is sent.
+- **Two of its answers are never given:** "always approve", which switches all checks off but calls itself a single yes, and
+  "always allow", which would count in every later chat of the project.
+- **Other agents' settings** are switched off. It can read rules, hooks, servers and even allow rules that were made for
+  Claude Code, Cursor and Codex. Its own memory is off too, because `project.md` is the memory.
+- **Signing in** happens with `grok login` in its own window. The app never sends `authenticate`: with an old sign-in that
+  can open a browser by itself.
+- **Who is signed in** is asked with the first step of the protocol (`initialize`), which costs nothing. The program has no
+  command for it. A word it does not know is a prompt: `grok whoami` opens the sign-in page, or uses the limit when somebody
+  is signed in. The real program showed this on 25 December 2026. It does not tell the address, so the app only says "Signed in".
+- **The download** is xAI's own package on registry.npmjs.org. The program in it is packed once more with Brotli, which
+  Windows cannot unpack, so `brotli-decompressor` is part of the app.
+- **No sandbox on Windows.** The window says so when it is added.
+- **Letters instead of a logo** in every version, as no permission for the logo was found.
+
+## The browser
+
+One browser on this PC for the agents of all chats, driven by Playwright 1.66.1. `browse.rs` decides what an agent may do,
+`browser.js` does it in a process of its own, and `app/browsing.rs` with `app/downloads.rs` is the part in the window.
+
+- **Every agent has it, in every mode, and there is no switch.** An agent opens it by itself when a task needs a website. It is one tool
+  with a `do` field and at most 1,200 characters (about 300 tokens), and a test keeps it so. How it works comes with the first answer.
+  The browser starts with its first use. If Playwright is missing, the card for it comes then, and the agent waits.
+- **Edge or Chrome of the PC, with a profile of its own** in `%LOCALAPPDATA%\Vriksh\browser`. The user's own profile is never used.
+  All chats share its sign-ins, and each has its own tabs.
+- **A pipe and no port.** Through an open debugging port any program on the PC could read every page and cookie.
+- **Sites on the internet open without a question.** Addresses on this PC or in the home network are asked about once in a chat, also when a
+  link or a redirect leads there, or a name on the internet that points home. Playwright follows redirects without a word, so the
+  script stops them itself before the other site is reached.
+- **What cannot be taken back is asked about**: buttons that look like buying, sending, deleting, allowing an app or sending a sign-in, by their
+  words. A link that only opens a sign-in page is not. In **No checks** they are not asked about on localhost, for trying out one's own app.
+  Words can be missed, so this is a help and no guarantee. Names in other alphabets count as serious.
+- **Passwords, codes and card numbers** are typed by the user only. Their fields are taken out of the text and covered in pictures.
+- **Page text is marked** as not from the user, because a page can hold instructions for an agent.
+- **A download asks for one thing: where.** A folder in the project that the agent names needs no question, except in a mode that only
+  looks. The name is cleaned, nothing is overwritten, the file carries the mark of Windows for files from the internet, and nothing is
+  opened or run. It waits in Vriksh's own folder until it is complete. Edge does not say when a connection breaks, so a
+  download without a new byte for 45 seconds counts as broken.
+- **Tabs.** The user can look at another tab while the agent goes on in its own. After taking over, the agent goes on where the user was.
+  A chat has at most 12. The pop-up of a sign-in is a tab too, and closing it leads back to the page that opened it.
+- **Sharp.** The large picture has one pixel for each of the screen: the page gets the size and the scale of its place, and a place below 1,024
+  points gets smaller points. The stream of Edge ignores the scale, so it only says that something changed, and the picture is
+  taken apart from it: up to 16 a second while something moves, and one without loss when it is still.
+- **Sign-ins stay, as in any browser.** Edge keeps its cookies itself, also those that end with a session, because it starts as
+  "go on where I was". Vriksh reads no cookie. It lets Edge close properly and waits up to 3 seconds for that. If the
+  PC goes off or Vriksh is killed, a sign-in of the last half minute can be lost. A site can still end a sign-in.
+- **A site that does not answer** is given up after 30 seconds. The time a question is open does not count.
+- **Taking over** stops the agent before its next step, and it sees nothing until the user gives back. Closing the picture or going to
+  another chat gives back too. What is typed goes through the pipe only and is kept nowhere.
+- **Uploads, scripts, the camera, the microphone, places and notifications** are not offered. Sites that refuse such a browser are not tricked.
+- **Everything ends with the app**, even when that is killed, because it is in the same job of Windows. The browser has no window.
+
+## Notes and Git
+
+`project.md`, `recipes` and `pasted-images` are the user's own notes. In a Git repository Vriksh writes them into `.git/info/exclude`, a list
+that Git keeps only on this PC, so no file of the project changes. A `project.md` that Vriksh did not make is left alone. What Git keeps
+already stays there, and the user is told once.
+
+## The memory of all projects
+
+`.vriksh` in the Windows user folder: `about-me.md`, `projects.md` and `projects\<name>.md`. `everywhere.rs` reads and writes it,
+`remember.rs` brings what a chat learned, and `memory_page.rs` is the page and the card.
+
+- **Only `about-me.md` goes out by itself**, once in a conversation and at most 2,080 bytes, about 600 tokens. When it is longer, the newest
+  lines go. Lines that the project's `project.md` has too are left out. Without any line nothing is sent.
+- **The rest is looked up** with one tool, `recall`: plain word matching, at most 2,750 bytes, about 800 tokens. The search model would need
+  a start of its own and is not on every PC. An agent only learns of the tool when there is another project to find.
+- **The cost** at three and a half letters a token: 174 for the instructions, 27 for the sentence about `recall` and 62 for the tool. The first
+  two come once. How often a tool's description is counted is up to the agent. `examples/look_memory.rs` prints them, and a test keeps the first two small.
+- **Facts about the user** are proposed when they ask for it, plain ones too. Unasked, only what stays true for months and helps in other
+  projects. Lines about the user also count in a project that is kept out. What looks private is not proposed, and the chat says so.
+- **Claude Code's own memory is off** in the processes that Vriksh starts (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), so that all agents share one.
+  Its settings, what it saved before and `CLAUDE.md` files are not touched.
+- **No extra prompt.** The app fills in name, folder and link. The agent adds a summary to its usual notes only when something important changed.
+- **A line for `about-me.md` is a question**, with the exact words. It waits in the app, also after a restart. After a no, the same line is asked about again only when the user brings it up.
+- **The user's words stay.** The app changes only its own lines, and Undo takes back only what that task wrote. The page does not write over a
+  file that was changed elsewhere without a second click.
+- **Nothing private:** lines that look like passwords, keys or mail addresses are not written, and names or tokens in a Git address are cut off. This goes by
+  patterns, so it is a help and no guarantee. What the user types into the page is not checked.
+- **A project that is kept out** is neither written nor found. What was known goes to `.vriksh\removed`, and comes back with it. It still gets `about-me.md`.
+- **A project that the user took out** comes back when something is learned in it, but not by its name alone.
+- **When Windows blocks the folder**, the notes wait in the app, as for `project.md`.
+- **Tests never use the real folder.** They name their own, and with `VRIKSH_DATA` set the folder is made in there.
+
+## Tools for all agents
+
+MCP servers and skills that the user adds once. `servers.rs`, `skills.rs` and `chosen.rs` in the core, `added.rs`, `keys.rs` and `tools_page.rs` in the app.
+
+- **Vriksh runs the servers itself** and passes their tools on through its own server `vriksh`. Otherwise each agent would need the server in its own
+  settings, would ask in its own way and would get the keys.
+- **One question for one use.** Vriksh's card has the server, the tool and the whole input. The agent's own question is left out for the server
+  `vriksh` only, and for nothing else.
+- **"Allow in this chat"** counts for one tool, and ends with the chat, a change of agent, another command, another description or other inputs. For tools that run
+  code the card says what it means. Whether a tool runs code is seen by its words, so this is a help and no guarantee. **No checks** does not ask. While an agent plans, the tools are not there.
+- **A server runs outside the sandbox of the agents**, with the rights of the user. The first run shows the whole command and asks. An exact version
+  belongs in the command, so that a newer one is a new question. Later starts of `uvx` and `npx` are told not to load anything.
+- **Off in a new chat**, because the descriptions are part of every message. The page counts about three and a half letters for a token. New or changed tools lose their tick until the user looks.
+- **Long answers** come in parts of 8,000 letters, and `read_more` gets the next. Pictures pass to agents that take them.
+- **Keys** are in the Credential Manager of Windows, the names in the database. No agent gets one. Their values are blanked in everything a server says, also in errors.
+- **What a server says is only data.** It cannot answer a card, turn a switch or add a server.
+- **Ends with the chat and the app**, in the same job of Windows as the agents. A crash, or a start that takes too long, ends with a message.
+- **Blender:** `mcp-for-blender` 2.7.0, one in the whole app, with `DISABLE_TELEMETRY=true`. Another chat is told who has it. Tools that load or make things online are not
+  ticked at first. If a Codex has a server for Blender in its own settings, it is left out in a chat with Vriksh's own. Its settings are never written.
+- **An address** goes through the `curl` of Windows. Signing in to a server over the web is not offered.
+- **Skills** are copied, and a removed one is moved to `removed-skills`. **Plugins** are made for one kind of agent, so their names are only shown.
+
+## Usage beside the model
+
+The ring of 20 dots shows the fuller limit of the account, and the box all of them. Each dot is 5%, and a dot fills by its area, so 1% can be seen.
+The colour goes along the colour wheel from blue at 0% over yellow at 70% to red from 90% on. The bars in the box do the same, each by its own limit. `usage.rs` in the core keeps them, `usage_box.rs` in the app draws them.
+
+- **Only what an agent reports.** Claude Code answers `get_usage` without a prompt, and Codex tells its limits by itself. OpenCode and Grok say
+  nothing, so the ring stays empty and the box says so. No sign-in file is read for it.
+- **The last numbers are kept** for each account with their time. A limit that has been reset since is left out.
+- **Tokens** are input, output and cache together, with the re-read part named. Claude Code and Codex tell a running total, so only the difference is
+  added. When a conversation goes on, the total from before is not counted. OpenCode tells only its last step, so the sentence says "at least".
+- An older chat has no numbers from before, so it says since which day it counts.
+
+## Scrolling with the middle button
+
+`glide.rs`. Speed goes by time and not by frames, and 12 points around the click are still. While it is on, new text does not pull the chat to its end.
+
+## Left for later
+
+A terminal, an editor and a Git view.

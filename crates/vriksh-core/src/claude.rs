@@ -1,0 +1,613 @@
+//! Claude Code, run as `claude -p` with messages as lines of JSON both ways.
+//!
+//! Permission questions and changes of model use the same control messages as Anthropic's own
+//! Agent SDK. Signing in stays with Claude Code: this never sees or stores a credential.
+
+use crate::agent::*;
+use crate::link::{PATIENCE, SERVER, TOKEN_VARIABLE};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::process::Command;
+
+pub const MODES: &[Mode] = &[
+    mode("default", "Ask", "Asks before changing files or running commands"),
+    mode("acceptEdits", "Accept edits", "Changes files freely, asks before most commands"),
+    mode("plan", "Plan", "Looks and plans, changes nothing"),
+    mode("auto", "Auto", "Claude Code checks each step itself and asks when unsure"),
+    Mode {
+        id: "bypassPermissions",
+        label: "No checks",
+        description: "Does everything without asking",
+        unsafe_mode: true,
+    },
+];
+
+pub struct Claude {
+    launch: Launch,
+    out: Vec<String>,
+    next: u64,
+    /// Permission questions waiting for an answer: the input, and the rules Claude Code suggests.
+    asks: HashMap<String, (String, Value, Value)>,
+    tools: HashMap<String, (String, String)>,
+    message: String,
+    conversation: Option<String>,
+    stopping: bool,
+    limit: Option<Option<i64>>,
+    using: String,
+    /// All tokens that this run has told of. Unknown at first in a conversation that goes on.
+    counted: Option<Tokens>,
+}
+
+/// The question for the limits. It asks no model, and older versions do not know it.
+const LIMITS: &str = "app-usage";
+/// The question for the settings that are in effect. Older versions do not know it.
+const SETTINGS: &str = "app-settings";
+
+impl Claude {
+    pub fn new(launch: Launch) -> Self {
+        let conversation = launch.resume.clone();
+        let resumed = conversation.is_some();
+        Self {
+            launch,
+            out: Vec::new(),
+            next: 0,
+            asks: HashMap::new(),
+            tools: HashMap::new(),
+            message: String::new(),
+            conversation,
+            stopping: false,
+            limit: None,
+            using: String::new(),
+            counted: (!resumed).then(Tokens::default),
+        }
+    }
+
+    fn control(&mut self, request: Value) {
+        self.next += 1;
+        let id = format!("app-{}", self.next);
+        self.push(json!({ "type": "control_request", "request_id": id, "request": request }));
+    }
+
+    /// Asks how much of the account's limits is used.
+    pub fn read_limits(&mut self) {
+        let request = json!({ "subtype": "get_usage", "skip_behaviors": true });
+        self.push(json!({ "type": "control_request", "request_id": LIMITS, "request": request }));
+    }
+
+    fn read_settings(&mut self) {
+        self.push(json!({ "type": "control_request", "request_id": SETTINGS, "request": { "subtype": "get_settings" } }));
+    }
+
+    /// The tokens of a finished turn. The list by model is a running total and has the helpers in it.
+    fn tokens(&mut self, result: &Value) -> Option<Event> {
+        let mut turn = Tokens::default();
+        add_tokens(&mut turn, &result["usage"], ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]);
+        let used = match result["modelUsage"].as_object() {
+            Some(models) if !models.is_empty() => {
+                let mut total = Tokens::default();
+                for model in models.values() {
+                    add_tokens(&mut total, model, ["inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens"]);
+                }
+                // The total of a conversation that goes on may begin with what was used before.
+                self.counted.replace(total).map_or(turn, |before| total.since(before))
+            }
+            _ => turn,
+        };
+        (used.all() > 0).then_some(Event::Tokens(used))
+    }
+
+    fn push(&mut self, value: Value) {
+        self.out.push(value.to_string());
+    }
+
+    fn respond(&mut self, id: &str, response: Value) {
+        self.push(json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": id, "response": response },
+        }));
+    }
+
+    fn control_request(&mut self, message: &Value) -> Vec<Event> {
+        let id = text(message, "request_id");
+        let request = &message["request"];
+        if request["subtype"] != "can_use_tool" {
+            self.push(json!({
+                "type": "control_response",
+                "response": { "subtype": "error", "request_id": id, "error": "Not supported by Vriksh" },
+            }));
+            return Vec::new();
+        }
+        let tool = text(request, "tool_name");
+        let input = request["input"].clone();
+        let suggestions = session_rules(&request["permission_suggestions"]);
+        let ask = if tool == "AskUserQuestion" {
+            Ask::Questions(array(&input["questions"]).iter().map(question).collect())
+        } else {
+            let (title, detail) = describe(&tool, &input);
+            Ask::Permission {
+                title,
+                detail,
+                reason: text(request, "decision_reason"),
+                can_remember: !array(&suggestions).is_empty(),
+            }
+        };
+        self.asks.insert(id.clone(), (tool, input, suggestions));
+        vec![Event::Ask { id, ask }]
+    }
+
+    fn stream_event(&mut self, event: &Value) -> Vec<Event> {
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.message = text(&event["message"], "id");
+                Vec::new()
+            }
+            Some("content_block_delta") => {
+                let item = self.item(&event["index"]);
+                let delta = &event["delta"];
+                match delta["type"].as_str() {
+                    Some("text_delta") => vec![Event::Text { item, delta: text(delta, "text") }],
+                    Some("thinking_delta") => {
+                        vec![Event::Thinking { item, delta: text(delta, "thinking") }]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn item(&self, index: &Value) -> String {
+        format!("{}/{}", self.message, index.as_u64().unwrap_or(0))
+    }
+
+    /// Finished blocks. The text was already streamed, so only the tools are news here.
+    fn assistant(&mut self, message: &Value) -> Vec<Event> {
+        let mut events = Vec::new();
+        for block in array(&message["message"]["content"]) {
+            if block["type"] == "tool_use" {
+                let item = text(block, "id");
+                let (title, detail) = describe(&text(block, "name"), &block["input"]);
+                self.tools.insert(item.clone(), (title.clone(), detail.clone()));
+                events.push(Event::Tool { item, title, detail, status: ToolStatus::Running });
+            }
+        }
+        match message["error"].as_str() {
+            Some("rate_limit") => self.limit = Some(self.limit.flatten()),
+            Some("authentication_failed" | "oauth_org_not_allowed") => {
+                events.push(Event::SignInNeeded { message: blocks_text(&message["message"]["content"]) })
+            }
+            _ => {}
+        }
+        events
+    }
+
+    fn tool_results(&mut self, message: &Value) -> Vec<Event> {
+        let mut events = Vec::new();
+        for block in array(&message["message"]["content"]) {
+            if block["type"] != "tool_result" {
+                continue;
+            }
+            let item = text(block, "tool_use_id");
+            if let Some((title, detail)) = self.tools.remove(&item) {
+                let failed = block["is_error"] == true;
+                let detail = if failed {
+                    format!("{detail}\n{}", blocks_text(&block["content"])).trim().to_owned()
+                } else {
+                    detail
+                };
+                let status = if failed { ToolStatus::Failed } else { ToolStatus::Done };
+                events.push(Event::Tool { item, title, detail, status });
+            }
+        }
+        events
+    }
+
+    fn result(&mut self, message: &Value) -> Vec<Event> {
+        let failed = message["is_error"] == true || message["subtype"] != "success";
+        let mut said = text(message, "result");
+        if said.is_empty() {
+            let errors: Vec<_> = array(&message["errors"]).iter().filter_map(Value::as_str).collect();
+            said = errors.join("\n");
+        }
+        let limit = self.limit.take();
+        let mut events: Vec<Event> = self.tokens(message).into_iter().collect();
+        self.read_limits();
+        let outcome = if std::mem::take(&mut self.stopping) {
+            Outcome::Stopped
+        } else if failed {
+            if let Some(resets_at) = limit {
+                events.push(Event::LimitReached { message: said.clone(), resets_at });
+            }
+            Outcome::Failed
+        } else {
+            Outcome::Finished
+        };
+        let message = if outcome == Outcome::Failed { said } else { String::new() };
+        events.push(Event::TurnEnded { outcome, message });
+        events
+    }
+
+    fn initialized(&mut self, response: &Value) -> Vec<Event> {
+        let mut events = Vec::new();
+        let models: Vec<Model> = array(&response["models"])
+            .iter()
+            .map(|model| Model {
+                id: text(model, "value"),
+                real: text(model, "resolvedModel"),
+                name: model_name(model),
+                description: text(model, "description"),
+                efforts: strings(&model["supportedEffortLevels"]),
+                default_effort: None,
+                is_default: model["value"] == "default",
+            })
+            .collect();
+        if !models.is_empty() {
+            events.push(Event::Models(models));
+            self.read_settings();
+            self.read_limits();
+        }
+        if response["commands"].is_array() {
+            // The user's own come first. Newer versions mark the ones that come with Claude Code.
+            let (own, included): (Vec<&Value>, Vec<&Value>) = array(&response["commands"])
+                .iter()
+                .filter(|command| command["name"].as_str().is_some_and(|name| !name.starts_with("__") && !CONTROLS.contains(&name)))
+                .partition(|command| command["builtin"] != true);
+            let skills = own
+                .into_iter()
+                .chain(included)
+                .map(|command| Skill {
+                    name: text(command, "name"),
+                    description: text(command, "description"),
+                })
+                .collect();
+            events.push(Event::Skills(skills));
+        }
+        events
+    }
+}
+
+impl Claude {
+    /// Tells the exact model when it is news.
+    fn uses(&mut self, model: &Value) -> Option<Event> {
+        // Messages that Claude Code writes itself say "<synthetic>".
+        let model = model.as_str().filter(|m| !m.is_empty() && !m.starts_with('<') && *m != self.using)?;
+        self.using = model.to_owned();
+        Some(Event::Using { model: model.to_owned() })
+    }
+}
+
+/// Commands for the terminal window or for something the app has its own button for. They are not listed as skills.
+const CONTROLS: [&str; 20] = [
+    "agents", "autocompact", "clear", "color", "config", "design-consent", "design-revoke", "effort", "extra-usage", "fast", "focus",
+    "heapdump", "mcp", "model", "output-style", "reload-plugins", "reload-skills", "rename", "usage-credits", "workflow-launch-exec",
+];
+
+/// Why the server gave no answer. Claude Code tries again by itself.
+fn retrying(message: &Value) -> String {
+    let why = match message["error_status"].as_u64() {
+        None => "Cannot reach its server".to_owned(),
+        Some(429) => "Its server asks to slow down".into(),
+        Some(status @ 500..) => format!("Its server has trouble ({status})"),
+        Some(status) => format!("Its server refused ({status})"),
+    };
+    match (message["attempt"].as_u64(), message["max_retries"].as_u64()) {
+        (Some(attempt), Some(all)) => format!("{why}, trying again ({attempt} of {all})"),
+        _ => format!("{why}, trying again"),
+    }
+}
+
+/// The name with its number, in Claude Code's own words, such as "Opus 4.8".
+fn model_name(model: &Value) -> String {
+    let (name, about, real) = (text(model, "displayName"), text(model, "description"), text(model, "resolvedModel"));
+    let numbered = |s: &str| s.len() < 40 && s.contains(|c: char| c.is_ascii_digit());
+    let about = about.split(" · ").next().unwrap_or_default();
+    let full = match () {
+        () if numbered(&name) => name.clone(),
+        () if numbered(about) => about.to_owned(),
+        () if !real.is_empty() => format!("{name} ({real})"),
+        () => return name,
+    };
+    if model["value"] == "default" && full != name { format!("{full} (recommended)") } else { full }
+}
+
+impl Adapter for Claude {
+    fn command(&self) -> Command {
+        let launch = &self.launch;
+        let mut command = Command::new(&launch.program);
+        use_account(&mut command, AgentKind::Claude, launch.account_home.as_deref(), launch.keeps_variables);
+        command
+            .current_dir(&launch.project)
+            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+            .args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"])
+            .args(["--permission-mode", mode_or_default(&launch.settings.mode)])
+            // Set by a Claude Code that started this app; it would make the new one think it is nested.
+            .env_remove("CLAUDECODE")
+            // This copy was tested. The user decides when it changes.
+            .env("DISABLE_AUTOUPDATER", "1")
+            // Vriksh has the memory for all agents. Files named CLAUDE.md still count.
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+        if launch.settings.mode == "bypassPermissions" {
+            command.arg("--allow-dangerously-skip-permissions");
+        }
+        if let Some(model) = &launch.settings.model {
+            command.arg(format!("--model={model}"));
+        }
+        if let Some(effort) = &launch.settings.effort {
+            command.arg(format!("--effort={effort}"));
+        }
+        if let Some(id) = &self.conversation {
+            command.arg(format!("--resume={id}"));
+        }
+        if !launch.brief.is_empty() {
+            command.arg(format!("--append-system-prompt={}", launch.brief));
+        }
+        for skill in &launch.skills {
+            command.arg("--plugin-dir").arg(skill.plugin());
+        }
+        if let Some(link) = &launch.link {
+            // Claude Code fills in the token itself, so it is not on a command line others can read.
+            let token = format!("Bearer ${{{TOKEN_VARIABLE}}}");
+            let server = json!({ "type": "http", "url": link.url, "headers": { "Authorization": token } });
+            command
+                .arg(format!("--mcp-config={}", json!({ "mcpServers": { SERVER: server } })))
+                // The app asks the user itself, so Claude Code need not ask as well.
+                .arg(format!("--allowedTools=mcp__{SERVER}"))
+                .env(TOKEN_VARIABLE, &link.token)
+                .env("MCP_TOOL_TIMEOUT", PATIENCE.as_millis().to_string());
+        }
+        command
+    }
+
+    fn start(&mut self) {
+        self.control(json!({ "subtype": "initialize", "hooks": null }));
+    }
+
+    fn line(&mut self, line: &str) -> Vec<Event> {
+        let Ok(message) = serde_json::from_str::<Value>(line) else { return Vec::new() };
+        // Steps of a helper agent are part of the tool call that started it.
+        let nested = message["parent_tool_use_id"].is_string();
+        match message["type"].as_str() {
+            Some("system") if message["subtype"] == "init" => {
+                let mut events: Vec<_> = self.uses(&message["model"]).into_iter().collect();
+                let id = text(&message, "session_id");
+                if id.is_empty() || self.conversation.as_deref() == Some(&id) {
+                    return events;
+                }
+                self.conversation = Some(id.clone());
+                events.push(Event::Conversation { id });
+                events
+            }
+            Some("system") if message["subtype"] == "api_retry" => vec![Event::Waiting(retrying(&message))],
+            Some("stream_event") if !nested => {
+                let events = self.stream_event(&message["event"]);
+                if events.is_empty() { vec![Event::Alive] } else { events }
+            }
+            Some("stream_event" | "assistant" | "user") if nested => vec![Event::Alive],
+            Some("tool_progress") => vec![Event::Alive],
+            Some("assistant") if !nested => {
+                let using = self.uses(&message["message"]["model"]);
+                using.into_iter().chain(self.assistant(&message)).collect()
+            }
+            Some("user") if !nested => self.tool_results(&message),
+            Some("result") => self.result(&message),
+            Some("control_request") => self.control_request(&message),
+            Some("control_cancel_request") => {
+                let id = text(&message, "request_id");
+                match self.asks.remove(&id) {
+                    Some(_) => vec![Event::AskWithdrawn { id }],
+                    None => Vec::new(),
+                }
+            }
+            Some("control_response") => {
+                let response = &message["response"];
+                if response["request_id"] == SETTINGS {
+                    // Only the model and the effort are looked at. The rest of the settings is not kept.
+                    let applied = &response["response"]["applied"];
+                    let mut events = Vec::new();
+                    if let Some(id) = applied["model"].as_str().filter(|id| !id.is_empty() && self.launch.settings.model.is_none()) {
+                        self.launch.settings.model = Some(id.to_owned());
+                        events.push(Event::UsualModel { id: id.to_owned() });
+                    }
+                    if let Some(id) = applied["effort"].as_str().filter(|id| !id.is_empty() && self.launch.settings.effort.is_none()) {
+                        self.launch.settings.effort = Some(id.to_owned());
+                        events.push(Event::UsualEffort { id: id.to_owned() });
+                    }
+                    return events;
+                }
+                if response["request_id"] == LIMITS {
+                    let limits = limits(&response["response"]["rate_limits"]);
+                    return if limits.is_empty() { Vec::new() } else { vec![Event::Usage(limits)] };
+                }
+                if response["subtype"] == "error" {
+                    return vec![Event::Warning(text(response, "error"))];
+                }
+                self.initialized(&response["response"])
+            }
+            Some("rate_limit_event") => {
+                let info = &message["rate_limit_info"];
+                if info["status"] == "rejected" {
+                    self.limit = Some(info["resetsAt"].as_i64());
+                }
+                match info["utilization"].as_f64() {
+                    Some(used) => vec![Event::Usage(vec![Usage {
+                        label: limit_name(&text(info, "rateLimitType")),
+                        used_percent: (used * 100.0).clamp(0.0, 100.0),
+                        resets_at: info["resetsAt"].as_i64(),
+                    }])],
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn send(&mut self, prompt: &Prompt) {
+        self.stopping = false;
+        let mut said = prompt.whole();
+        if !prompt.images.is_empty() {
+            said.push_str("\n\nImages I pasted, open them with the Read tool:");
+            for image in &prompt.images {
+                said.push_str(&format!("\n- {}", image.display()));
+            }
+        }
+        self.push(json!({
+            "type": "user",
+            "message": { "role": "user", "content": said },
+            "parent_tool_use_id": null,
+        }));
+    }
+
+    fn change(&mut self, settings: &Settings) -> bool {
+        let old = std::mem::replace(&mut self.launch.settings, settings.clone());
+        // Effort, and leaving every check behind, can only be chosen when the program starts.
+        // Without a model, Claude Code would take its own default and not the one in the user's settings.
+        let to_usual = old.model.is_some() && settings.model.is_none();
+        if to_usual
+            || old.effort != settings.effort
+            || (old.mode != settings.mode && settings.mode == "bypassPermissions")
+        {
+            return false;
+        }
+        if old.model != settings.model {
+            self.control(json!({ "subtype": "set_model", "model": settings.model }));
+        }
+        if old.mode != settings.mode {
+            let mode = mode_or_default(&settings.mode);
+            self.control(json!({ "subtype": "set_permission_mode", "mode": mode }));
+        }
+        true
+    }
+
+    fn answer(&mut self, id: &str, answer: &Answer) {
+        let Some((_, mut input, suggestions)) = self.asks.remove(id) else { return };
+        let response = match answer {
+            Answer::Allow => json!({ "behavior": "allow", "updatedInput": input }),
+            Answer::AllowForChat => json!({
+                "behavior": "allow", "updatedInput": input, "updatedPermissions": suggestions,
+            }),
+            Answer::Deny => json!({ "behavior": "deny", "message": "The user said no." }),
+            Answer::Answers(answers) => {
+                let answers: serde_json::Map<_, _> =
+                    answers.iter().map(|(key, value)| (key.clone(), value.join(", ").into())).collect();
+                input["answers"] = Value::Object(answers);
+                json!({ "behavior": "allow", "updatedInput": input })
+            }
+        };
+        self.respond(id, response);
+    }
+
+    fn stop(&mut self) {
+        self.stopping = true;
+        self.control(json!({ "subtype": "interrupt" }));
+    }
+
+    fn outgoing(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.out)
+    }
+}
+
+fn mode_or_default(id: &str) -> &'static str {
+    MODES.iter().find(|mode| mode.id == id).map_or("default", |mode| mode.id)
+}
+
+/// The rules Claude Code suggests, kept to this chat: nothing is written to its settings files.
+fn session_rules(suggestions: &Value) -> Value {
+    let rules = array(suggestions)
+        .iter()
+        .filter(|rule| rule["type"] == "addRules" || rule["type"] == "addDirectories")
+        .cloned()
+        .map(|mut rule| {
+            rule["destination"] = "session".into();
+            rule
+        });
+    Value::Array(rules.collect())
+}
+
+fn question(value: &Value) -> Question {
+    Question {
+        id: text(value, "question"),
+        header: text(value, "header"),
+        text: text(value, "question"),
+        options: array(&value["options"])
+            .iter()
+            .map(|option| (text(option, "label"), text(option, "description")))
+            .collect(),
+        several: value["multiSelect"] == true,
+    }
+}
+
+fn describe(tool: &str, input: &Value) -> (String, String) {
+    let path = || text(input, "file_path");
+    match tool {
+        "Bash" | "PowerShell" => ("Run a command".into(), text(input, "command")),
+        "Read" => ("Read a file".into(), path()),
+        "Edit" => (
+            "Change a file".into(),
+            format!("{}\n- {}\n+ {}", path(), text(input, "old_string"), text(input, "new_string")),
+        ),
+        "Write" => ("Write a file".into(), format!("{}\n{}", path(), text(input, "content"))),
+        "WebFetch" => ("Open a web page".into(), text(input, "url")),
+        "WebSearch" => ("Search the web".into(), text(input, "query")),
+        "Task" | "Agent" => ("Start a helper".into(), text(input, "description")),
+        "Skill" => ("Use a skill".into(), text(input, "skill")),
+        _ if input.as_object().is_none_or(|fields| fields.is_empty()) => (tool.to_owned(), String::new()),
+        _ => (tool.to_owned(), input.to_string()),
+    }
+}
+
+/// The limits that every plan knows by these names. Others are in there for tests of Anthropic.
+fn limits(told: &Value) -> Vec<Usage> {
+    let known = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"];
+    let known = known.iter().filter_map(|kind| {
+        let limit = &told[kind];
+        Some(Usage {
+            label: limit_name(kind),
+            used_percent: limit["utilization"].as_f64()?.clamp(0.0, 100.0),
+            resets_at: limit["resets_at"].as_str().and_then(when),
+        })
+    });
+    known.collect()
+}
+
+fn when(at: &str) -> Option<i64> {
+    let at = time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339);
+    at.ok().map(time::OffsetDateTime::unix_timestamp)
+}
+
+/// The names are those of what was read, put into the cache, taken from it, and written.
+fn add_tokens(to: &mut Tokens, from: &Value, names: [&str; 4]) {
+    let [read, kept, again, written] = names.map(|name| from[name].as_u64().unwrap_or(0));
+    to.add(Tokens { fresh: read + kept, again, written, partly: false });
+}
+
+fn limit_name(kind: &str) -> String {
+    match kind {
+        "five_hour" => "5-hour limit".into(),
+        "seven_day" => "Weekly · all models".into(),
+        "seven_day_opus" => "Weekly · Opus".into(),
+        "seven_day_sonnet" => "Weekly · Sonnet".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn blocks_text(content: &Value) -> String {
+    match content {
+        Value::String(said) => said.clone(),
+        _ => {
+            let parts: Vec<_> = array(content).iter().filter_map(|block| block["text"].as_str()).collect();
+            parts.join("\n")
+        }
+    }
+}
+
+pub(crate) fn text(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or_default().to_owned()
+}
+
+pub(crate) fn array(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+pub(crate) fn strings(value: &Value) -> Vec<String> {
+    array(value).iter().filter_map(|item| item.as_str().map(str::to_owned)).collect()
+}

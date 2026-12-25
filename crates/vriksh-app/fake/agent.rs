@@ -1,0 +1,160 @@
+//! Speaks like Claude Code, without a model. The tests start it in place of the real one.
+//!
+//! "call <task>" asks another agent through the app and repeats its answer.
+//! "find", "map" and "make" use the search tools and write a file.
+//!
+//! A helper does what its task says: "wait", "write" (asks first), "limit", or anything else, which it repeats.
+
+use serde_json::{json, Value};
+use std::io::{BufRead, Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+fn say(value: Value) {
+    println!("{value}");
+}
+
+fn finish(text: &str) {
+    say(json!({ "type": "system", "subtype": "init", "session_id": "s" }));
+    say(json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": "m" } } }));
+    say(json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } } }));
+    say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": text }));
+}
+
+/// Uses one of the app's tools the way an agent would, and returns what it answered.
+fn call(config: &str, tool: &str, arguments: Value) -> String {
+    let config: Value = serde_json::from_str(config).unwrap();
+    let server = &config["mcpServers"]["vriksh"];
+    let token = server["headers"]["Authorization"].as_str().unwrap().replace("${VRIKSH_LINK}", &std::env::var("VRIKSH_LINK").unwrap());
+    let host = server["url"].as_str().unwrap().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }).to_string();
+    let mut stream = TcpStream::connect(host).unwrap();
+    write!(stream, "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    // The answer is an event when it may take long, and plain otherwise.
+    let last = said.lines().next_back().filter(|l| l.starts_with('{'));
+    let data = said.lines().filter_map(|l| l.strip_prefix("data: ")).next_back().or(last).unwrap_or("{}");
+    let answer: Value = serde_json::from_str(data).unwrap();
+    if let Some(error) = answer["error"]["message"].as_str() {
+        return format!("no such tool: {error}");
+    }
+    let failed = answer["result"]["isError"] == true;
+    format!("{}: {}", if failed { "failed" } else { "answer" }, answer["result"]["content"][0]["text"].as_str().unwrap_or(&said))
+}
+
+fn ask(config: &str, task: &str) -> String {
+    let (agent, rest) = task.split_once(' ').unwrap();
+    let (model, rest) = rest.strip_prefix("model=").and_then(|r| r.split_once(' ')).map_or((Value::Null, rest), |(m, r)| (m.into(), r));
+    call(config, "ask_another_agent", json!({ "agent": agent, "task": rest, "model": model }))
+}
+
+/// What a file next to this program says, for pictures.
+fn beside(what: &str) -> Option<String> {
+    std::fs::read_to_string(std::env::current_exe().ok()?.with_extension(what)).ok()
+}
+
+/// Signing in and out, with `account.txt` in the account's folder. Without a folder somebody is signed in already.
+/// The test ends a sign-in by writing an address to `finish.txt`.
+fn auth(what: &str) {
+    let claude = std::env::var_os("CLAUDE_CONFIG_DIR");
+    let own = claude.clone().or(std::env::var_os("XDG_DATA_HOME")).map(std::path::PathBuf::from);
+    let who = own.as_ref().map_or(beside("account").or(Some("usual@example.invalid".to_owned())), |f| std::fs::read_to_string(f.join("account.txt")).ok());
+    match (what, own) {
+        ("status", _) => println!("{}", json!({ "loggedIn": who.is_some(), "email": who })),
+        ("list", _) => println!("\n{} credentials", u8::from(who.is_some())),
+        ("login", Some(folder)) => {
+            let finish = folder.join("finish.txt");
+            while !finish.exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::fs::rename(finish, folder.join("account.txt")).unwrap();
+        }
+        ("logout", Some(folder)) => std::fs::remove_file(folder.join("account.txt")).unwrap(),
+        _ => {}
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        return println!("{}", beside("version").unwrap_or("0.0.0".into()));
+    }
+    // As a new version of Vriksh that starts, ends at once, or never shows a window.
+    if args.get(1).is_some_and(|a| a == "--started") {
+        let how = beside("new").unwrap_or_default();
+        let _ = std::fs::write(std::env::current_exe().unwrap().with_file_name("data").join("chats.db"), "changed by the new version");
+        match how.as_str() {
+            "good" => std::fs::write(&args[2], "").unwrap(),
+            "hangs" => std::thread::sleep(Duration::from_secs(60)),
+            _ => std::process::exit(3),
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|a| a == "auth") {
+        return auth(&args[2]);
+    }
+    let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config=")).map(str::to_owned);
+    let model = args.iter().find_map(|a| a.strip_prefix("--model=")).unwrap_or("usual").to_owned();
+    let mode = args.iter().position(|a| a == "--permission-mode").map(|at| args[at + 1].clone()).unwrap_or_default();
+    let mut current = model;
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        let message: Value = serde_json::from_str(&line).unwrap();
+        let id = message["request_id"].clone();
+        let request = &message["request"];
+        match message["type"].as_str().unwrap_or_default() {
+            "control_request" => {
+                if let Some(model) = request["model"].as_str() {
+                    current = model.to_owned();
+                }
+                let models = json!([{ "value": "default", "displayName": "Default" }, { "value": "small", "displayName": "Small One" }]);
+                let response = if request["subtype"] == "initialize" { json!({ "models": models }) } else { json!({}) };
+                say(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } }));
+            }
+            "user" => {
+                let said = message["message"]["content"].as_str().unwrap_or_default();
+                // A test can keep what it was really given.
+                if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("given.txt") {
+                    write!(file, "{said}\n----\n").unwrap();
+                }
+                // What the app says about the project is not the task.
+                let task = said.split_once("</project>\n\n").map_or(said, |(_, task)| task).to_owned();
+                // A test can make it leave one message without an answer.
+                if std::fs::remove_file("quiet.txt").is_ok() {
+                    continue;
+                }
+                match (task.split_once(' '), &config) {
+                    (Some(("call", rest)), Some(config)) => {
+                        let (config, rest) = (config.clone(), rest.to_owned());
+                        std::thread::spawn(move || finish(&ask(&config, &rest)));
+                    }
+                    (Some(("browse", rest)), Some(config)) => {
+                        let (tool, given) = rest.split_once(' ').unwrap();
+                        finish(&call(config, tool, serde_json::from_str(given).unwrap()))
+                    }
+                    (Some(("find", rest)), Some(config)) => finish(&call(config, "search_documents", json!({ "question": rest }))),
+                    (Some(("map", rest)), Some(config)) => finish(&call(config, "code_map", json!({ "name": rest }))),
+                    (Some(("make", name)), _) => {
+                        std::fs::write(name, "The kitten sleeps for twenty hours.\n".repeat(200)).unwrap();
+                        say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "w", "name": "Write", "input": {} }] } }));
+                        finish("made");
+                    }
+                    _ if task == "args" => finish(&args.join("\n")),
+                    (_, None) if task == "wait" => {
+                        say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "sleep" } }] } }));
+                        std::thread::sleep(Duration::from_secs(60));
+                    }
+                    (_, None) if task == "write" => say(json!({ "type": "control_request", "request_id": "ask", "request": {
+                        "subtype": "can_use_tool", "tool_name": "Write", "input": { "file_path": "a.txt", "content": "x" } } })),
+                    (_, None) if task == "limit" => {
+                        say(json!({ "type": "assistant", "error": "rate_limit", "message": { "content": [] } }));
+                        say(json!({ "type": "result", "subtype": "success", "is_error": true, "result": "All used up." }));
+                    }
+                    _ => finish(&format!("did {task} with {current} in {mode}, can call: {}", config.is_some())),
+                }
+            }
+            "control_response" => finish(&format!("write was {}", message["response"]["response"]["behavior"].as_str().unwrap_or("?"))),
+            _ => {}
+        }
+    }
+}

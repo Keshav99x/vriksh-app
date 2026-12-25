@@ -1,0 +1,10 @@
+[package]
+name = "vriksh-probe"
+description = "Checks the connection to one agent with a few very short live prompts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+vriksh-core = { path = "../vriksh-core" }
+vriksh-proc = { path = "../vriksh-proc" }

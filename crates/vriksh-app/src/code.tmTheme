@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>name</key><string>Vriksh</string><key>settings</key><array>
+<dict><key>settings</key><dict><key>background</key><string>#161616</string><key>foreground</key><string>#ECECEC</string></dict></dict>
+<dict><key>name</key><string>Comment</string><key>scope</key><string>comment, punctuation.definition.comment</string><key>settings</key><dict><key>foreground</key><string>#A0A0A0</string></dict></dict>
+<dict><key>name</key><string>String</string><key>scope</key><string>string, constant.character</string><key>settings</key><dict><key>foreground</key><string>#F0D9A8</string></dict></dict>
+<dict><key>name</key><string>Number</string><key>scope</key><string>constant.numeric, constant.language</string><key>settings</key><dict><key>foreground</key><string>#F5BE96</string></dict></dict>
+<dict><key>name</key><string>Keyword</string><key>scope</key><string>keyword, storage</string><key>settings</key><dict><key>foreground</key><string>#F2A7C3</string></dict></dict>
+<dict><key>name</key><string>Function</string><key>scope</key><string>entity.name.function, support.function, entity.name.tag</string><key>settings</key><dict><key>foreground</key><string>#D3C2FA</string></dict></dict>
+<dict><key>name</key><string>Deleted</string><key>scope</key><string>markup.deleted</string><key>settings</key><dict><key>foreground</key><string>#FFB8B0</string></dict></dict>
+<dict><key>name</key><string>Inserted</string><key>scope</key><string>markup.inserted</string><key>settings</key><dict><key>foreground</key><string>#CFE6B0</string></dict></dict>
+</array></dict></plist>

@@ -1,0 +1,205 @@
+//! The local tool server, spoken to over a real connection. No agent is started.
+
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use vriksh_core::link::{Access, Call, Extra, Link, Links, Wish, TOOL};
+
+fn look() -> Extra {
+    Extra {
+        name: "look",
+        description: "Looks",
+        takes: &[("question", "What to find")],
+        kind: vriksh_core::link::Kind::Project,
+        run: Box::new(|access, said| match said["question"].as_str() {
+            Some("panic") => panic!("on purpose"),
+            Some(question) => Ok(format!("{question} in {}", access.project.display())),
+            None => Err("What?".into()),
+        }),
+    }
+}
+
+fn access(may_ask: bool, extras: bool) -> Access {
+    Access {
+        chat: 7,
+        project: "here".into(),
+        may_ask,
+        extras,
+        browser: false,
+        memory: false,
+        earlier: false,
+        tools: Vec::new(),
+    }
+}
+
+fn start() -> (Links, Link, Receiver<Call>) {
+    let (sender, calls) = channel();
+    let sender = Mutex::new(sender);
+    let links = Links::start(vec![look()], move |wish| {
+        let Wish::Call(call) = wish else {
+            panic!("not a call")
+        };
+        sender.lock().unwrap().send(call).unwrap();
+    })
+    .unwrap();
+    links.set_agents([("claude", "Claude Code"), ("codex-1", "Codex 1")].map(|(id, name)| (id.into(), name.into())).into());
+    let link = links.open(access(true, false)).unwrap();
+    (links, link, calls)
+}
+
+fn host(link: &Link) -> &str {
+    link.url.strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap()
+}
+
+fn open(link: &Link, token: &str, extra: &str, body: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(host(link)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let length = body.len();
+    write!(stream, "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n{extra}Content-Length: {length}\r\n\r\n{body}", host(link)).unwrap();
+    stream
+}
+
+fn send(link: &Link, token: &str, extra: &str, body: &Value) -> String {
+    let mut said = String::new();
+    open(link, token, extra, &body.to_string()).read_to_string(&mut said).unwrap();
+    said
+}
+
+fn ask(task: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": TOOL, "arguments": { "agent": "codex-1", "task": task, "effort": "low", "model": " " } } })
+}
+
+#[test]
+fn says_what_it_offers() {
+    let (_links, link, _calls) = start();
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } });
+    assert!(send(&link, &link.token, "", &hello).contains("\"protocolVersion\":\"2025-03-26\""));
+    let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    assert!(send(&link, &link.token, "", &note).starts_with("HTTP/1.1 202"));
+    let list = send(&link, &link.token, "", &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+    assert!(list.contains(TOOL) && list.contains("codex-1"));
+}
+
+#[test]
+fn carries_a_call_and_its_answer() {
+    let (_links, link, calls) = start();
+    let asked = std::thread::scope(|scope| {
+        let said = scope.spawn(|| send(&link, &link.token, "", &ask("Look at it")));
+        let call = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((call.chat, call.agent.as_str(), call.task.as_str()), (7, "codex-1", "Look at it"));
+        assert_eq!((call.model, call.effort.as_deref()), (None, Some("low")));
+        call.reply.send(Ok("Looks fine\nto me".into()));
+        said.join().unwrap()
+    });
+    assert!(asked.contains("text/event-stream") && asked.contains("Looks fine\\nto me") && asked.contains("\"isError\":false"));
+}
+
+#[test]
+fn only_the_chat_itself_gets_in() {
+    let (links, link, calls) = start();
+    for (token, extra) in [("", ""), ("wrong", ""), (link.token.as_str(), "Origin: https://example.com\r\n"), (link.token.as_str(), "Host: example.com\r\n")] {
+        assert!(send(&link, token, extra, &ask("x")).starts_with("HTTP/1.1 40"), "{extra}");
+    }
+    let mut stream = TcpStream::connect(host(&link)).unwrap();
+    write!(stream, "POST /mcp HTTP/1.1\r\nHost: example.com\r\nAuthorization: Bearer {}\r\nContent-Length: 0\r\n\r\n", link.token).unwrap();
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 403"), "a web page that points its name at this PC");
+    let again = links.open(access(true, false)).unwrap();
+    assert!(again.token != link.token && again.token.len() == 64);
+    assert!(send(&link, &link.token, "", &ask("x")).starts_with("HTTP/1.1 403"), "the old token stops working");
+    links.close(7);
+    assert!(send(&again, &again.token, "", &ask("x")).starts_with("HTTP/1.1 403"));
+    assert!(calls.try_recv().is_err());
+    assert!(!format!("{again:?}").contains(&again.token), "the token is never printed");
+}
+
+#[test]
+fn notices_an_agent_that_hangs_up_and_a_call_that_is_dropped() {
+    let (_links, link, calls) = start();
+    let stream = open(&link, &link.token, "", &ask("x").to_string());
+    let call = calls.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!call.reply.gone());
+    drop(stream);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !call.reply.gone() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(call.reply.gone());
+
+    let mut stream = open(&link, &link.token, "", &ask("y").to_string());
+    drop(calls.recv_timeout(Duration::from_secs(5)).unwrap());
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    assert!(said.contains("The call was ended.") && said.contains("\"isError\":true"));
+}
+
+#[test]
+fn refuses_what_it_cannot_read() {
+    let (_links, link, _calls) = start();
+    let mut said = String::new();
+    open(&link, &link.token, "", "not json").read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 400"));
+    let twice = send(&link, &link.token, "Content-Length: 5\r\n", &json!({}));
+    assert!(twice.starts_with("HTTP/1.1 400"), "{twice}");
+    let mut stream = TcpStream::connect(host(&link)).unwrap();
+    write!(stream, "POST /mcp HTTP/1.1\r\nHost: {}\r\nContent-Length: 99999999\r\n\r\n", host(&link)).unwrap();
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 413"), "{said}");
+}
+
+#[test]
+fn each_chat_gets_only_its_own_tools() {
+    let (links, first, _calls) = start();
+    let look = |question: Value| json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "look", "arguments": { "question": question } } });
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    assert!(!send(&first, &first.token, "", &list).contains("\"look\""));
+    assert!(send(&first, &first.token, "", &look("x".into())).contains("Not supported"));
+    // A helper of the same chat has its own way in, and may not ask anyone.
+    let helper = links.open(access(false, true)).unwrap();
+    let said = send(&helper, &helper.token, "", &list);
+    assert!(said.contains("\"look\"") && !said.contains(TOOL));
+    assert!(send(&helper, &helper.token, "", &ask("x")).contains("Not supported"));
+    assert!(send(&helper, &helper.token, "", &look("cat".into())).contains("cat in here"));
+    assert!(send(&helper, &helper.token, "", &look("panic".into())).contains("The search failed."));
+    assert!(send(&helper, &helper.token, "", &look(Value::Null)).contains("\"isError\":true"));
+    assert!(send(&first, &first.token, "", &list).contains(TOOL), "the chat's own way in still works");
+}
+
+/// A chat that went to another agent can be read back, but no other chat, and only if the app allows it.
+#[test]
+fn an_agent_reads_back_only_its_own_chat() {
+    use vriksh_core::earlier::{tool, EARLIER};
+    use vriksh_core::store::{Chat, Role, Store};
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("chats.db");
+    let store = Store::open(&file).unwrap();
+    store.add_first_five().unwrap();
+    let mut ids = Vec::new();
+    for word in ["roses", "tulips"] {
+        let chat = Chat {
+            id: 0, title: word.into(), project: "here".into(), agent: vriksh_core::agent::AgentKind::Codex,
+            account: "codex-1".into(), model: None, effort: None, mode: "ask".into(), conversation: None, open: true,
+        };
+        let id = store.add_chat(&chat).unwrap();
+        store.add_message(id, Role::User, &format!("Plant the {word}, password: hunter22"), &[]).unwrap();
+        ids.push(id);
+    }
+    let links = Links::start(vec![tool(file)], |_| panic!("nothing is asked for")).unwrap();
+    let call = |link: &Link, given: Value| {
+        send(link, &link.token, "", &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": EARLIER, "arguments": given } }))
+    };
+    let link = links.open(Access { chat: ids[0], earlier: true, ..access(true, false) }).unwrap();
+    let said = call(&link, json!({ "words": "plant" }));
+    assert!(said.contains("Plant the roses") && !said.contains("tulips") && !said.contains("hunter22"), "{said}");
+    assert!(call(&link, json!({ "from": 1, "chat": ids[1] })).contains("roses"), "a number works too, and another chat cannot be named");
+    let shut = links.open(access(true, false)).unwrap();
+    assert!(call(&shut, json!({ "words": "plant" })).contains("Not supported"));
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    assert!(send(&link, &link.token, "", &list).contains(EARLIER) && !send(&shut, &shut.token, "", &list).contains(EARLIER));
+}

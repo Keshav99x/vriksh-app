@@ -1,0 +1,20 @@
+/target
+/tools
+*.db
+*.db-shm
+*.db-wal
+*.log
+.env*
+auth.json
+.credentials.json
+/Vriksh.exe
+/update
+# Notes and memory belong to the person and stay on their PC.
+project.md
+state-archive.md
+.vriksh/
+.combiagent/
+recipes/
+pasted-images/
+# Logos of the makers of the agents, for the feature own-logos.
+/crates/vriksh-app/icons/private/

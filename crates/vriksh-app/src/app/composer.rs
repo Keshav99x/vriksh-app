@@ -1,0 +1,322 @@
+//! The floating message box and its menus.
+use super::*;
+use crate::tab::plain_name;
+use crate::controls::{choice, hint, icon_at, picker, popup, submenu, under, HEIGHT, TEXT_AT};
+use egui::{emath::GuiRounding, pos2, Popup, Rect, RectAlign, Stroke};
+
+fn model_picker(ui: &mut Ui, t: &Tab, acts: &mut Vec<Act>) {
+    let model = t.model_shown();
+    let r = picker(ui, "Model", None, &model, !t.busy);
+    popup(&r, RectAlign::TOP_END, 230., false, |ui| {
+        submenu(ui, Row::new("Models"), &first_line(&model, 23), |ui| {
+            let mut listed = t.choices().peekable();
+            if listed.peek().is_none() {
+                controls::caption(ui, "The agent has not named its models yet");
+            }
+            let on = t.model().map(|m| &m.id);
+            for m in listed {
+                let about = format!("{}\n{}", m.description, if m.real.is_empty() { &m.id } else { &m.real });
+                if hint(choice(ui, plain_name(m), on == Some(&m.id)), about.trim()).clicked() {
+                    acts.push(Act::Model(if m.id == "default" { &m.real } else { &m.id }.clone()))
+                }
+            }
+        });
+        let Some(model) = t.model().filter(|m| !m.efforts.is_empty()) else { return };
+        let effort = t.effort_shown();
+        submenu(ui, Row::new("Effort"), effort.unwrap_or_default(), |ui| {
+            for e in &model.efforts {
+                if choice(ui, e, effort == Some(e)).clicked() {
+                    acts.push(Act::Effort(e.clone()))
+                }
+            }
+        });
+    });
+}
+fn agent_picker(ui: &mut Ui, t: &Tab, acts: &mut Vec<Act>, limits: &HashMap<String, Limits>, accounts: &HashMap<String, String>) {
+    let r = picker(ui, "Agent", Some(workspace::logo(t.chat.agent)), &t.agent_name(), !t.busy && !t.signing_in);
+    popup(&r, RectAlign::TOP_START, 230., false, |ui| {
+        let mut account = |ui: &mut Ui, a: &Account| {
+            let (id, selected) = (&a.id, t.chat.account == a.id);
+            if Row::new(&a.name).logo(workspace::logo(a.kind)).mark(selected.then_some(Icon::Check)).show(ui).clicked() {
+                if !selected {
+                    acts.push(Act::Account(id.clone()))
+                }
+                ui.close()
+            }
+            let indent = TEXT_AT - controls::PAD;
+            if let Some(who) = accounts.get(id) {
+                under(ui, indent, RichText::new(first_line(who, 32)).small().color(DIM));
+            }
+            for u in limits.get(id).iter().flat_map(|l| l.current(now_seconds())) {
+                let used = format!("{} · {:.0}% used", u.label, u.used_percent.clamp(0., 100.));
+                under(ui, indent, RichText::new(used).small().color(DIM));
+            }
+        };
+        let all = t.accounts.all();
+        let mut kinds: Vec<AgentKind> = Vec::new();
+        all.iter().for_each(|a| if !kinds.contains(&a.kind) { kinds.push(a.kind) });
+        for kind in kinds {
+            let same: Vec<&Account> = all.iter().filter(|a| a.kind == kind).collect();
+            if let [only] = same[..] {
+                account(ui, only);
+                continue;
+            }
+            let value = if t.chat.agent == kind { first_line(&t.agent_name(), 18) } else { format!("{} accounts", same.len()) };
+            submenu(ui, Row::new(kind.name()).logo(workspace::logo(kind)), &value, |ui| same.iter().for_each(|a| account(ui, a)));
+        }
+        if t.started() {
+            ui.separator();
+            controls::caption(ui, "Your next message shares this chat");
+        }
+    });
+}
+fn approvals(ui: &mut Ui, at: Rect, t: &Tab, acts: &mut Vec<Act>) {
+    let r = icon_at(ui, at, Icon::Sliders, "Approvals", true);
+    popup(&r, RectAlign::TOP_END, 230., false, |ui| {
+        ui.add_enabled_ui(!t.busy, |ui| {
+            for m in modes(t.chat.agent) {
+                let r = hint(choice(ui, m.label, m.id == t.mode().id), m.description);
+                if r.clicked() && m.id != t.mode().id {
+                    acts.push(Act::Mode(m.id))
+                }
+            }
+        });
+        ui.separator();
+        submenu(ui, Row::new("Agent collaboration"), if t.auto_calls { "Auto" } else { "Ask" }, |ui| {
+            for (on, label) in [(false, "Calls: ask me"), (true, "Calls: automatic")] {
+                if hint(choice(ui, label, on == t.auto_calls), "Automatic calls can use more of your limits.").clicked() {
+                    acts.push(Act::AutoCalls(on))
+                }
+            }
+        });
+    });
+}
+/// The plus, which is a cross while something is recorded: `turned` goes from 0 to 1. Returns whether that was discarded.
+fn attach(ui: &mut Ui, at: Rect, t: &mut Tab, acts: &mut Vec<Act>, voice: &voice::Voice, turned: f32) -> bool {
+    let records = voice.records(t.chat.id);
+    let label = if records { "Discard recording" } else { "Add" };
+    let sense = if voice.just_ended() { Sense::hover() } else { Sense::click() };
+    let r = ui.interact(at, ui.scope_id().with("add"), sense);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    controls::plate(ui, &r, true, false);
+    let opened = look::moved(ui.ctx(), r.id.with("moved"), !records && controls::is_open(&r), 0.24);
+    // An eighth of a turn against the clock, and the same way back.
+    ui.painter().extend(Icon::Plus.shapes(at.center(), TEXT, opened - turned / 4.));
+    if records {
+        return hint(r, label).clicked();
+    }
+    if !controls::is_open(&r) {
+        hint(r.clone(), label);
+    }
+    popup(&r, RectAlign::TOP_START, 210., false, |ui| {
+        if Row::new("Add photos and files").show(ui).clicked() {
+            acts.push(Act::Attach);
+            ui.close()
+        }
+        submenu(ui, Row::new("Slash commands"), "", |ui| {
+            let sign = if t.chat.agent == AgentKind::Codex { '$' } else { '/' };
+            if t.skills.is_empty() && Row::new("Type a command").show(ui).clicked() {
+                t.draft.insert(0, sign);
+                ui.close();
+            }
+            for skill in &t.skills {
+                let r = Row::new(&skill.name).show(ui);
+                let r = if skill.description.is_empty() { r } else { hint(r, &skill.description) };
+                if r.clicked() {
+                    t.draft = format!("{sign}{} {}", skill.name, t.draft);
+                    ui.close()
+                }
+            }
+        });
+    });
+    false
+}
+
+/// The microphone. When it is pressed it slides to the end of the box, and from half way on it turns into the tick.
+fn microphone(ui: &mut Ui, from: Rect, to: Rect, moved: f32, records: bool, enabled: bool, quick: bool) -> egui::Response {
+    // It can be pressed at once where it is going to be.
+    let r = ui.interact(if records { to } else { from }, ui.scope_id().with("microphone"), if enabled && !quick { Sense::click() } else { Sense::hover() });
+    let label = if records { "Transcribe" } else { "Dictate" };
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let at = Rect::from_center_size(from.center().lerp(to.center(), moved), from.size());
+    controls::plate_at(ui, at, &r, enabled, false);
+    let colour = if enabled { TEXT } else { DIM.gamma_multiply(0.6) };
+    let turned = (moved * 2. - 1.).max(0.);
+    if turned < 1. {
+        let mut shapes = egui::Shape::Vec(Icon::Microphone.shapes(pos2(0., 0.), colour.gamma_multiply(1. - turned), 0.));
+        shapes.transform(egui::emath::TSTransform::new(at.center().to_vec2(), 1. - 0.55 * turned));
+        ui.painter().add(shapes);
+    }
+    if turned > 0. {
+        // Drawn like a pen would, out of what is left of the microphone.
+        let [start, corner, end] = [(-5., 0.), (-1.7, 3.6), (5., -3.6)].map(|(x, y)| at.center() + vec2(x, y));
+        let (short, long) = (start.distance(corner), corner.distance(end));
+        let drawn = turned * (short + long);
+        let mut line = vec![start, start.lerp(corner, (drawn / short).min(1.))];
+        if drawn > short {
+            line.push(corner.lerp(end, (drawn - short) / long));
+        }
+        ui.painter().add(egui::Shape::line(line, Stroke::new(1.6, colour.gamma_multiply(turned.sqrt()))));
+    }
+    hint(r, label)
+}
+
+/// A place of its own in the row, more or less see-through.
+fn faded(ui: &mut Ui, name: &str, at: Rect, seen: f32) -> Ui {
+    let mut part = ui.new_child(egui::UiBuilder::new().id_salt(name).max_rect(at));
+    part.multiply_opacity(seen.clamp(0., 1.));
+    part
+}
+
+/// Whether Enter was pressed to send. Shift+Enter is left for the text field, which starts a new line.
+pub(super) fn enter(ui: &Ui, id: egui::Id) -> bool {
+    let mut enter = false;
+    if ui.memory(|m| m.has_focus(id)) && !Popup::is_any_open(ui.ctx()) {
+        // consume_key would also match with Shift.
+        ui.input_mut(|i| {
+            i.events.retain(|event| {
+                if let egui::Event::Key { key: Key::Enter, pressed: true, modifiers, repeat, .. } = event {
+                    if modifiers.is_none() {
+                        enter |= !repeat;
+                        return false;
+                    }
+                }
+                true
+            })
+        });
+    }
+    enter
+}
+
+/// The icons, and the text between them. With one line all have one middle. With more, the icons stay at the last one.
+/// While something is recorded, its sound takes the place of the text.
+fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice, small: bool) {
+    const GAP: f32 = 4.;
+    let id = egui::Id::unique(("draft", t.chat.id));
+    let records = voice.records(t.chat.id);
+    let moved = look::moved(ui.ctx(), id.with("recording"), records, 0.24);
+    let moved = moved * moved * (3. - 2. * moved);
+    let enter = !records && enter(ui, id);
+    let around = HEIGHT + 6.;
+    let width = (ui.available_width() - around - 3. * (HEIGHT + GAP) - 6.).max(60.);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let one = ui.text_style_height(&egui::TextStyle::Body);
+    let most = (ui.ctx().content_rect().height() * 0.19).clamp(one, 168.);
+    let written = ui.painter().layout(t.draft.clone(), font, TEXT, width);
+    let words = written.size().y.clamp(one, most);
+    let pad = ((HEIGHT - one) / 2.).round_ui();
+    let high = egui::lerp(words + 2. * pad..=HEIGHT, moved);
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+    let place = |x: f32| Rect::from_min_size(pos2(x, all.bottom() - HEIGHT), vec2(HEIGHT, HEIGHT));
+    // The ring around the last one needs a little more room.
+    let from_right = |n: f32| place(all.right() - HEIGHT - n * (HEIGHT + GAP) - if n > 0. { 4. } else { 0. });
+
+    if attach(ui, place(all.left()), t, acts, voice, moved) {
+        voice.cancel();
+    }
+    let text = Rect::from_min_size(pos2(all.left() + around, all.top() + pad), vec2(width, words));
+    let last_line = Rect::from_min_max(pos2(text.left(), all.bottom() - HEIGHT), pos2(text.right(), all.bottom()));
+    if records {
+        if moved < 0.5 && !t.draft.is_empty() {
+            let part = faded(ui, "leaving", text, 1. - 2. * moved);
+            part.painter().with_clip_rect(text.intersect(all)).galley(text.min, written, TEXT);
+        }
+        let end = egui::lerp(from_right(2.).left()..=from_right(0.).left(), moved) - 6.;
+        let mut part = faded(ui, "sounding", last_line, (moved - 0.35) / 0.65);
+        voice.sound(&mut part, last_line.with_max_x(end));
+    } else if !voice.reading(ui, t.chat.id, last_line) {
+        let about = format!("Message {}…", t.agent_name());
+        let mut field = faded(ui, "text", text, 1. - moved);
+        ScrollArea::vertical().id_salt("draft").max_height(words).min_scrolled_height(words).overlay(&mut field, |ui| {
+            // A field is otherwise as high as a button, and its text no longer in line with the icons.
+            ui.spacing_mut().interact_size.y = 0.;
+            ui.add(
+                egui::TextEdit::multiline(&mut t.draft)
+                    .id(id)
+                    .hint_text(about)
+                    .desired_rows(1)
+                    .desired_width(width)
+                    .frame(Frame::new())
+                    .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
+            );
+        });
+    }
+
+    let ready = !t.draft.trim().is_empty() || !t.images.is_empty();
+    let mut pressed = false;
+    if moved < 0.5 {
+        let mut part = faded(ui, "end", all, 1. - 2. * moved);
+        approvals(&mut part, from_right(1.), t, acts);
+        pressed = controls::send(&mut part, from_right(0.), ready, t.busy, t.stopping.is_some()).clicked();
+        pressed &= !records && !voice.just_ended();
+    }
+    // Last, so that it lies above the others on its way.
+    let usable = records || (voice.idle() && !t.busy);
+    if microphone(ui, from_right(2.), from_right(0.), moved, records, usable, !records && voice.just_ended()).clicked() {
+        if records {
+            voice.finish();
+        } else if let Err(e) = voice.start(t.chat.id, small) {
+            t.problem = Some(e)
+        }
+    }
+    if t.busy {
+        // The second click of a double click on "Send" is no wish to stop.
+        if pressed && t.since.is_none_or(|since| since.elapsed() > Duration::from_millis(350)) {
+            acts.push(Act::Stop);
+        }
+    } else if ready && (enter || pressed) {
+        acts.push(Act::Send);
+    }
+}
+
+pub(super) fn compose(
+    ui: &mut Ui,
+    t: &mut Tab,
+    acts: &mut Vec<Act>,
+    limits: &HashMap<String, Limits>,
+    accounts: &HashMap<String, String>,
+    voice: &mut voice::Voice,
+    small: bool,
+) {
+    const INSIDE: i8 = 8;
+    ui.spacing_mut().item_spacing.x = 4.;
+    Frame::new()
+        .fill(Color32::from_gray(45))
+        .stroke(Stroke::new(1., Color32::from_white_alpha(36)))
+        .corner_radius(look::CARD_CORNER)
+        .inner_margin(Margin::same(INSIDE))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !t.images.is_empty() {
+                ScrollArea::horizontal().id_salt("attachments").overlay(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (at, path) in t.images.iter().enumerate() {
+                            let picture = egui::Image::new(picture_uri(&path.display().to_string())).max_size(vec2(68., 48.));
+                            let r = ui.add(picture.corner_radius(look::CORNER));
+                            let corner = Rect::from_center_size(r.rect.right_top() + vec2(-11., 11.), vec2(18., 18.));
+                            ui.painter().rect_filled(corner, 5., Color32::from_black_alpha(170));
+                            if ui.push_id(at, |ui| icon_at(ui, corner, Icon::Close, "Remove", true)).inner.clicked() {
+                                acts.push(Act::DropImage(at))
+                            }
+                        }
+                    });
+                });
+            }
+            line(ui, t, acts, voice, small);
+        });
+    // In one column with the icons at both ends of the box.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        ui.add_space(f32::from(INSIDE));
+        agent_picker(ui, t, acts, limits, accounts);
+        ui.add_space(4.);
+        let mode = t.mode();
+        let shown = RichText::new(format!("·   {}", mode.label)).color(if mode.unsafe_mode { RED } else { DIM }).small();
+        hint(ui.add(Label::new(shown).selectable(false)), mode.description);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(f32::from(INSIDE) - 4.);
+            usage_box::ring(ui, t, limits.get(&t.chat.account));
+            model_picker(ui, t, acts)
+        });
+    });
+}

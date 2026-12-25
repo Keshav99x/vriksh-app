@@ -1,0 +1,232 @@
+//! What each click does.
+
+use super::*;
+use crate::tab::git_setting;
+
+impl VrikshApp {
+    pub(super) fn act(&mut self, act: Act, ctx: &egui::Context) {
+        let active = self.active;
+        self.mark_search();
+        self.mark_tools();
+        match act {
+            Act::Search(on) => {
+                if let Some(project) = self.tabs.get(active).map(|t| t.chat.project.clone()) {
+                    self.set_search(&project, on, ctx);
+                }
+            }
+            Act::Strength(strength) => {
+                self.glass.strength = strength;
+                if let Err(error) = self.store.set_setting(STRENGTH, strength.name()) {
+                    if let Some(tab) = self.tabs.get_mut(active) {
+                        tab.problem = Some(format!("This choice could not be saved: {error}"));
+                    }
+                }
+            }
+            Act::ShowBrowser(on) => self.show_browser(on),
+            Act::TakeBrowser(on) => self.take_browser(on),
+            Act::Hand(hand) => self.hand(hand),
+            Act::LookAt(tab) => self.look_at(tab),
+            Act::Download(id, wish) => self.download_wish(id, wish),
+            Act::ShowMemory => self.open_memory(),
+            Act::ShowTools => self.open_tools(),
+            Act::Item(item, on, project) => self.set_item(&item, on, project),
+            Act::KeepOut(folder, out) => self.keep_out(&folder, out),
+            Act::AskClearBrowser => self.modal = Some(Modal::ClearBrowser),
+            Act::New if self.store.accounts.is_empty() => self.start_adding(None),
+            Act::New => {
+                if let Err(error) = self.new_tab(None, None) {
+                    if let Some(tab) = self.tabs.get_mut(active) {
+                        tab.problem = Some(format!("A new chat could not be saved: {error}"));
+                    }
+                }
+                self.connect();
+            }
+            Act::Show(at) => {
+                self.active = at;
+                self.connect();
+            }
+            Act::Reopen(id) => {
+                if let Some(at) = self.tabs.iter().position(|t| t.chat.id == id) {
+                    self.active = at;
+                } else if let Some(mut chat) = self.saved.iter().find(|c| c.id == id).cloned() {
+                    chat.open = true;
+                    let saved = self.store.save_chat(&chat);
+                    self.open_tab(chat).keep(saved);
+                }
+                self.connect();
+            }
+            Act::CloseTab(id) => {
+                if self.tabs.iter().any(|t| t.chat.id == id && t.busy) {
+                    self.modal = Some(Modal::CloseTab(id));
+                } else {
+                    self.close_tab(id);
+                }
+            }
+            Act::NewWith(id) => {
+                if let Err(error) = self.new_tab(Some(&id), None) {
+                    self.tell_problem(format!("A new chat could not be saved: {error}"));
+                }
+                self.connect();
+            }
+            Act::NewIn(_) if self.store.accounts.is_empty() => self.start_adding(None),
+            Act::NewIn(id) => {
+                let primary = self.projects.iter().find(|p| p.id == id).map(|p| p.primary.clone()).unwrap_or_default();
+                if !Path::new(&primary).is_dir() {
+                    self.load_projects();
+                    return self.tell_problem(format!("The folder of this project was not found: {primary}. Choose another primary folder in its settings."));
+                }
+                if let Err(error) = self.new_tab(None, Some(id)) {
+                    self.tell_problem(format!("A new chat could not be saved: {error}"));
+                }
+                self.layout.open_project(id);
+                self.connect();
+            }
+            Act::CreateProject => self.create_project(),
+            Act::SaveProject(project) => self.save_project(project),
+            Act::AskRemoveProject(id) => self.modal = Some(Modal::RemoveProject(id)),
+            Act::PickFolders => self.pick_folders(),
+            Act::Folder => {
+                if let Some(folder) = rfd::FileDialog::new().set_title("Choose the project folder").pick_folder() {
+                    self.choose_folder(&folder);
+                }
+            }
+            Act::Add(kind) => self.start_adding(kind),
+            Act::LookUp(id) => {
+                self.unclear.remove(&id);
+                if let Some(account) = self.store.accounts.get(&id) {
+                    self.desks.remove(&id);
+                    self.look_up(&account);
+                }
+            }
+            Act::WriteNotes => self.write_notes(active),
+            Act::Page(choice) => {
+                let Some(tab) = self.tabs.get_mut(active) else { return };
+                tab.choose_page(&self.store, choice);
+                let project = folder_key(&tab.chat.project);
+                // Other chats of the project may have asked the same.
+                for tab in self.tabs.iter_mut().filter(|t| t.page_asked && folder_key(&t.chat.project) == project) {
+                    tab.write_notes(&self.store);
+                }
+            }
+            Act::DeleteChat(id) => self.modal = Some(Modal::DeleteChat(id)),
+            Act::SignOut(id) => self.ask_sign_out(&id),
+            Act::SignInTo(id) => self.sign_in_to(&id),
+            Act::ShowAccounts => self.layout.show_accounts(),
+            Act::HideUpdate => self.new_version = None,
+            Act::Hide(SAME, who) => self.same_hidden = Some(who),
+            Act::Send | Act::SendEdit => {
+                let changed = matches!(act, Act::SendEdit);
+                if self.same_folder().is_some() {
+                    self.modal = Some(Modal::SameFolder(changed));
+                } else {
+                    self.send(changed);
+                }
+            }
+            Act::Account(id) => self.switch_agent(active, &id),
+            Act::Move(id, up) => self.move_account(&id, up),
+            Act::LeaveOut(id, on) => self.leave_out(&id, on),
+            Act::AskRemove(id) => self.ask_remove(&id),
+            act => {
+                let Some(tab) = self.tabs.get_mut(active) else { return };
+                match act {
+                    Act::Model(model) => {
+                        tab.chat.model = Some(model);
+                        tab.changed(&self.store);
+                        tab.keep_choice(&self.store);
+                        tab.connect(&self.programs, &self.tell);
+                    }
+                    Act::Effort(effort) => {
+                        tab.chat.effort = Some(effort);
+                        tab.changed(&self.store);
+                        tab.keep_choice(&self.store);
+                        tab.connect(&self.programs, &self.tell);
+                    }
+                    Act::Mode(id) => {
+                        if modes(tab.chat.agent).iter().any(|m| m.id == id && m.unsafe_mode) {
+                            self.modal = Some(Modal::UnsafeMode(id));
+                        } else {
+                            tab.chat.mode = id.into();
+                            tab.changed(&self.store);
+                            tab.connect(&self.programs, &self.tell);
+                        }
+                    }
+                    Act::Stop => {
+                        self.added.runner.stop(tab.chat.id);
+                        tab.stop(&self.store);
+                    }
+                    Act::Again => tab.try_again(&self.store, &self.programs, &self.tell),
+                    Act::Attach => {
+
+                        for path in rfd::FileDialog::new().set_title("Add photos and files").pick_files().unwrap_or_default() {
+                            add_file(tab, &path);
+                        }
+                    }
+                    Act::DropImage(at) => {
+                        if at < tab.images.len() {
+                            tab.images.remove(at);
+                        }
+                    }
+                    Act::Answer(id, answer) => tab.answer(&self.store, &self.programs, &self.tell, &id, &answer),
+                    Act::SignIn => tab.sign_in(&self.programs, &self.tell),
+                    Act::CancelSignIn => tab.cancel_sign_in(),
+                    Act::Hide("problem", _) => tab.problem = None,
+                    Act::Hide(what, text) => {
+                        if what == "git" {
+                            // Once is enough, also after the next start.
+                            let saved = self.store.set_setting(&git_setting(&tab.chat.project), &text);
+                            tab.keep(saved);
+                        }
+                        tab.hidden.insert(what, text);
+                    }
+                    Act::Like(at, good) => tab.like(&self.store, at, good),
+                    Act::Remember(id, yes) => tab.answer_proposal(&self.store, id, yes),
+                    Act::UndoSaved(at) => tab.undo_saved(&self.store, at),
+                    Act::Open(at, all) => {
+                        if let Some(shown) = tab.messages.get_mut(at) {
+                            let open = if all { &mut shown.steps_open } else { &mut shown.open };
+                            *open = !*open;
+                        }
+                        if at < tab.messages.len() {
+                            tab.messages[at].drawn = None;
+                            tab.steps_changed(at);
+                        }
+                        tab.steady = 4;
+                    }
+                    Act::WriteKept => tab.write_kept(&self.store),
+                    Act::Edit(at) => tab.edit(at),
+                    Act::CancelEdit => tab.editing = None,
+                    Act::OpenRecipes => {
+                        let folder = memory::home(Path::new(&tab.chat.project)).join(memory::RECIPES);
+                        if !folder.is_dir() {
+                            tab.problem = Some("There are no recipes yet. Press the thumb up below a result you like.".into());
+                        } else if let Err(error) = programs::open(&folder) {
+                            tab.problem = Some(format!("The recipes could not be opened: {error}"));
+                        }
+                    }
+                    Act::AutoCalls(auto) => tab.set_auto_calls(&self.store, auto),
+                    Act::UsualSandbox => {
+                        tab.usual_sandbox = true;
+                        tab.disconnect();
+                        tab.connect(&self.programs, &self.tell);
+                    }
+                    Act::OpenMemory => {
+                        let file = memory::home(Path::new(&tab.chat.project)).join(memory::FILE);
+                        if !file.is_file() {
+                            tab.problem = Some("There is no project.md yet. It is made when there is something worth saving.".into());
+                        } else if let Err(error) = programs::open(&file) {
+                            tab.problem = Some(format!("project.md could not be opened: {error}"));
+                        }
+                    }
+                    Act::UndoMemory => {
+                        tab.problem = Some(match memory::undo(Path::new(&tab.chat.project)) {
+                            Ok(true) => "The last change to project.md was undone.".into(),
+                            Ok(false) => "There is no earlier project.md to go back to.".into(),
+                            Err(error) => format!("project.md could not be changed: {error}"),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}

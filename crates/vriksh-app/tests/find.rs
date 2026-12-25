@@ -1,0 +1,231 @@
+#![cfg(windows)]
+//! Search in a project, in the real window code, with a tiny made-up model and a stand-in agent.
+//!
+//! With `VRIKSH_GRAPHIFY` set to Graphify's program, the code map is tried too.
+
+#[path = "../../vriksh-core/fake/documents.rs"]
+mod documents;
+
+use vriksh_app::app::VrikshApp;
+use vriksh_app::{look, programs::Programs};
+use vriksh_core::store::Role;
+use egui_kittest::kittest::Queryable;
+use egui_kittest::Harness;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+type Window = Harness<'static, Option<VrikshApp>>;
+
+struct Place {
+    _folder: tempfile::TempDir,
+    root: PathBuf,
+    project: PathBuf,
+}
+
+fn place() -> Place {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().to_owned();
+    documents::tiny(&root.join("model"));
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("space.pdf"), documents::pdf(&["Nothing much", "The rocket engine burns methane"])).unwrap();
+    std::fs::write(project.join("scan.pdf"), documents::pdf(&["", ""])).unwrap();
+    Place { _folder: folder, root, project }
+}
+
+fn open(place: &Place, graphify: Option<PathBuf>) -> Window {
+    let (chats, model) = (place.root.join("chats.db"), place.root.join("model"));
+    let mut ready = false;
+    let mut h = Harness::builder().with_size([1180.0, 780.0]).allow_missing_glyphs().build_ui_state(
+        move |ui, app: &mut Option<VrikshApp>| {
+            if !std::mem::replace(&mut ready, true) {
+                look::apply(ui.ctx());
+                egui_extras::install_image_loaders(ui.ctx());
+                return;
+            }
+            let programs = Programs {
+                claude: Some(env!("CARGO_BIN_EXE_fake-agent").into()),
+                own: Some(env!("CARGO_BIN_EXE_Vriksh").into()),
+                model: Some(model.clone()),
+                graphify: graphify.clone(),
+                ..Programs::default()
+            };
+            app.get_or_insert_with(|| {
+                vriksh_core::store::Store::open(&chats).unwrap().add_first_five().unwrap();
+                VrikshApp::new(ui.ctx(), &chats, programs, Default::default()).unwrap()
+            }).draw(ui);
+        },
+        None,
+    );
+    h.run_steps(4);
+    if app(&mut h).tabs[0].chat.project.is_empty() {
+        app(&mut h).tabs[0].chat.project = place.project.display().to_string();
+        h.run_steps(3);
+    }
+    h
+}
+
+fn app(h: &mut Window) -> &mut VrikshApp {
+    h.state_mut().as_mut().unwrap()
+}
+
+fn wait(h: &mut Window, what: &str, done: impl Fn(&VrikshApp) -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done(h.state().as_ref().unwrap()) {
+        assert!(Instant::now() < end, "waited too long: {what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.run_steps(3);
+}
+
+fn read(h: &mut Window) {
+    wait(h, "the documents", |a| a.finding.values().all(|f| !f.running && !f.again && f.summary.is_some()));
+}
+
+fn switch(h: &mut Window) {
+    h.get_by_label("Memory").click();
+    h.run_steps(3);
+    h.get_by_label("Search in this project").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+}
+
+fn say(h: &mut Window, text: &str) -> String {
+    app(h).tabs[0].draft = text.into();
+    h.run_steps(3);
+    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    wait(h, "the end of the turn", |a| !a.tabs[0].busy);
+    app(h).tabs[0].messages.iter().rev().find(|m| m.role == Role::Agent).map(|m| m.text.clone()).unwrap_or_default()
+}
+
+#[test]
+fn it_is_off_until_the_user_turns_it_on_and_that_is_kept() {
+    let place = place();
+    let mut h = open(&place, None);
+    assert!(say(&mut h, "find methane").starts_with("no such tool"));
+    assert!(!place.project.join(".vriksh/search.db").exists());
+    switch(&mut h);
+    read(&mut h);
+    let found = say(&mut h, "find methane");
+    assert!(found.contains("space.pdf, page 2") && found.contains("scan.pdf: It is a scan"), "{found}");
+    h.get_by_label("1 document(s) not fully searched");
+    // A helper may search too, but still not call anyone.
+    let a = app(&mut h);
+    a.tabs[0].set_auto_calls(&a.store, true);
+    assert!(say(&mut h, "call claude find methane").contains("space.pdf, page 2"));
+    drop(h);
+
+    let mut h = open(&place, None);
+    read(&mut h);
+    assert!(say(&mut h, "find methane").contains("page 2"));
+    switch(&mut h);
+    assert!(say(&mut h, "find methane").starts_with("no such tool"));
+}
+
+#[test]
+fn what_an_agent_wrote_is_found_after_its_task() {
+    let place = place();
+    let mut h = open(&place, None);
+    switch(&mut h);
+    read(&mut h);
+    assert_eq!(say(&mut h, "make notes.md"), "made");
+    read(&mut h);
+    // By meaning: the file says kitten.
+    assert!(say(&mut h, "find cat").contains("notes.md, line 1"));
+}
+
+#[test]
+fn missing_tools_are_told_and_the_rest_works() {
+    let place = place();
+    let mut h = open(&place, None);
+    switch(&mut h);
+    read(&mut h);
+    let problem = app(&mut h).finding.values().next().unwrap().problem.clone().unwrap();
+    assert!(problem.contains("Graphify is not on this PC"));
+    h.get_by_label("Search has a problem");
+    assert!(say(&mut h, "map main").contains("The code map is not installed"));
+    assert!(say(&mut h, "find methane").contains("page 2"));
+}
+
+#[test]
+fn git_leaves_the_apps_folder_alone() {
+    let place = place();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&place.project).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    git(&["init", "-q"]);
+    let mut h = open(&place, None);
+    switch(&mut h);
+    read(&mut h);
+    assert!(!git(&["status", "--porcelain", "--untracked-files=all"]).contains(".vriksh"));
+    assert!(!place.project.join(".gitignore").exists(), "the user's own file is not made or changed");
+    // Files that Git keeps already are told.
+    git(&["add", "-f", ".vriksh/search.db"]);
+    assert_eq!(say(&mut h, "make notes.md"), "made");
+    read(&mut h);
+    assert!(app(&mut h).finding.values().next().unwrap().problem.as_ref().unwrap().contains("Git already keeps files"));
+}
+
+#[test]
+fn the_code_map_is_made_and_kept_up_to_date() {
+    let Some(graphify) = std::env::var_os("VRIKSH_GRAPHIFY").map(PathBuf::from) else { return };
+    let place = place();
+    let code = |text: &str| std::fs::write(place.project.join("app.py"), text).unwrap();
+    std::fs::remove_file(place.project.join("scan.pdf")).unwrap();
+    // A project without code is no problem.
+    let mut h = open(&place, Some(graphify));
+    let problem = |h: &mut Window| app(h).finding.values().next().unwrap().problem.clone();
+    switch(&mut h);
+    read(&mut h);
+    assert_eq!(problem(&mut h), None);
+    code("def save_chat():\n    write_file()\n\ndef write_file():\n    pass\n");
+    // This stands in for a module of the project that must never be run by Graphify.
+    std::fs::write(place.project.join("networkx.py"), "open('PLANTED', 'w').close()\n").unwrap();
+    say(&mut h, "make a.md");
+    read(&mut h);
+    assert_eq!(problem(&mut h), None);
+    let said = say(&mut h, "map write_file");
+    assert!(said.contains("save_chat") && said.contains("app.py"), "{said}");
+    code("def write_file():\n    pass\n");
+    say(&mut h, "make b.md");
+    read(&mut h);
+    let said = say(&mut h, "map write_file");
+    assert!(!said.contains("save_chat"), "{said}");
+    assert!(say(&mut h, "map --graph=x").starts_with("answer: ") && !place.project.join("PLANTED").exists());
+    let outside: Vec<_> = std::fs::read_dir(&place.project).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!outside.iter().any(|n| n.contains("graph")), "{outside:?}");
+}
+
+#[test]
+fn turning_it_off_ends_the_reading() {
+    let place = place();
+    for n in 0..400 {
+        std::fs::write(place.project.join(format!("{n}.txt")), documents::long("The cat sat.")).unwrap();
+    }
+    let mut h = open(&place, None);
+    switch(&mut h);
+    wait(&mut h, "the first file", |a| a.finding.values().any(|f| f.doing.is_some()));
+    switch(&mut h);
+    wait(&mut h, "the end", |a| a.finding.values().all(|f| !f.running));
+    assert!(!app(&mut h).tabs[0].search);
+}
+
+#[test]
+fn a_search_is_shown_in_plain_words() {
+    let say = |title: &str, detail: &str| vriksh_app::find::readable(title.into(), detail.into());
+    let plain = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(say("mcp__vriksh__search_documents", r#"{"question":"cat"}"#), plain("Search the documents", "cat"));
+    assert_eq!(say("vriksh: code_map", "{\"name\":\"main\"}\nNot found"), plain("Look at the code map", "main\nNot found"));
+    assert_eq!(say("Use a tool", "vriksh_code_map"), plain("Look at the code map", "vriksh_code_map"));
+    // Saved before the app was renamed.
+    assert_eq!(say("mcp__combiagent__search_documents", r#"{"question":"cat"}"#), plain("Search the documents", "cat"));
+    assert_eq!(say("Run a command", "grep code_map"), plain("Run a command", "grep code_map"));
+}

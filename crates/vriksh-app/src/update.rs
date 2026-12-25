@@ -1,0 +1,126 @@
+//! A new version waits in the folder `update` beside the app, and is taken at the next start. The app never closes
+//! itself for it.
+//!
+//! The old version does the work: it checks the new one, copies the chats, puts it in place and starts it. It ends only
+//! when the new one has drawn its window. Otherwise it puts everything back and goes on itself.
+
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use vriksh_core::store;
+
+const FOLDER: &str = "update";
+const NEXT: &str = "Vriksh.exe";
+/// Written last, so without it nothing is ready. It holds the SHA-256 of the new version.
+const SUM: &str = "Vriksh.sha256";
+const BEFORE: &str = "previous.exe";
+const REFUSED: &str = "did-not-start.exe";
+/// In front of the file that a new version makes to say that it has started.
+pub const STARTED: &str = "--started";
+/// How long a new version may take until its window is there.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// There is nothing to take now.
+    Nothing,
+    /// The new version runs. This one must end.
+    Runs,
+    /// It was not taken, for this reason. This version goes on.
+    Not(String),
+}
+
+/// Whether a new version is ready beside this app.
+pub fn waits(app: &Path) -> bool {
+    app.parent().is_some_and(|folder| folder.join(FOLDER).join(SUM).is_file() && folder.join(FOLDER).join(NEXT).is_file())
+}
+
+/// Held as long as the window is open, so that nothing is exchanged below a second one.
+pub fn hold(data: &Path) -> io::Result<File> {
+    fs::create_dir_all(data)?;
+    File::options().write(true).create(true).truncate(false).share_mode(0).open(data.join("open.lock"))
+}
+
+/// Takes the version that waits, if there is one.
+pub fn take(app: &Path, data: &Path, patience: Duration) -> Taken {
+    if !waits(app) || hold(data).is_err() {
+        return Taken::Nothing;
+    }
+    match exchange(app, data, patience) {
+        Ok(()) => Taken::Runs,
+        Err(why) => Taken::Not(why),
+    }
+}
+
+fn exchange(app: &Path, data: &Path, patience: Duration) -> Result<(), String> {
+    let folder = app.with_file_name(FOLDER);
+    let (next, sum, before, refused) = (folder.join(NEXT), folder.join(SUM), folder.join(BEFORE), folder.join(REFUSED));
+    let good = "Nothing was changed, and this version goes on.";
+    let wanted = fs::read_to_string(&sum).map_err(|error| format!("The new version could not be read. {good}\n\n{error}"))?;
+    let bytes = fs::read(&next).map_err(|error| format!("The new version could not be read. {good}\n\n{error}"))?;
+    if !wanted.trim().eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(&bytes))) {
+        // Without the sum it is not looked at again.
+        let _ = fs::remove_file(&sum);
+        return Err(format!("The new version is not the one that was made ready, so it was not used. {good}"));
+    }
+    let chats = data.join("chats.db");
+    let copy = if chats.is_file() { Some(store::copy_for_update(&chats).map_err(|error| format!("The chats could not be copied first, so the new version waits. {good}\n\n{error}"))?) } else { None };
+    // A program that runs can be renamed, but not written over.
+    fs::rename(app, &before).map_err(|error| format!("The new version could not be put in place. {good}\n\n{error}"))?;
+    if let Err(error) = fs::rename(&next, app) {
+        fs::rename(&before, app).map_err(|worse| format!("Vriksh.exe is now {}. Put it back by hand.\n\n{worse}", before.display()))?;
+        return Err(format!("The new version could not be put in place. {good}\n\n{error}"));
+    }
+    let _ = fs::remove_file(&sum);
+    let marker = data.join("started");
+    let _ = fs::remove_file(&marker);
+    let Err(why) = runs(app, &marker, patience) else {
+        let _ = fs::remove_file(&marker);
+        return Ok(());
+    };
+    let back = fs::rename(app, &refused).and_then(|()| fs::rename(&before, app));
+    back.map_err(|error| format!("The new version did not start: {why}. The one before is {}. Put it back by hand.\n\n{error}", before.display()))?;
+    if let Some(copy) = copy {
+        // The new version may have changed how the chats are kept. Nobody could write in it, so nothing is lost.
+        put_back(&chats, &copy).map_err(|error| format!("The new version did not start, and the one before is back. The chats as they were are in {}.\n\n{error}", copy.display()))?;
+    }
+    Err(format!("The new version did not start: {why}. The one before is back, and your chats are as they were."))
+}
+
+fn runs(app: &Path, marker: &Path, patience: Duration) -> Result<(), String> {
+    let mut new = Command::new(app).arg(STARTED).arg(marker).spawn().map_err(|error| error.to_string())?;
+    let since = Instant::now();
+    loop {
+        if marker.exists() {
+            return Ok(());
+        }
+        match new.try_wait() {
+            Ok(Some(_)) if marker.exists() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("it ended at once ({status})")),
+            _ if since.elapsed() > patience => {
+                let _ = new.kill();
+                let _ = new.wait();
+                return Err("its window did not come".into());
+            }
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+fn put_back(chats: &Path, copy: &Path) -> io::Result<()> {
+    let aside = |end: &str| (PathBuf::from(format!("{}{end}", chats.display())), chats.with_file_name(format!("chats.after-failed-update.db{end}")));
+    for end in ["", "-wal", "-shm"] {
+        let (from, to) = aside(end);
+        if from.exists() {
+            fs::rename(from, to)?;
+        } else if to.exists() {
+            // A part of an older one would not fit to it.
+            fs::remove_file(to)?;
+        }
+    }
+    fs::copy(copy, chats).map(drop)
+}

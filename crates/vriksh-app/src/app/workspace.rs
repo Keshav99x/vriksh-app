@@ -1,0 +1,665 @@
+//! Chrome, navigation, and independent sidebar widths.
+use super::*;
+use crate::controls::{caption, choice, context_menu, hint, icon, icon_at, popup, under, HEIGHT, PAD, ROW, TEXT_AT};
+use egui::{pos2, Rect, RectAlign, Stroke, ViewportCommand as Window};
+use std::collections::HashSet;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Preferences {
+    visible: [bool; 2],
+    widths: [f32; 2],
+    pins: HashSet<i64>,
+    /// The pinned folders of versions before there were projects, which still read this.
+    projects: HashSet<String>,
+    small: bool,
+    #[serde(default)]
+    projects_closed: bool,
+    #[serde(default)]
+    open_projects: HashSet<i64>,
+}
+
+/// Downsample the strip under the header and enlarge it with linear filtering.
+/// The callback runs after messages and before the controls on the native Glow renderer.
+pub(super) fn blur(ui: &Ui, mut rect: Rect) {
+    use eframe::{
+        egui_glow,
+        glow::{self, HasContext},
+    };
+    rect.max.y = rect.min.y + 46.;
+    let callback = egui_glow::CallbackFn::new(|info, painter| {
+        let gl = painter.gl();
+        let v = info.viewport_in_pixels();
+        let (x, y, w, h) = (v.left_px, v.from_bottom_px, v.width_px, v.height_px);
+        if w < 16 || h < 16 {
+            return;
+        }
+        let (sw, sh) = (w / 12, h / 12);
+        // SAFETY: the painter owns the current context on this thread. Restore
+        // all bindings and the scissor test before egui resumes drawing.
+        unsafe {
+            let Ok(fb) = gl.create_framebuffer() else { return };
+            let Ok(rb) = gl.create_renderbuffer() else {
+                gl.delete_framebuffer(fb);
+                return;
+            };
+            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let old = gl.get_parameter_renderbuffer(glow::RENDERBUFFER_BINDING);
+            let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, sw, sh);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fb));
+            gl.framebuffer_renderbuffer(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(rb));
+            if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
+                gl.blit_framebuffer(x, y, x + w, y + h, 0, 0, sw, sh, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fb));
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+                gl.blit_framebuffer(0, 0, sw, sh, x, y, x + w, y + h, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            }
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+            gl.bind_renderbuffer(glow::RENDERBUFFER, old);
+            if scissor {
+                gl.enable(glow::SCISSOR_TEST)
+            }
+            gl.delete_renderbuffer(rb);
+            gl.delete_framebuffer(fb);
+        }
+    });
+    ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(callback) });
+}
+pub(super) struct Workspace {
+    prefs: Preferences,
+    query: String,
+    searching: bool,
+    /// Another part of the window asked for the Accounts menu.
+    pub open_accounts: bool,
+    history: Vec<i64>,
+}
+impl Workspace {
+    pub fn load(store: &Store) -> Self {
+        let prefs = store.setting("workspace").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Preferences {
+            visible: [true, true],
+            widths: [226., 206.],
+            pins: Default::default(),
+            projects: Default::default(),
+            small: false,
+            projects_closed: false,
+            open_projects: Default::default(),
+        });
+        Self { prefs, query: String::new(), searching: false, open_accounts: false, history: store.history("").unwrap_or_default() }
+    }
+    pub fn refresh(&mut self, store: &Store) {
+        self.history = store.history(&self.query).unwrap_or_default();
+    }
+    pub fn unpin(&mut self, id: i64, store: &Store) {
+        if self.prefs.pins.remove(&id) {
+            if let Ok(s) = serde_json::to_string(&self.prefs) {
+                let _ = store.set_setting("workspace", &s);
+            }
+        }
+    }
+    /// Opens the Accounts menu, also when the sidebar is hidden.
+    pub fn show_accounts(&mut self) {
+        self.prefs.visible[0] = true;
+        self.open_accounts = true;
+    }
+    /// Shows the list and the chats of this project. It is saved with the next change.
+    pub fn open_project(&mut self, id: i64) {
+        self.prefs.projects_closed = false;
+        self.prefs.open_projects.insert(id);
+    }
+    pub fn small(&self) -> bool {
+        self.prefs.small
+    }
+}
+fn section(ui: &mut Ui, label: &str) {
+    ui.add_space(8.);
+    caption(ui, label);
+}
+/// The sign of an agent, everywhere in the window. It has letters. The makers' own logos are only in a
+/// build with the feature `own-logos`: passing them on needs the permission of the makers.
+#[cfg(feature = "own-logos")]
+fn logo_file(kind: AgentKind) -> egui::ImageSource<'static> {
+    match kind {
+        AgentKind::Claude => egui::include_image!("../../icons/private/claude-color.png"),
+        AgentKind::Codex => egui::include_image!("../../icons/private/codex-color.png"),
+        AgentKind::OpenCode => egui::include_image!("../../icons/private/opencode.png"),
+        // Its maker allows no use of its logo in writing, so it gets letters in every version.
+        AgentKind::Grok => egui::include_image!("../../icons/plain-grok.png"),
+    }
+}
+#[cfg(not(feature = "own-logos"))]
+fn logo_file(kind: AgentKind) -> egui::ImageSource<'static> {
+    match kind {
+        AgentKind::Claude => egui::include_image!("../../icons/plain-claude.png"),
+        AgentKind::Codex => egui::include_image!("../../icons/plain-codex.png"),
+        AgentKind::OpenCode => egui::include_image!("../../icons/plain-opencode.png"),
+        AgentKind::Grok => egui::include_image!("../../icons/plain-grok.png"),
+    }
+}
+pub(super) fn logo(kind: AgentKind) -> egui::Image<'static> {
+    egui::Image::new(logo_file(kind))
+    .fit_to_exact_size(vec2(19., 19.))
+}
+fn region(ui: &mut Ui, id: &str, rect: Rect, draw: impl FnOnce(&mut Ui)) {
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+    child.set_clip_rect(rect);
+    draw(&mut child);
+}
+/// The full name of a chat and when it was last used, beside its row.
+fn about_chat(r: &egui::Response, store: &Store, chat: &Chat) {
+    controls::beside(r, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.;
+        ui.add(Label::new(RichText::new(&chat.title).size(13.5).color(TEXT)).wrap());
+        if let Ok(at) = store.last_used(chat.id) {
+            ui.add(Label::new(RichText::new(message::day(at, now_seconds())).small().color(DIM)));
+        }
+    });
+}
+
+impl VrikshApp {
+    fn persist(&mut self) {
+        if let Ok(json) = serde_json::to_string(&self.layout.prefs) {
+            if let Err(e) = self.store.set_setting("workspace", &json) {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.problem = Some(e.to_string())
+                }
+            }
+        }
+    }
+    pub(super) fn workspace(&mut self, ui: &mut Ui) {
+        self.voice.poll(&mut self.tabs, ui.ctx());
+        let all = ui.ctx().content_rect();
+        ui.set_clip_rect(all);
+        ui.painter().rect_filled(all, 0., look::pane_fill(self.glass.now(), true));
+        let mut main = all;
+        let mut widths = self.layout.prefs.widths;
+        for (i, w) in widths.iter_mut().enumerate() {
+            *w = w.clamp(58., 380.) * look::moved(ui.ctx(), egui::Id::unique(("sidebar", i)), self.layout.prefs.visible[i], 0.22);
+        }
+        let budget = (all.width() - 486.).max(116.);
+        widths[1] = widths[1].min((budget - widths[0]).max(58.));
+        widths[0] = widths[0].min(budget - widths[1]);
+        main.min.x += widths[0];
+        main.max.x -= widths[1];
+        let mut left = all;
+        left.max.x = main.min.x;
+        let mut right = all;
+        right.min.x = main.max.x;
+        right.min.y += 46.;
+        for (i, panel) in [left, right].into_iter().enumerate() {
+            if panel.width() < 1. {
+                continue;
+            }
+            let edge = if i == 0 { panel.right() } else { panel.left() };
+            let p = ui.painter();
+            if i == 0 {
+                p.rect_filled(panel, 0., Color32::from_white_alpha(8));
+                let mut gradient = egui::Mesh::default();
+                for pos in [panel.left_top(), panel.right_top(), panel.right_bottom(), panel.left_bottom()] {
+                    gradient.colored_vertex(pos, Color32::from_white_alpha(if pos.y == panel.top() { 7 } else { 0 }));
+                }
+                gradient.add_triangle(0, 1, 2);
+                gradient.add_triangle(0, 2, 3);
+                p.add(gradient);
+            }
+            if panel.width() > 42. {
+                region(ui, if i == 0 { "library" } else { "sessions" }, panel.shrink(8.), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(4., 2.);
+                    if i == 0 {
+                        self.library(ui)
+                    } else {
+                        self.sessions(ui)
+                    }
+                });
+            }
+            // Keep the resize target on the sidebar side of the chat scrollbar.
+            let grip_x = if i == 0 { edge } else { edge + 3. };
+            let grip = Rect::from_center_size(pos2(grip_x, panel.center().y), vec2(8., panel.height()));
+            let r = ui.interact(grip, ui.scope_id().with(("grip", i)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            ui.painter().vline(
+                edge,
+                panel.y_range(),
+                Stroke::new(1., Color32::from_white_alpha(if r.hovered() || r.dragged() { 56 } else { 21 })),
+            );
+            if r.dragged() {
+                self.layout.prefs.widths[i] = (panel.width() + r.drag_delta().x * if i == 0 { 1. } else { -1. })
+                    .clamp(58., (budget - widths[1 - i]).clamp(58., 380.));
+            }
+            if r.drag_stopped() {
+                self.persist()
+            }
+        }
+        region(ui, "chat", main, |ui| self.chat(ui));
+        let mut title = all;
+        title.min.x = main.left();
+        title.max.y = title.min.y + 46.;
+        region(ui, "title", title, |ui| self.title(ui));
+        if !ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            resize(ui, all);
+        }
+    }
+
+    fn title(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let alpha = if self.glass.blur_header() { 226 } else { 255 };
+        ui.painter().rect_filled(rect, 0., Color32::from_rgba_unmultiplied(26, 26, 26, alpha));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 1., Stroke::new(1., Color32::from_white_alpha(21)));
+        let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let drag = ui.interact(rect, ui.scope_id().with("drag"), Sense::click_and_drag());
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(Window::StartDrag)
+        }
+        if drag.double_clicked() {
+            ui.ctx().send_viewport_cmd(Window::Maximized(!max))
+        }
+        ui.spacing_mut().item_spacing.x = 4.;
+        ui.allocate_ui_with_layout(rect.size(), Layout::left_to_right(Align::Center), |ui| {
+            ui.add_space(4.);
+            if icon(ui, Icon::PanelLeft, if self.layout.prefs.visible[0] { "Hide chat list" } else { "Show chat list" }).clicked() {
+                self.layout.prefs.visible[0] ^= true;
+                self.persist()
+            }
+            if let Some(tab) = self.tabs.get(self.active) {
+                let folder = match &tab.project {
+                    _ if tab.chat.project.is_empty() => "Choose folder".to_string(),
+                    Some(project) => project.name.clone(),
+                    None => folder_name(&tab.chat.project),
+                };
+                let mut r = ui.add_enabled(!tab.started(), controls::quiet(first_line(&folder, 17)));
+                if !tab.chat.project.is_empty() {
+                    r = hint(r, &tab.chat.project);
+                }
+                if r.clicked() {
+                    self.acts.push(Act::Folder)
+                }
+                let finding = self.finding.get(&folder_key(&tab.chat.project));
+                let acts = &mut self.acts;
+                let menu = icon(ui, Icon::Dots, "Memory");
+                popup(&menu, RectAlign::BOTTOM_START, 230., false, |ui| {
+                    caption(ui, "Memory");
+                    for (label, act) in
+                        [("Open project.md", Act::OpenMemory), ("Open recipes", Act::OpenRecipes), ("Undo the last change", Act::UndoMemory)]
+                    {
+                        if Row::new(label).show(ui).clicked() {
+                            acts.push(act);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    let mut on = tab.search;
+                    let about =
+                        "Agents can search the PDFs, long texts and code of this project. Everything stays on this PC and uses no limits.";
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.;
+                        ui.add_space(PAD);
+                        let has_project = !tab.chat.project.is_empty();
+                        let switch = ui.add_enabled_ui(has_project, |ui| look::switch(ui, &mut on, "Search in this project")).inner;
+                        if hint(switch, about).clicked() {
+                            acts.push(Act::Search(on));
+                        }
+                        ui.add_space(PAD);
+                    });
+                    if let Some(about) = finding.filter(|f| f.on).and_then(|f| f.summary.as_ref()) {
+                        caption(ui, &format!("{} documents, {} passages", about.files, about.passages));
+                    }
+                    Self::browser_menu(ui, self.browsing.getting(), acts);
+                    Self::tools_menu(ui, &self.added.switches(), &tab.on, !tab.chat.project.is_empty(), acts);
+                });
+                let remaining = (ui.available_width() - 4. * (HEIGHT + 4.) - 12.).max(1.);
+                ui.allocate_ui_with_layout(vec2(remaining, HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+                    controls::cut(ui, RichText::new(&tab.chat.title).color(DIM));
+                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(4.);
+                if icon(ui, Icon::Close, "Close window").clicked() {
+                    ui.ctx().send_viewport_cmd(Window::Close)
+                }
+                let (size, label) = if max { (Icon::Restore, "Restore") } else { (Icon::Maximise, "Maximise") };
+                if icon(ui, size, label).clicked() {
+                    ui.ctx().send_viewport_cmd(Window::Maximized(!max))
+                }
+                if icon(ui, Icon::Minimise, "Minimise").clicked() {
+                    ui.ctx().send_viewport_cmd(Window::Minimized(true))
+                }
+                if icon(ui, Icon::PanelRight, if self.layout.prefs.visible[1] { "Hide active chats" } else { "Show active chats" }).clicked() {
+                    self.layout.prefs.visible[1] ^= true;
+                    self.persist()
+                }
+            });
+        });
+    }
+
+    fn library(&mut self, ui: &mut Ui) {
+        let compact = ui.available_width() < 119.;
+        let mut dirty = false;
+        // Its middle is the middle of the title bar beside it.
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_height(HEIGHT);
+            // The tree stands above the icons of the lines below, and the name above their words.
+            let middle = if compact { ui.max_rect().center() } else { pos2(ui.max_rect().left() + 19., ui.max_rect().center().y) };
+            egui::Image::new(egui::include_image!("../../icons/vriksh.png")).paint_at(ui, Rect::from_center_size(middle, vec2(24., 24.)));
+            if !compact {
+                ui.add_space(38.);
+                crate::wordmark::show(ui, look::TEXT);
+            }
+        });
+        ui.add_space(8.);
+        let nav = |ui: &mut Ui, icon: Icon, label: &'static str| Row::new(label).icon(icon).fill().only_icon(compact).show(ui).clicked();
+        if nav(ui, Icon::Plus, "New chat") {
+            self.acts.push(Act::New)
+        }
+        if nav(ui, Icon::Search, "Search") {
+            self.layout.searching ^= true;
+            if !self.layout.searching {
+                self.layout.query.clear();
+                self.layout.refresh(&self.store)
+            } else {
+                self.layout.prefs.widths[0] = self.layout.prefs.widths[0].max(210.);
+                dirty = true;
+            }
+        }
+        if self.layout.searching && !compact && ui.add(controls::field(&mut self.layout.query, "Search chats")).changed() {
+            self.layout.refresh(&self.store)
+        }
+        if self.projects_line(ui, self.layout.prefs.projects_closed, compact) {
+            self.layout.prefs.projects_closed ^= true;
+            if compact {
+                self.layout.prefs.projects_closed = false;
+                self.layout.prefs.widths[0] = 226.;
+            }
+            dirty = true;
+        }
+        let finding = self.tabs.get(self.active).and_then(|t| self.finding.get(&folder_key(&t.chat.project))).filter(|f| f.on).cloned();
+        let unread = finding.as_ref().and_then(|f| f.summary.as_ref()).map_or(0, |s| s.unreadable.len());
+        // The two lines at the bottom always keep their full height.
+        let mut foot = ui.max_rect();
+        foot.min.y = foot.max.y - 2. * ROW - 2.;
+        let room = foot.top() - 8. - ui.cursor().top();
+        ScrollArea::vertical().id_salt("history").max_height(room.max(24.)).auto_shrink([false, false]).overlay(
+            ui,
+            |ui| {
+                if compact {
+                    return;
+                }
+                if !self.layout.prefs.projects_closed {
+                    dirty |= self.project_list(ui);
+                }
+                let current = self.tabs.get(self.active).map(|t| t.chat.id);
+                let chats: HashMap<_, _> = self.saved.iter().map(|c| (c.id, c)).collect();
+                let mut recent = Vec::new();
+                let mut pinned = Vec::new();
+                for id in &self.layout.history {
+                    let Some(c) = chats.get(id).copied().filter(|c| c.title != "New chat") else { continue };
+                    if self.layout.prefs.pins.contains(id) {
+                        pinned.push(c)
+                    } else {
+                        recent.push(c)
+                    }
+                }
+                let prefs = &mut self.layout.prefs;
+                let mut row = |ui: &mut Ui, c: &Chat| {
+                    ui.push_id(c.id, |ui| {
+                        let r = Row::new(&c.title).chosen(current == Some(c.id)).fill().boxed().show(ui);
+                        if r.clicked() {
+                            self.acts.push(Act::Reopen(c.id))
+                        }
+                        about_chat(&r, &self.store, c);
+                        context_menu(&r, |ui| {
+                            let pinned = prefs.pins.contains(&c.id);
+                            if Row::new(if pinned { "Unpin" } else { "Pin chat" }).show(ui).clicked() {
+                                if pinned {
+                                    prefs.pins.remove(&c.id);
+                                } else {
+                                    prefs.pins.insert(c.id);
+                                }
+                                dirty = true;
+                                ui.close();
+                            }
+                            if Row::new("Delete chat").show(ui).clicked() {
+                                self.acts.push(Act::DeleteChat(c.id));
+                                ui.close()
+                            }
+                        });
+                    });
+                };
+                if !pinned.is_empty() {
+                    section(ui, "Pinned");
+                }
+                for c in pinned {
+                    row(ui, c)
+                }
+                section(ui, if self.layout.searching { "Results" } else { "Recents" });
+                for c in recent {
+                    row(ui, c);
+                }
+                if let Some(find) = &finding {
+                    if let Some((doing, part)) = &find.doing {
+                        caption(ui, doing);
+                        look::bar(ui, *part, WHITE);
+                    }
+                    if let Some(problem) = &find.problem {
+                        hint(under(ui, 0., RichText::new("Search has a problem").small().color(AMBER)), problem);
+                    }
+                    if unread > 0 {
+                        let list = find.summary.iter().flat_map(|s| &s.unreadable).take(12).map(|(name, why)| format!("{name}: {why}"));
+                        let text = RichText::new(format!("{unread} document(s) not fully searched")).small().color(AMBER);
+                        hint(under(ui, 0., text), list.collect::<Vec<_>>().join("\n"));
+                    }
+                }
+                for (kind, version) in self.versions.iter().filter(|(k, v)| v != programs::tested(*k)) {
+                    let text = RichText::new(format!("{} {version} is untested", kind.name())).small().color(AMBER);
+                    hint(under(ui, 0., text), format!("Vriksh was tested with {}. This one will probably work too.", programs::tested(*kind)));
+                }
+            },
+        );
+        let mut foot = ui.new_child(egui::UiBuilder::new().id_salt("foot").max_rect(foot));
+        let ui = &mut foot;
+        self.accounts_menu(ui, compact);
+        let r = Row::new("Settings").icon(Icon::Gear).fill().only_icon(compact).show(ui);
+        popup(&r, RectAlign::TOP_START, 210., false, |ui| {
+            caption(ui, "Glass strength");
+            for (strength, label) in Strength::ALL {
+                if choice(ui, label, self.glass.strength == strength).clicked() {
+                    self.acts.push(Act::Strength(strength));
+                }
+            }
+            ui.separator();
+            if Row::new("Tools").show(ui).clicked() {
+                self.acts.push(Act::ShowTools);
+                ui.close();
+            }
+            if self.memory.is_some() {
+                if Row::new("Memory").show(ui).clicked() {
+                    self.acts.push(Act::ShowMemory);
+                    ui.close();
+                }
+                ui.separator();
+            }
+            caption(ui, "Local dictation");
+            for (small, label) in [(false, "Whisper Turbo"), (true, "Whisper Small")] {
+                if choice(ui, label, self.layout.prefs.small == small).clicked() {
+                    self.layout.prefs.small = small;
+                    dirty = true;
+                }
+            }
+        });
+        if dirty {
+            self.persist()
+        }
+    }
+    /// The projects, and below each open one its chats. Returns whether one was opened or closed.
+    fn project_list(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
+        if self.projects.is_empty() {
+            controls::under(ui, TEXT_AT - PAD, RichText::new("No projects yet").small().color(DIM));
+        }
+        for project in self.projects.clone() {
+            ui.push_id(("project", project.id), |ui| {
+                if self.project_line(ui, &project) {
+                    changed = true;
+                    if !self.layout.prefs.open_projects.remove(&project.id) {
+                        self.layout.prefs.open_projects.insert(project.id);
+                    }
+                }
+                if !self.layout.prefs.open_projects.contains(&project.id) {
+                    return;
+                }
+                let current = self.tabs.get(self.active).map(|t| t.chat.id);
+                let mine = |c: &&Chat| self.chat_projects.get(&c.id) == Some(&project.id) && c.title != "New chat";
+                let mut none = true;
+                for chat in self.saved.iter().filter(mine) {
+                    none = false;
+                    let row = Row::new(&chat.title).indent(TEXT_AT - PAD + 12.).chosen(current == Some(chat.id)).fill().boxed();
+                    let r = ui.push_id(chat.id, |ui| row.show(ui)).inner;
+                    if r.clicked() {
+                        self.acts.push(Act::Reopen(chat.id))
+                    }
+                    about_chat(&r, &self.store, chat);
+                    context_menu(&r, |ui| {
+                        if Row::new("Delete chat").show(ui).clicked() {
+                            self.acts.push(Act::DeleteChat(chat.id));
+                            ui.close()
+                        }
+                    });
+                }
+                if none {
+                    controls::under(ui, TEXT_AT - PAD + 12., RichText::new("No chats yet").small().color(DIM));
+                }
+            });
+        }
+        changed
+    }
+    fn sessions(&mut self, ui: &mut Ui) {
+        let compact = ui.available_width() < 123.;
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::right_to_left(Align::Center), |ui| {
+            if compact {
+                ui.add_space(((ui.available_width() - HEIGHT) / 2.).max(0.));
+            }
+            if icon(ui, Icon::Plus, "New tab").clicked() {
+                self.acts.push(Act::New)
+            }
+            if !compact {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add_space(PAD);
+                    ui.add(Label::new(RichText::new("Active chats").color(DIM)).selectable(false));
+                });
+            }
+        });
+        ui.add_space(6.);
+        ScrollArea::vertical().id_salt("running").overlay(ui, |ui| {
+            for (at, t) in self.tabs.iter().enumerate() {
+                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::click());
+                let p = ui.painter().with_clip_rect(rect);
+                if r.hovered() || at == self.active {
+                    p.rect_filled(rect, look::CORNER, Color32::from_white_alpha(if r.hovered() { 40 } else { 25 }));
+                }
+                let center = if compact { rect.center() } else { pos2(rect.left() + 21., rect.center().y) };
+                logo(t.chat.agent).paint_at(ui, Rect::from_center_size(center, vec2(15., 15.)));
+                let (status, mark, color) = if !t.asks.is_empty() || t.waiting.is_some() || self.browsing.asks(t.chat.id) {
+                    ("Waiting", None, AMBER)
+                } else if t.busy {
+                    ("Working", None, TEXT)
+                } else if t.problem.is_some() || t.limit.is_some() || t.sign_in.is_some() || t.last_failed {
+                    ("Attention", Some(Icon::Alert), RED)
+                } else if t.messages.last().is_some_and(|m| m.role == Role::Note && m.text == STOPPED) {
+                    ("Stopped", None, DIM)
+                } else if t.started() {
+                    ("Finished", Some(Icon::Check), TEXT)
+                } else {
+                    ("Ready", None, DIM)
+                };
+                let time = ui.input(|i| i.time as f32);
+                if status == "Working" {
+                    let pts = (0..19).map(|n| center + egui::Vec2::angled(time * 4. + n as f32 * 0.23) * 12.).collect();
+                    p.add(egui::Shape::line(pts, Stroke::new(1.4, TEXT)));
+                    ui.ctx().request_repaint();
+                } else if status == "Waiting" {
+                    p.circle_filled(center + vec2(10., -9.), 3.2 + 0.6 * (time * 5.).sin(), color);
+                    ui.ctx().request_repaint();
+                } else if let Some(mark) = mark {
+                    // Two thirds of the usual size, beside the logo.
+                    let mut shapes = egui::Shape::Vec(mark.shapes(egui::Pos2::ZERO, color, 0.));
+                    shapes.transform(egui::emath::TSTransform::new(center.to_vec2() + vec2(11., -9.), 0.62));
+                    p.add(shapes);
+                }
+                if let Some(sign) = self.store.accounts.badge(&t.chat.account) {
+                    controls::badge(&p, center + vec2(8., 8.), &sign);
+                }
+                if !compact {
+                    let fade = ((rect.width() - 122.) / 36.).clamp(0., 1.);
+                    let room = rect.width() - 44. - HEIGHT - 6.;
+                    let cut = |words: String, size: f32, color: Color32| {
+                        let mut job = egui::text::LayoutJob::simple_singleline(words, egui::FontId::proportional(size), color.gamma_multiply(fade));
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                        p.layout_job(job)
+                    };
+                    let below = if rect.width() < 179. { status.to_string() } else { format!("{status} · {}", t.agent_name()) };
+                    for (words, up) in [(cut(first_line(&t.chat.title, 80), 14., TEXT), -9.), (cut(below, 11.5, DIM), 10.)] {
+                        p.galley(pos2(rect.left() + 44., rect.center().y + up - words.size().y / 2.), words, TEXT);
+                    }
+                    let place = Rect::from_center_size(rect.right_center() - vec2(HEIGHT / 2. + 4., 0.), vec2(HEIGHT, HEIGHT));
+                    let x = ui.push_id(t.chat.id, |ui| icon_at(ui, place, Icon::Close, "Close tab", true)).inner;
+                    if x.clicked() {
+                        self.acts.push(Act::CloseTab(t.chat.id));
+                        continue;
+                    }
+                }
+                if r.clicked() {
+                    self.acts.push(Act::Show(at))
+                }
+                if r.middle_clicked() {
+                    self.acts.push(Act::CloseTab(t.chat.id))
+                }
+                context_menu(&r, |ui| {
+                    if Row::new("Close chat").show(ui).clicked() {
+                        self.acts.push(Act::CloseTab(t.chat.id));
+                        ui.close()
+                    }
+                });
+                hint(r, format!("{}\n{} · {}\n{status}", t.chat.title, t.agent_name(), t.model_shown()));
+            }
+        });
+    }
+}
+fn resize(ui: &mut Ui, rect: Rect) {
+    use egui::ResizeDirection::*;
+    let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else { return };
+    let x = if pos.x < rect.left() + 5. {
+        -1
+    } else if pos.x > rect.right() - 5. {
+        1
+    } else {
+        0
+    };
+    let y = if pos.y < rect.top() + 5. {
+        -1
+    } else if pos.y > rect.bottom() - 5. {
+        1
+    } else {
+        0
+    };
+    let dir = match (x, y) {
+        (-1, 0) => West,
+        (1, 0) => East,
+        (0, -1) => North,
+        (0, 1) => South,
+        (-1, -1) => NorthWest,
+        (1, -1) => NorthEast,
+        (-1, 1) => SouthWest,
+        (1, 1) => SouthEast,
+        _ => return,
+    };
+    ui.ctx().set_cursor_icon(match (x, y) {
+        (0, _) => egui::CursorIcon::ResizeVertical,
+        (_, 0) => egui::CursorIcon::ResizeHorizontal,
+        _ if x == y => egui::CursorIcon::ResizeNwSe,
+        _ => egui::CursorIcon::ResizeNeSw,
+    });
+    if ui.input(|i| i.pointer.primary_pressed()) {
+        ui.ctx().send_viewport_cmd(Window::BeginResize(dir))
+    }
+}

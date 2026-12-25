@@ -1,0 +1,981 @@
+//! What is on screen, and what each click does.
+
+use crate::controls::{self, hint, Icon, Row};
+use crate::find;
+use crate::glass::Glass;
+use crate::look::OverlayScroll;
+use crate::look::{self, Strength, AMBER, DIM, ON_WHITE, RED, TEXT, WHITE};
+use crate::programs::{self, Programs};
+use crate::steps;
+use crate::tab::{PageChoice, first_mode, modes, now_seconds, Asking, Edit, Shown, Tab, Tell, STOPPED};
+use vriksh_core::accounts::Account;
+use vriksh_core::agent::*;
+use vriksh_core::link::{Call, Wish, Links};
+use vriksh_core::projects::{folder_name, Project};
+use vriksh_core::store::{folder_key, Chat, Role, Store};
+use vriksh_core::trouble::Trouble;
+use vriksh_core::usage::Limits;
+use vriksh_core::{everywhere::{self, Everywhere}, images, memory};
+use egui::{vec2, Align, Button, Color32, Frame, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, Sense, Ui};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub use pictures::{no_remote_pictures, picture_uri};
+use notices::{asking, notices};
+use pictures::add_file;
+
+mod accounts;
+mod acts;
+mod fold;
+mod notices;
+mod pictures;
+pub mod add;
+mod manage;
+mod workspace;
+mod composer;
+mod usage_box;
+mod glide;
+mod voice;
+pub mod message;
+pub mod browsing;
+pub mod downloads;
+pub mod added;
+mod tools_page;
+pub mod memory_page;
+pub mod project_box;
+
+const COLUMN: f32 = 820.0;
+/// The name of the saved setting.
+const STRENGTH: &str = "glass strength";
+const CODE: &str = "Vriksh";
+
+pub enum News {
+    Agent(i64, u64, Event),
+    Version(AgentKind, Option<String>),
+    /// Whether an account is signed in, and as whom, as far as its program tells.
+    Account(String, Option<(bool, String)>),
+    CodexSandbox(bool),
+    /// The window of an agent's own sign-in was closed.
+    WindowClosed(String),
+    Got(AgentKind, Result<PathBuf, String>),
+    Tried(String, Event),
+    /// The sign-in folder of an agent was deleted, or could not be.
+    Removed(String, Result<Option<PathBuf>, String>),
+    Call(Call),
+    Browse(vriksh_core::link::Browse),
+    Browser(u64, vriksh_core::browse::View),
+    /// Vriksh itself asks something, about the browser or an added tool.
+    OwnAsk(browsing::OwnAsk),
+    Use(vriksh_core::link::Use),
+    /// An added server offers other tools now.
+    OtherTools(i64, Vec<vriksh_core::servers::Tool>),
+    Tested(Box<vriksh_core::servers::Server>, Result<Vec<vriksh_core::servers::Tool>, String>),
+    BrowserTool(Result<PathBuf, String>),
+    Find(String, find::News),
+    /// The folders of projects that are not there.
+    Missing(HashSet<String>),
+}
+
+#[derive(Clone, PartialEq)]
+enum Modal {
+    Quit,
+    CloseTab(i64),
+    DeleteChat(i64),
+    UnsafeMode(&'static str),
+    /// Whether the message is a changed one.
+    SameFolder(bool),
+    SignOut(String),
+    Remove(String),
+    RemoveProject(i64),
+    /// The browser needs a download, for this chat.
+    GetBrowser(i64),
+    ClearBrowser,
+    ClearMemory,
+    /// The first run of an added server.
+    RunServer(i64),
+    RemoveServer(i64),
+    RemoveSkill(String),
+}
+
+/// Clicks are gathered while drawing and carried out afterwards.
+enum Act {
+    New,
+    NewWith(String),
+    /// A new chat in this project.
+    NewIn(i64),
+    CreateProject,
+    SaveProject(Project),
+    AskRemoveProject(i64),
+    PickFolders,
+    /// Opens the window that connects an agent.
+    Add(Option<AgentKind>),
+    LookUp(String),
+    /// One place up, or down.
+    Move(String, bool),
+    LeaveOut(String, bool),
+    AskRemove(String),
+    Show(usize),
+    Reopen(i64),
+    CloseTab(i64),
+    DeleteChat(i64),
+    Folder,
+    Account(String),
+    Model(String),
+    Effort(String),
+    Mode(&'static str),
+    Send,
+    HideUpdate,
+    Stop,
+    Again,
+    Attach,
+    DropImage(usize),
+    Answer(String, Answer),
+    SignIn,
+    CancelSignIn,
+    SignOut(String),
+    SignInTo(String),
+    ShowAccounts,
+    /// Closes a warning. It comes back when it happens again or says something else.
+    Hide(&'static str, String),
+    WriteNotes,
+    /// Which message, and whether it is good. The same again takes it back.
+    Like(usize, bool),
+    Edit(usize),
+    CancelEdit,
+    SendEdit,
+    OpenMemory,
+    OpenRecipes,
+    UndoMemory,
+    UsualSandbox,
+    AutoCalls(bool),
+    Search(bool),
+    Strength(Strength),
+    ShowBrowser(bool),
+    TakeBrowser(bool),
+    Hand(vriksh_core::browse::Hand),
+    /// Looks at another tab of the browser.
+    LookAt(usize),
+    Download(u64, downloads::Wish),
+    AskClearBrowser,
+    /// The page about the memory of all projects.
+    ShowMemory,
+    /// The page about tools for all agents.
+    ShowTools,
+    /// A server or a skill, on or off, and whether that is for the whole project.
+    Item(String, bool, bool),
+    /// The user's answer about a line for `about-me.md`.
+    Remember(i64, bool),
+    /// Opens or closes a line of the chat, or the whole section that begins there.
+    Open(usize, bool),
+    /// Where the notes of a project go that has a project.md already.
+    Page(PageChoice),
+    UndoSaved(usize),
+    WriteKept,
+    KeepOut(String, bool),
+}
+
+pub struct VrikshApp {
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub store: Store,
+    programs: Programs,
+    news: Receiver<News>,
+    tell: Tell,
+    links: Option<Arc<Links>>,
+    /// Search in each project that was open since the start.
+    pub finding: HashMap<String, find::State>,
+    sender: Sender<News>,
+    /// Who each account belongs to, as far as its agent has said.
+    pub accounts: HashMap<String, String>,
+    /// What the Accounts menu shows for each of them.
+    pub known: HashMap<String, (bool, String)>,
+    /// Accounts whose program gave no answer about them.
+    unclear: HashSet<String>,
+    /// Accounts with a sign-in in a window of its own.
+    windows_open: HashSet<String>,
+    adding: Option<add::Adding>,
+    /// The agent that gets a new name, and what is typed.
+    renaming: Option<(String, String)>,
+    /// Something to say while no chat is open.
+    start_problem: Option<String>,
+    /// Agents whose folder is being deleted.
+    removing: HashSet<String>,
+    desks: HashMap<String, accounts::Desk>,
+    /// How many were opened, for their numbers.
+    desk_count: i64,
+    ctx: egui::Context,
+    /// The shared account the user no longer wants to be warned about.
+    same_hidden: Option<String>,
+    saved: Vec<Chat>,
+    pub projects: Vec<Project>,
+    /// Which project each chat belongs to.
+    pub chat_projects: HashMap<i64, i64>,
+    missing: HashSet<String>,
+    draft: Option<project_box::Draft>,
+    modal: Option<Modal>,
+    markdown: CommonMarkCache,
+    versions: Vec<(AgentKind, String)>,
+    /// Whether Codex's sandbox works on this PC, once that is known.
+    pub codex_sandbox: Option<bool>,
+    glass: Glass,
+    quitting: bool,
+    /// Whether the window was in front in the last frame.
+    focused: bool,
+    /// The file that tells the version before that this one has started.
+    pub started: Option<PathBuf>,
+    /// Says to a second start that this window is open.
+    pub held: Option<std::fs::File>,
+    /// Where the app itself is. Tests have none.
+    pub own: Option<PathBuf>,
+    /// Whether a new version waits beside it. The user can close the line about it, and then there is no answer here.
+    pub new_version: Option<bool>,
+    looked: Option<std::time::Instant>,
+    acts: Vec<Act>,
+    layout: workspace::Workspace,
+    /// What each account last said about its limits.
+    pub limits: HashMap<String, Limits>,
+    voice: voice::Voice,
+    /// Scrolling with the middle mouse button.
+    glide: Option<glide::Glide>,
+    pub browsing: browsing::Browsing,
+    /// The memory of all projects. Tests that are not about it have none.
+    memory: Option<Arc<Everywhere>>,
+    pub page: Option<memory_page::Page>,
+    /// Tools and skills that the user has added.
+    pub added: added::Added,
+}
+
+impl VrikshApp {
+    pub fn new(ctx: &egui::Context, chats: &Path, programs: Programs, mut glass: Glass) -> Result<Self, Box<dyn Error + Send + Sync>> {
+        let store = Store::open(chats)?;
+        // If it cannot be read, the usual strength is a good one.
+        if let Ok(Some(strength)) = store.setting(STRENGTH) {
+            glass.strength = Strength::named(&strength);
+        }
+        let (sender, news) = channel::<News>();
+        ask_versions(&programs, &sender, ctx);
+        let (calls, repaint) = (sender.clone(), ctx.clone());
+        // Without knowing what the user keeps out, nothing is remembered.
+        let memory = programs.memory.clone().and_then(|folder| Some(Arc::new(Everywhere::new(folder, store.kept_out().ok()?))));
+        let mut tools = find::tools(&programs);
+        tools.extend(memory.clone().map(everywhere::tool));
+        tools.push(vriksh_core::earlier::tool(chats.to_owned()));
+        let links = Links::start(tools, move |wish| {
+            let _ = calls.send(match wish {
+                Wish::Call(call) => News::Call(call),
+                Wish::Browse(browse) => News::Browse(browse),
+                Wish::Use(wish) => News::Use(wish),
+            });
+            repaint.request_repaint();
+        });
+        let (repaint, finder) = (ctx.clone(), sender.clone());
+        let tell: Tell = Arc::new(move |chat, run, event| {
+            // Fails only while the app is closing.
+            let _ = sender.send(News::Agent(chat, run, event));
+            repaint.request_repaint();
+        });
+        let mut markdown = CommonMarkCache::default();
+        markdown.add_syntax_theme_from_bytes(CODE, look::CODE_THEME)?;
+        let saved = store.chats()?;
+        let mut open: Vec<Chat> = saved.iter().filter(|c| c.open).cloned().collect();
+        open.sort_by_key(|c| c.id);
+        let added = added::Added::load(&store, &programs);
+        let own = programs.own.clone();
+        let mut app = Self {
+            added,
+            layout: workspace::Workspace::load(&store),
+            limits: store.limits().unwrap_or_default().into_iter().collect(),
+            known: HashMap::new(),
+            unclear: HashSet::new(),
+            windows_open: HashSet::new(),
+            adding: None,
+            renaming: None,
+            start_problem: None,
+            removing: HashSet::new(),
+            desks: HashMap::new(),
+            desk_count: 0,
+            ctx: ctx.clone(),
+            same_hidden: None,
+            voice: Default::default(),
+            glide: None,
+            browsing: Default::default(),
+            memory,
+            page: None,
+            tabs: Vec::new(),
+            active: 0,
+            store,
+            programs,
+            news,
+            tell,
+            links: None,
+            finding: HashMap::new(),
+            sender: finder,
+            accounts: HashMap::new(),
+            saved,
+            projects: Vec::new(),
+            chat_projects: HashMap::new(),
+            missing: HashSet::new(),
+            draft: None,
+            modal: None,
+            markdown,
+            versions: Vec::new(),
+            codex_sandbox: None,
+            glass,
+            quitting: false,
+            focused: true,
+            started: None,
+            held: None,
+            own,
+            new_version: Some(false),
+            looked: None,
+            acts: Vec::new(),
+        };
+        let mut problem = None;
+        match links {
+            Ok(links) => {
+                app.links = Some(Arc::new(links));
+                app.tell_agents();
+            }
+            Err(error) => problem = Some(format!("Agents cannot ask each other for help: {error}")),
+        }
+        app.load_projects();
+        for chat in open {
+            app.open_tab(chat);
+        }
+        if app.tabs.is_empty() {
+            app.new_tab(None, None)?;
+        }
+        app.active = app.tabs.len().saturating_sub(1);
+        if let Some(tab) = app.tabs.get_mut(app.active) {
+            tab.problem = tab.problem.take().or(problem);
+        }
+        app.connect();
+        Ok(app)
+    }
+
+    /// Looks now and then whether a new version waits. It is taken at the next start.
+    pub fn look_for_update(&mut self) {
+        if self.new_version.is_some() && self.looked.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(20)) {
+            self.looked = Some(std::time::Instant::now());
+            self.new_version = Some(self.own.as_deref().is_some_and(crate::update::waits));
+        }
+    }
+
+    /// Tells the agents who can be asked for help.
+    fn tell_agents(&self) {
+        if let Some(links) = &self.links {
+            links.set_agents(self.store.accounts.all().into_iter().map(|a| (a.id, a.name)).collect());
+        }
+    }
+
+    fn open_tab(&mut self, chat: Chat) -> &mut Tab {
+        let mut tab = Tab::open(&self.store, chat);
+        tab.links = self.links.clone();
+        tab.memory = self.memory.clone();
+        // What could not be written last time.
+        tab.write_kept(&self.store);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        &mut self.tabs[self.active]
+    }
+
+    /// In the given project, or else in the one of the chat on screen.
+    fn new_tab(&mut self, account: Option<&str>, project: Option<i64>) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let like = self.tabs.get(self.active).map(|t| &t.chat).or(self.saved.first());
+        let project = project.or_else(|| like.and_then(|c| self.chat_projects.get(&c.id).copied()));
+        let project = project.and_then(|id| self.projects.iter().find(|p| p.id == id));
+        let folder = project.map(|p| &p.primary).or(like.map(|c| &c.project)).filter(|p| Path::new(p).is_dir()).cloned();
+        let project = project.filter(|_| folder.is_some()).map(|p| p.id);
+        let accounts = &self.store.accounts;
+        let account = account.or(like.map(|c| c.account.as_str())).and_then(|id| accounts.get(id));
+        let Some(Account { id: account, kind: agent, .. }) = account.or_else(|| accounts.all().into_iter().next()) else { return Ok(()) };
+        let (model, effort) = self.store.last_model(&account)?;
+        let mut chat = Chat {
+            id: 0,
+            title: "New chat".into(),
+            project: folder.unwrap_or_default(),
+            agent,
+            account,
+            model,
+            effort,
+            mode: first_mode(agent).into(),
+            conversation: None,
+            open: true,
+        };
+        chat.id = self.store.add_chat(&chat)?;
+        if let Some(project) = project {
+            self.store.set_chat_project(chat.id, project)?;
+            self.chat_projects.insert(chat.id, project);
+        }
+        self.open_tab(chat);
+        Ok(())
+    }
+
+    /// How search stands in a project. The saved choice is read once.
+    fn find_state(&mut self, project: &str) -> &mut find::State {
+        let store = &self.store;
+        self.finding.entry(folder_key(project)).or_insert_with(|| {
+            // If it cannot be read, it stays off, as it is for a new project.
+            find::State { on: store.searched(project).unwrap_or(false), ..find::State::default() }
+        })
+    }
+
+    /// Reads what is new in a project, if search is on there.
+    fn update_search(&mut self, project: &str, ctx: &egui::Context) {
+        let state = self.find_state(project);
+        if !state.on {
+            return;
+        }
+        if std::mem::replace(&mut state.running, true) {
+            state.again = true;
+            return;
+        }
+        state.again = false;
+        state.problem = None;
+        state.stop = Arc::default();
+        let stop = state.stop.clone();
+        let (sender, ctx, key) = (self.sender.clone(), ctx.clone(), folder_key(project));
+        find::update(&self.programs, project.into(), stop, move |news| {
+            let _ = sender.send(News::Find(key.clone(), news));
+            ctx.request_repaint();
+        });
+    }
+
+    fn set_search(&mut self, project: &str, on: bool, ctx: &egui::Context) {
+        let saved = self.store.set_searched(project, on);
+        let state = self.find_state(project);
+        state.on = on;
+        if let Err(error) = saved {
+            state.problem = Some(format!("This choice could not be saved: {error}"));
+        }
+        if on {
+            self.update_search(project, ctx);
+        } else {
+            state.stop.store(true, Ordering::Relaxed);
+            (state.again, state.problem, state.summary) = (false, None, None);
+        }
+        self.mark_search();
+    }
+
+    /// Tells each tab whether its agent may search.
+    fn mark_search(&mut self) {
+        for at in 0..self.tabs.len() {
+            let project = self.tabs[at].chat.project.clone();
+            self.tabs[at].search = !project.is_empty() && self.find_state(&project).on;
+        }
+    }
+
+    fn connect(&mut self) {
+        self.mark_search();
+        self.mark_projects();
+        self.mark_tools();
+        let (programs, tell) = (&self.programs, &self.tell);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.connect(programs, tell);
+        }
+    }
+
+    pub fn take_news(&mut self, ctx: &egui::Context) {
+        // A project that was not open before may have changed since the last time.
+        if let Some(project) = self.tabs.get(self.active).map(|t| t.chat.project.clone()).filter(|p| !p.is_empty()) {
+            if !std::mem::replace(&mut self.find_state(&project).begun, true) {
+                self.update_search(&project, ctx);
+                self.mark_search();
+            }
+        }
+        let mut changed = Vec::new();
+        while let Ok(news) = self.news.try_recv() {
+            match news {
+                News::Agent(chat, run, event) => {
+                    let (store, programs, tell) = (&self.store, &self.programs, &self.tell);
+                    let desks = self.desks.values_mut().map(|d| &mut d.tab);
+                    let Some(tab) = self.tabs.iter_mut().chain(desks).find(|t| t.chat.id == chat) else { continue };
+                    let (was_busy, was) = (tab.busy, tab.account.clone());
+                    if let Event::Usage(news) = &event {
+                        let limits = self.limits.entry(tab.chat.account.clone()).or_default();
+                        limits.take(news.clone(), now_seconds());
+                        // They are only a help for the next start.
+                        let _ = self.store.set_limits(&tab.chat.account, limits);
+                    }
+                    // One message that cannot be handled must not take the window down.
+                    if catch_unwind(AssertUnwindSafe(|| tab.event(store, programs, tell, run, event))).is_err() {
+                        tab.problem = Some("One message from the agent could not be read, so it was skipped.".into());
+                    }
+                    if was_busy && !tab.busy && tab.search && tab.worked() {
+                        changed.push(tab.chat.project.clone());
+                    }
+                    if let Some(page) = tab.open_page.take() {
+                        ctx.open_url(egui::OpenUrl::new_tab(page));
+                    }
+                    if tab.account != was {
+                        if let Some(account) = tab.account.clone() {
+                            let id = tab.chat.account.clone();
+                            self.account_changed(chat, id, &account);
+                        }
+                    }
+                }
+                News::Version(kind, Some(version)) => {
+                    self.versions.retain(|v| v.0 != kind);
+                    self.versions.push((kind, version));
+                }
+                News::WindowClosed(id) => _ = self.windows_open.remove(&id),
+                News::Got(kind, got) => self.got_program(kind, got),
+                News::Removed(id, deleted) => self.removed(&id, deleted),
+                News::Tried(id, event) => self.tried(&id, event),
+                News::Version(_, None) => {}
+                News::Account(id, Some(account)) => {
+                    self.unclear.remove(&id);
+                    self.known.insert(id, account);
+                }
+                News::Account(id, None) => _ = self.unclear.insert(id),
+                News::CodexSandbox(works) => self.codex_sandbox = Some(works),
+                News::Missing(folders) => self.missing = folders,
+                News::Find(project, news) => {
+                    if let Some(state) = self.finding.get_mut(&project) {
+                        state.apply(news);
+                        if !state.running && state.again {
+                            changed.push(project);
+                        }
+                    }
+                }
+                News::Browse(wish) => self.browse(wish),
+                News::Browser(run, view) => self.browser_says(run, view),
+                News::BrowserTool(got) => self.got_browser_tool(got),
+                News::Use(wish) => self.use_tool(wish),
+                News::OtherTools(id, tools) => self.other_tools(id, tools),
+                News::Tested(server, found) => self.tested(&server, found),
+                News::OwnAsk(ask) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.chat.id == ask.chat) {
+                        tab.ask_myself(ask);
+                    }
+                }
+                // Dropping a call whose chat is gone tells the agent that it was ended.
+                News::Call(call) => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.chat.id == call.chat) {
+                        tab.called(&self.store, &self.programs, &self.tell, call);
+                    }
+                }
+            }
+        }
+        for project in changed {
+            self.update_search(&project, ctx);
+        }
+        for tab in &mut self.tabs {
+            tab.check_stop(&self.store);
+            tab.check_own_asks();
+            if tab.check_call(&self.store) {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+        if self.tabs.iter().any(|t| t.stopping.is_some()) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
+    /// Chats that use the same account learn that it was signed in or out.
+    fn account_changed(&mut self, chat: i64, id: String, account: &(bool, String)) {
+        let same = |t: &&mut Tab| t.chat.id != chat && t.chat.account == id && !t.busy && !t.signing_in;
+        for tab in self.tabs.iter_mut().filter(same) {
+            if tab.account.as_ref().is_some_and(|known| known != account) {
+                tab.account_changed(account);
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.chat.id != chat && t.chat.account == id) {
+            tab.connect(&self.programs, &self.tell);
+        }
+        if !account.0 || self.accounts.get(&id).is_some_and(|old| old != &account.1) {
+            self.limits.remove(&id);
+            let _ = self.store.forget_limits(&id);
+        }
+        if self.known.get(&id).is_some_and(|old| old != account) {
+            self.same_hidden = None;
+        }
+        self.known.insert(id.clone(), account.clone());
+        // An API key has no name to compare.
+        if account.0 && account.1.contains('@') {
+            self.accounts.insert(id, account.1.clone());
+        } else {
+            self.accounts.remove(&id);
+        }
+    }
+
+    fn working(&self) -> usize {
+        self.tabs.iter().filter(|t| t.busy).count()
+    }
+
+    /// Another chat that is working in this chat's folder, where both may change files.
+    fn same_folder(&self) -> Option<&str> {
+        let tab = self.tabs.get(self.active)?;
+        let same = |a: &str, b: &str| a.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']));
+        let other = |t: &&Tab| t.chat.id != tab.chat.id && t.busy && t.may_write() && same(&t.chat.project, &tab.chat.project);
+        tab.may_write().then(|| self.tabs.iter().find(other)).flatten().map(|t| t.chat.title.as_str())
+    }
+
+    fn send(&mut self, changed: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        if tab.chat.project.is_empty() {
+            tab.problem = Some("Choose a project folder first.".into());
+            return;
+        }
+        if changed {
+            tab.send_edit(&self.store, &self.programs, &self.tell);
+        } else {
+            tab.send(&self.store, &self.programs, &self.tell);
+        }
+        self.reload();
+    }
+
+    /// The user chose a folder for the chat on screen. It works in the project of that folder from now on.
+    pub fn choose_folder(&mut self, folder: &Path) {
+        match self.store.project_for(&folder.display().to_string()) {
+            Ok(project) => self.put_into(self.active, project.id, &project.primary),
+            Err(error) => self.tell_problem(format!("The project could not be saved: {error}")),
+        }
+    }
+
+    fn write_notes(&mut self, at: usize) {
+        let Some(tab) = self.tabs.get_mut(at) else { return };
+        tab.write_notes(&self.store);
+        if tab.unsaved.is_none() {
+            let project = folder_key(&tab.chat.project);
+            self.tabs.iter_mut().filter(|t| folder_key(&t.chat.project) == project).for_each(|t| t.unsaved = None);
+        }
+    }
+
+    /// Whoever comes back to the window may just have allowed Vriksh in Windows Security. While it is not allowed,
+    /// Windows shows a message at every try, so this is not done all the time.
+    fn try_waiting_notes(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        if !std::mem::replace(&mut self.focused, focused) && focused {
+            // A folder may have been moved, or be back.
+            self.load_projects();
+            for at in 0..self.tabs.len() {
+                if self.tabs[at].unsaved.is_some() {
+                    self.write_notes(at);
+                }
+                if self.tabs[at].unkept.is_some() {
+                    self.tabs[at].write_kept(&self.store);
+                }
+            }
+        }
+    }
+
+    fn reload(&mut self) {
+        if let Ok(saved) = self.store.chats() {
+            self.saved = saved;
+            self.layout.refresh(&self.store);
+        }
+    }
+
+    fn close_tab(&mut self, chat: i64) {
+        let Some(at) = self.tabs.iter().position(|t| t.chat.id == chat) else { return };
+        // Dropping the tab ends its agent.
+        let mut tab = self.tabs.remove(at);
+        tab.disconnect();
+        if tab.started() {
+            tab.chat.open = false;
+            tab.save(&self.store);
+        } else {
+            let _ = self.store.delete_if_empty(chat);
+        }
+        if self.active > at || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.end_browsing(chat);
+        self.added.runner.close(chat);
+        self.reload();
+        if self.tabs.is_empty() && !self.store.accounts.is_empty() {
+            self.acts.push(Act::New);
+        }
+    }
+
+    /// Lets another agent carry on in a chat.
+    fn switch_agent(&mut self, at: usize, id: &str) {
+        let (Some(account), Some(tab)) = (self.store.accounts.get(id), self.tabs.get_mut(at)) else { return };
+        if tab.busy || tab.signing_in || tab.chat.account == id {
+            return;
+        }
+        if tab.unread.is_some() {
+            // The next agent could not be told what was said.
+            tab.problem.clone_from(&tab.unread);
+            return;
+        }
+        if tab.started() {
+            tab.note(&self.store, format!("Switched from {} to {}", tab.agent_name(), account.name));
+        }
+        tab.disconnect();
+        tab.set_auto_calls(&self.store, false);
+        tab.usual_sandbox = false;
+        tab.last_failed = false;
+        tab.chat.account = account.id;
+        tab.chat.agent = account.kind;
+        tab.chat.mode = first_mode(account.kind).into();
+        (tab.chat.model, tab.chat.effort) = self.store.last_model(&tab.chat.account).unwrap_or_default();
+        tab.recall_names(&self.store);
+        tab.chat.conversation = None;
+        tab.tell_again(&self.store);
+        // What one agent was allowed does not count for the next.
+        self.added.runner.ask_again(tab.chat.id);
+        (tab.account, tab.sign_in, tab.limit, tab.problem) = (None, None, None, None);
+        tab.models.clear();
+        tab.using = None;
+        tab.skills.clear();
+        tab.save(&self.store);
+        tab.connect(&self.programs, &self.tell);
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.take_news(&ctx);
+        self.try_waiting_notes(&ctx);
+        self.pictures(&ctx);
+        self.glass.draw(ui);
+        // Before anything else that Escape may do.
+        if !self.voice.idle() && ctx.input(|i| i.key_pressed(Key::Escape)) && self.voice.cancel() {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        }
+        glide::check(&mut self.glide, &ctx);
+        self.voice.leave_other_chats(self.tabs.get(self.active).map(|t| t.chat.id));
+        self.update_browsing(&ctx);
+        self.workspace(ui);
+        self.close_desks(&ctx);
+        self.memory_dialog(&ctx);
+        self.tools_dialog(&ctx);
+        self.dialog(&ctx);
+        self.add_dialog(&ctx);
+        self.rename_dialog(&ctx);
+        glide::draw(&self.glide, &ctx);
+
+        for act in std::mem::take(&mut self.acts) {
+            self.act(act, &ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.working() > 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.modal = Some(Modal::Quit);
+        }
+    }
+
+    fn chat(&mut self, ui: &mut Ui) {
+        let blur_header = self.glass.blur_header();
+
+        if self.tabs.is_empty() {
+            return self.first_start(ui);
+        }
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let acts = &mut self.acts;
+        if self.browsing.big == Some(tab.chat.id) {
+            return self.browsing.large(ui, tab, self.programs.downloads.as_deref(), acts);
+        }
+        let no_sandbox = self.codex_sandbox == Some(false);
+        let label = self.accounts.get(&tab.chat.account);
+        let others = self.store.accounts.of(tab.chat.agent).into_iter().filter(|a| a.id != tab.chat.account);
+        let new_version = self.new_version == Some(true);
+        let same_account = others.into_iter().find(|a| label.is_some() && self.accounts.get(&a.id) == label).map(|a| a.name);
+        let same_account = same_account.filter(|_| !tab.started());
+        let same_account = same_account.filter(|_| self.same_hidden.as_ref() != label).zip(label.cloned());
+        let id = tab.chat.id;
+        let area = ui.max_rect();
+        let progress = look::moved(ui.ctx(), egui::Id::unique(("sent", id)), tab.started(), 0.27);
+        let height_id = ui.scope_id().with(("composer height", id));
+        let height = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(102.);
+        let bottom = area.bottom() - 10.;
+        let y = egui::lerp((area.center().y - height * 0.4)..=(bottom - height), progress)
+            .max(area.top() + 54.)
+            .min(bottom - height.min(area.height() - 54.));
+        let markdown = &mut self.markdown;
+        if tab.started() {
+            let mut rail = area;
+            rail.min.y += 48.;
+            rail.max.y -= 5.;
+            let chat = ScrollArea::vertical().id_salt(("chat", id)).stick_to_bottom(!glide::is_on(&self.glide, id) && tab.steady == 0).auto_shrink([false, false]);
+            if tab.steady > 0 {
+                tab.steady -= 1;
+                ui.ctx().request_repaint();
+            }
+            chat.scroll_bar_rect(rail).overlay_viewport(ui, |ui, view| {
+                glide::go_on(&mut self.glide, ui, id);
+                let origin = ui.max_rect().top();
+                ui.add_space(70.);
+                centred(ui, |ui| {
+                    let width = ui.available_width();
+                    let (busy, from) = (tab.busy, tab.turn_from());
+                    let mut below_buttons = false;
+                    let count = tab.messages.len();
+                    let mut next = 0;
+                    while next < count {
+                        let at = next;
+                        let run = tab.messages[at].is_step();
+                        next = if run { steps::run_end(&tab.messages, at) } else { at + 1 };
+                        let shown = &mut tab.messages[at];
+                        let buttons = std::mem::replace(&mut below_buttons, shown.role == Role::Agent && !shown.visible().trim().is_empty());
+                        let top = ui.cursor().top() - origin;
+                        if let Some((w, h)) = shown.drawn {
+                            if w == width && (top + h < view.top() - 600.0 || top > view.bottom() + 600.0) {
+                                ui.allocate_space(vec2(width, h));
+                                continue;
+                            }
+                        }
+                        if run {
+                            let working = busy && next == count && at >= from;
+                            let drawn = ui.push_id(at, |ui| fold::section(ui, &tab.messages[at..next], at, working, acts));
+                            tab.messages[at].drawn = Some((width, drawn.response.rect.height()));
+                            continue;
+                        }
+                        let edit = tab.editing.as_mut().filter(|e| e.at == at);
+                        let view = message::View { at, writing: busy && at >= from, below_buttons: buttons, busy, edit };
+                        let drawn = ui.push_id(at, |ui| message::show(ui, shown, markdown, view, acts));
+                        shown.drawn = Some((width, drawn.response.rect.height()));
+                    }
+                    self.browsing.small(ui, id, acts);
+                    if tab.busy && tab.asks.is_empty() {
+                        let doing = match tab.helping() {
+                            _ if tab.stopping.is_some() => "Stopping".to_owned(),
+                            Some(helper) => format!("{helper} is helping"),
+                            None if tab.trouble.is_some() => tab.trouble.clone().unwrap_or_default(),
+                            None if tab.thinking => "Thinking".into(),
+                            None if tab.may_try_again() => format!("Waiting for {}", tab.agent_name()),
+                            None => "Working".into(),
+                        };
+                        let doing = match tab.since.map(|since| since.elapsed().as_secs()) {
+                            Some(seconds) if seconds >= 60 => format!("{doing}  {} min {} s", seconds / 60, seconds % 60),
+                            Some(seconds) if seconds > 0 => format!("{doing}  {seconds} s"),
+                            _ => doing,
+                        };
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(16.));
+                            ui.label(RichText::new(doing).color(DIM));
+                        });
+                        if tab.may_wait_for_windows() {
+                            let hint = "This step is taking a while. If Windows is asking for permission, Codex waits for your answer.";
+                            ui.add(Label::new(RichText::new(hint).small().color(AMBER)).wrap());
+                        }
+                    }
+                });
+                ui.add_space(height + 32.);
+            });
+            glide::begin(&mut self.glide, ui, area.with_max_y(y), id);
+            if blur_header {
+                workspace::blur(ui, area);
+            }
+        }
+        let w = (area.width() - 48.).min(COLUMN);
+        let rect = egui::Rect::from_min_max(egui::pos2(area.center().x - w / 2., y), egui::pos2(area.center().x + w / 2., bottom));
+        if !tab.started() {
+            let greeting = if tab.chat.project.is_empty() { "Choose a project folder to start" } else { "What should we work on?" };
+            let mut head = ui.new_child(egui::UiBuilder::new().max_rect(rect.translate(vec2(0., -52.))));
+            head.vertical_centered(|ui| {
+                let text = RichText::new(greeting).font(egui::FontId::new(23., look::bold()));
+                if tab.chat.project.is_empty() {
+                    if ui.add(controls::quiet(text)).clicked() {
+                        acts.push(Act::Folder);
+                    }
+                } else {
+                    ui.label(text);
+                }
+            });
+        }
+        let mut dock = ui.new_child(egui::UiBuilder::new().id_salt(("dock", id)).max_rect(rect));
+        dock.spacing_mut().item_spacing.y = 5.;
+        if tab.started() {
+            let mut shadow = rect;
+            shadow.max.y = area.bottom();
+            shadow.min.y += 20.;
+            dock.painter().rect_filled(shadow, 0., Color32::from_rgba_unmultiplied(22, 22, 23, 248));
+        }
+        // A question gets more room, so that its buttons are in view in a small window too.
+        let share = if tab.asks.is_empty() && !self.browsing.asks(id) { 0.48 } else { 0.7 };
+        ScrollArea::vertical().id_salt("alerts").max_height((area.height() * share).max(110.)).overlay(&mut dock, |ui| {
+            if new_version {
+                notices::new_version(ui, acts);
+            }
+            notices(ui, tab, Color32::from_gray(37), no_sandbox, same_account, acts);
+            for ask in &mut tab.asks {
+                asking(ui, ask, Color32::from_gray(37), acts);
+            }
+            self.browsing.files(ui, &tab.chat, self.programs.downloads.as_deref(), acts);
+            if tab.page_asked {
+                notices::whose_page(ui, acts);
+            }
+            for (id, line) in &tab.proposals {
+                ui.push_id(("propose", id), |ui| memory_page::propose(ui, *id, line, acts));
+            }
+        });
+        composer::compose(&mut dock, tab, acts, &self.limits, &self.accounts, &mut self.voice, self.layout.small());
+        let h = dock.min_rect().height();
+        if (height - h).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(height_id, h));
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+impl eframe::App for VrikshApp {
+    /// Also runs while the window is minimised, so agents that ask each other need not wait for it.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.take_news(ctx);
+        self.look_for_update();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+        // The window is there when it has been drawn more than once.
+        if ui.ctx().cumulative_frame_nr() > 2 {
+            if let Some(file) = self.started.take() {
+                let _ = std::fs::write(file, "");
+            }
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(if self.started.is_some() { 20 } else { 60_000 }));
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.voice = Default::default();
+        self.tabs.iter_mut().for_each(Tab::disconnect);
+        self.added.runner.end();
+        self.browsing.end();
+        for tab in self.tabs.iter().filter(|t| !t.started()) {
+            let _ = self.store.delete_if_empty(tab.chat.id);
+        }
+    }
+}
+
+fn ask_versions(programs: &Programs, sender: &Sender<News>, ctx: &egui::Context) {
+    for kind in AgentKind::ALL {
+        let Some(program) = programs.get(kind).map(Path::to_owned) else { continue };
+        ask_version(kind, program, sender, ctx);
+    }
+}
+
+fn ask_version(kind: AgentKind, program: PathBuf, sender: &Sender<News>, ctx: &egui::Context) {
+    let (sender, ctx) = (sender.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let _ = sender.send(News::Version(kind, programs::version(&program)));
+        if kind == AgentKind::Codex {
+            let _ = sender.send(News::CodexSandbox(programs::codex_sandbox_works(&program)));
+        }
+        ctx.request_repaint();
+    });
+}
+
+/// A readable column in the middle of a wide window.
+fn centred<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut column = ui.available_rect_before_wrap();
+    let side = ((column.width() - COLUMN + 24.) / 2.0).max(34.0);
+    column.min.x += side;
+    column.max.x -= side;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(column), add).inner
+}
+
+const SIGN_IN_HINT: &str = "Opens the agent's own sign-in. Vriksh never sees your password.";
+/// The warning about two accounts that are one.
+const SAME: &str = "same account";

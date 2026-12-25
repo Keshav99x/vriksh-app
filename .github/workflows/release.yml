@@ -1,0 +1,45 @@
+# Builds Vriksh.exe on a clean Windows machine of GitHub and adds it to the release of the tag, such as v0.17.1.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag and the version are the same
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:TAG -ne "v$version") { throw "The tag is $env:TAG, and the version is $version." }
+      - name: Build
+        run: |
+          # The program must not hold the folders of the machine that built it.
+          $env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', "--remap-path-prefix=$env:USERPROFILE\.cargo=cargo", "--remap-path-prefix=$PWD=vriksh") -join [char]0x1f
+          cargo build --release --locked -p vriksh-app --bin Vriksh
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Add it to the release
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target\release\Vriksh.exe out
+          # The folder to unpack: the program, and the scripts that get the extra files.
+          New-Item -ItemType Directory pack\Vriksh\scripts | Out-Null
+          Copy-Item target\release\Vriksh.exe, THIRD-PARTY.md pack\Vriksh
+          Copy-Item scripts\get-tools.ps1, scripts\graphify.txt, scripts\get-whisper.ps1 pack\Vriksh\scripts
+          Compress-Archive pack\Vriksh out\Vriksh.zip
+          $hash = (Get-FileHash out\Vriksh.exe).Hash.ToLower()
+          Set-Content out\Vriksh.exe.sha256 "$hash  Vriksh.exe"
+          "Size: $((Get-Item out\Vriksh.exe).Length), SHA-256: $hash"
+          gh release upload $env:TAG (Get-ChildItem out).FullName --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -1,0 +1,132 @@
+//! What the steps of an agent are called, one by one and together. Nothing here draws.
+
+use crate::tab::Shown;
+use std::collections::BTreeSet;
+use vriksh_core::agent::{first_line, ToolStatus};
+
+const COMMAND: &str = "Run a command";
+
+/// Whether a step with this title is one that changes a file.
+pub(crate) fn changes_files(title: &str) -> bool {
+    let many = title.strip_prefix("Change ").and_then(|rest| rest.strip_suffix(" files")).is_some();
+    many || ["Change a file", "Change files", "Write a file", "Delete a file", "Move a file"].contains(&title)
+}
+
+/// Where a run of steps ends that begins here. Empty words between two steps do not cut it.
+pub(crate) fn run_end(messages: &[Shown], at: usize) -> usize {
+    let (mut end, mut next) = (at + 1, at + 1);
+    while let Some(shown) = messages.get(next).filter(|m| m.is_step() || m.is_nothing()) {
+        next += 1;
+        if shown.is_step() {
+            end = next;
+        }
+    }
+    end
+}
+
+pub(crate) fn run_start(messages: &[Shown], at: usize) -> usize {
+    let before = messages[..at].iter().rposition(|m| !m.is_step() && !m.is_nothing()).map_or(0, |n| n + 1);
+    (before..=at).find(|n| messages[*n].is_step()).unwrap_or(at)
+}
+
+/// The title of a step, and what it works on in a few words.
+pub(crate) fn parts(shown: &Shown) -> (&str, String) {
+    let (title, detail) = shown.text.split_once('\n').unwrap_or((&shown.text, ""));
+    let about = if title == COMMAND { inner(detail) } else { detail.trim().to_owned() };
+    (title, first_line(&about, 160))
+}
+
+/// "Ran 8 commands, edited 2 files", and how many failed.
+pub(crate) fn summary(steps: &[Shown]) -> (String, usize) {
+    let (mut ran, mut read, mut others, mut many) = (0, 0, 0, 0);
+    let mut edited = BTreeSet::new();
+    let mut failed = 0;
+    for shown in steps.iter().filter(|m| m.is_step()) {
+        let (title, detail) = shown.text.split_once('\n').unwrap_or((&shown.text, ""));
+        failed += usize::from(shown.status == Some(ToolStatus::Failed));
+        if title == COMMAND {
+            ran += 1;
+        } else if let Some(count) = title.strip_prefix("Change ").and_then(|rest| rest.strip_suffix(" files")).and_then(|n| n.parse::<usize>().ok()) {
+            many += count;
+        } else if changes_files(title) {
+            edited.insert(detail.lines().next().unwrap_or_default());
+        } else if title == "Read a file" {
+            read += 1;
+        } else {
+            others += 1;
+        }
+    }
+    let count = |n: usize, did: &str, what: &str| (n > 0).then(|| format!("{did} {n} {what}{}", if n == 1 { "" } else { "s" }));
+    let all = [count(ran, "ran", "command"), count(edited.len() + many, "edited", "file"), count(read, "read", "file"), count(others, "used", "tool")];
+    let mut said = all.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    if let Some(first) = said.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    (said, failed)
+}
+
+/// The command itself, without the shell that runs it. What cannot be read for sure stays as it is.
+fn inner(command: &str) -> String {
+    let whole = || command.trim().to_owned();
+    let Some(words) = words(command) else { return whole() };
+    let shell = words.first().and_then(|w| w.rsplit(['\\', '/']).next()).unwrap_or_default().to_lowercase();
+    if !["pwsh", "powershell", "bash", "sh", "zsh", "cmd"].contains(&shell.trim_end_matches(".exe")) {
+        return whole();
+    }
+    let flag = |word: &String| ["-command", "-c", "-lc", "/c"].contains(&word.to_lowercase().as_str());
+    match words.iter().position(flag).map(|at| &words[at + 1..]) {
+        Some([only]) if !only.trim().is_empty() => only.trim().to_owned(),
+        _ => whole(),
+    }
+}
+
+/// Splits it the way a shell of Unix does, which is how Codex writes it down.
+fn words(command: &str) -> Option<Vec<String>> {
+    let (mut all, mut word, mut begun) = (Vec::new(), String::new(), false);
+    let mut quote = None;
+    let mut chars = command.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('"'), '\\') if chars.peek().is_some_and(|n| "\\\"$`".contains(*n)) => word.extend(chars.next()),
+            (Some(_), _) => word.push(c),
+            // What the command said comes below it.
+            (None, '\n') => break,
+            (None, '\'' | '"') => (quote, begun) = (Some(c), true),
+            (None, _) if c.is_whitespace() => {
+                if std::mem::take(&mut begun) {
+                    all.push(std::mem::take(&mut word));
+                }
+            }
+            (None, _) => {
+                begun = true;
+                word.push(c);
+            }
+        }
+    }
+    if begun {
+        all.push(word);
+    }
+    quote.is_none().then_some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_shown_without_its_shell() {
+        let shell = r#""C:\\Program Files\\PowerShell\\pwsh.exe" -Command "#;
+        for (given, shown) in [
+            (format!("{shell}'Get-Location; Get-ChildItem -Force'"), "Get-Location; Get-ChildItem -Force"),
+            (format!(r#"{shell}"rg --files -g '"'! .git'"' | Select-Object -First 110""#), "rg --files -g '! .git' | Select-Object -First 110"),
+            ("bash -lc 'ls -la'".into(), "ls -la"),
+            ("bash -lc 'git status'\n\nfatal: it's not here".into(), "git status"),
+            ("cargo test".into(), "cargo test"),
+            ("pwsh -File a.ps1".into(), "pwsh -File a.ps1"),
+            ("pwsh -Command 'not closed".into(), "pwsh -Command 'not closed"),
+        ] {
+            assert_eq!(inner(&given), shown);
+        }
+    }
+}
