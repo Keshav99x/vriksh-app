@@ -34,6 +34,10 @@ pub struct Access {
     pub memory: bool,
     /// Whether it carries on with a chat that another agent began.
     pub earlier: bool,
+    /// The chat that this one is beside. It may read that one.
+    pub main: Option<i64>,
+    /// Whether it needs a tool for its to-do list.
+    pub list: bool,
     /// The tools of servers that the user added, which are on for this chat.
     pub tools: Vec<Offer>,
 }
@@ -59,6 +63,10 @@ pub enum Kind {
     Memory,
     /// The older messages of the chat.
     Earlier,
+    /// The chat that this one is beside.
+    Main,
+    /// Nothing: it shows a to-do list.
+    List,
 }
 
 impl Access {
@@ -67,6 +75,8 @@ impl Access {
             Kind::Project => self.extras,
             Kind::Memory => self.memory,
             Kind::Earlier => self.earlier,
+            Kind::Main => self.main.is_some(),
+            Kind::List => self.list,
         }
     }
 }
@@ -265,12 +275,17 @@ impl Extra {
         let takes: serde_json::Map<_, _> =
             self.takes.iter().map(|(name, about)| ((*name).to_owned(), json!({ "type": "string", "description": about }))).collect();
         let required: Vec<&str> = self.takes.iter().map(|(name, _)| *name).filter(|_| self.takes.len() == 1).collect();
-        json!({
+        let mut about = json!({
             "name": self.name,
             "description": self.description,
             "inputSchema": { "type": "object", "properties": takes, "required": required },
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
-        })
+        });
+        if matches!(self.kind, Kind::Main | Kind::List) {
+            // Claude Code first tells only the names of tools, and reads about one in a request of its own. These are always needed.
+            about["_meta"] = json!({ "anthropic/alwaysLoad": true });
+        }
+        about
     }
 }
 

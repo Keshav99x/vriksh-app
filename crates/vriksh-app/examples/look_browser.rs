@@ -88,7 +88,8 @@ fn main() {
         let send = |h: &mut Window, text: &str| {
             h.state_mut().as_mut().unwrap().tabs[0].draft = text.into();
             h.run_steps(3);
-            h.get_by_role(egui::Role::MultilineTextInput).focus();
+            // The message box of the main chat; the side chat has its own at the right.
+            h.get_all_by_role(egui::Role::MultilineTextInput).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().focus();
             h.run_steps(2);
             h.key_press(egui::Key::Enter);
         };
@@ -126,7 +127,7 @@ fn main() {
         click(&mut h, "Take over", 100);
         shot(&mut h, "tabs-2-taken");
         click(&mut h, "Give back", 20);
-        click(&mut h, "Back to the chat", 20);
+        click(&mut h, "Side chat", 20);
         for site in ["vercel", "wikipedia", "weather", "library", "museum", "trains", "recipes"] {
             send(&mut h, &format!(r#"browse browser {{"do":"open","url":"https://{site}.invalid/","new":true}}"#));
             steps(&mut h, 40);

@@ -4,7 +4,8 @@
 //! with checks on, shows its own questions in the same chat, and cannot call anyone itself.
 
 use crate::programs::Programs;
-use crate::tab::{covered, first_mode, Agent, Asking, Tab, Tell};
+use crate::tab::{asks_first, covered, first_mode, Agent, Asking, Tab, Tell};
+use std::path::Path;
 use vriksh_core::accounts::Account;
 use vriksh_core::agent::*;
 use vriksh_core::link::{Call, Reply};
@@ -21,7 +22,7 @@ const HELPER: &str = "vriksh:helper:";
 const MOST: usize = 40_000;
 
 const BRIEF: &str = "Another AI agent asked you for help with this project, inside the app Vriksh. Do only the \
-    task you are given. Open project.md only if the task needs to know what was done before, and do not change it. \
+    task you are given, and keep to the user's rules that come with it. Open project.md only if the task needs to know what was done before, and do not change it. \
     Your last message is your answer to that agent: say what you did or found, and which files you changed.";
 
 pub struct Helper {
@@ -118,10 +119,11 @@ impl Tab {
         }
         let model = call.model.clone().unwrap_or_else(|| format!("the model that is set in {name}"));
         let effort = call.effort.as_deref().map_or(String::new(), |e| format!(", {e} effort"));
+        let free = if self.asks_first() && !asks_first(kind, first_mode(kind)) { format!(" {name} changes files in this project without asking.") } else { String::new() };
         let ask = Ask::Permission {
             title: format!("Let {} ask {name} for help", self.agent_name()),
             detail: call.task.clone(),
-            reason: format!("With {model}{effort}. This uses {name}'s limit."),
+            reason: format!("With {model}{effort}. This uses {name}'s limit.{free}"),
             can_remember: !must_ask,
         };
         self.asks.push(Asking::new(CALL.into(), ask));
@@ -181,7 +183,8 @@ impl Tab {
         };
         let wanted = (call.model.is_some() || call.effort.is_some()).then_some((call.model, call.effort));
         if wanted.is_none() {
-            session.with(|a| a.send(&Prompt { before: String::new(), text: call.task.clone(), images: Vec::new() }));
+            let errand = self.errand(&call.task);
+            session.with(|a| a.send(&errand));
         }
         let item = format!("{HELPER}{run}");
         self.helper = Some(Helper {
@@ -223,6 +226,11 @@ impl Tab {
         if new || status != ToolStatus::Running {
             self.save_message(store, at);
         }
+    }
+
+    /// The task, with the rules of the project that hold for whoever works on it.
+    fn errand(&self, task: &str) -> Prompt {
+        Prompt { before: memory::for_helper(Path::new(&self.chat.project)), text: task.to_owned(), images: Vec::new() }
     }
 
     /// Ends the helper and everything it started, and answers the agent that asked.
@@ -323,7 +331,7 @@ impl Tab {
             Event::Tokens(used) => self.count(store, used),
             Event::Exited { stderr, .. } => self.end_call(store, Err(format!("{name} ended early. {stderr}"))),
             // The step of the helper has its own row, and only its answer goes on.
-            Event::Output { .. } => {}
+            Event::Output { .. } | Event::Plan(_) => {}
             Event::Conversation { .. }
             | Event::Skills(_)
             | Event::Account { .. }
@@ -335,6 +343,7 @@ impl Tab {
             | Event::Thinking { .. }
             | Event::Usage(_)
             | Event::Waiting(_)
+            | Event::Shortened
             | Event::Alive
             | Event::Warning(_) => {}
         }
@@ -358,7 +367,8 @@ impl Tab {
             }
         }
         if let Some(helper) = &self.helper {
-            helper.session.with(|a| a.send(&Prompt { before: String::new(), text: helper.task.clone(), images: Vec::new() }));
+            let errand = self.errand(&helper.task);
+            helper.session.with(|a| a.send(&errand));
         }
     }
 }

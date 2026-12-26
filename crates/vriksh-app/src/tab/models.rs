@@ -75,6 +75,9 @@ impl Tab {
         if self.chat.model.as_deref() == Some("default") {
             self.settle(store, real.as_deref(), None);
         }
+        if self.side.as_mut().is_some_and(|side| std::mem::take(&mut side.lightest)) {
+            self.take_lightest(store);
+        }
         let gone = |id: &String| !self.models.is_empty() && !self.models.iter().any(|m| m.is(id));
         if !self.started() && self.chat.model.as_ref().is_some_and(gone) {
             (self.chat.model, self.chat.effort) = (None, None);
@@ -85,9 +88,24 @@ impl Tab {
         }
     }
 
+    /// The model that uses the least, for quick questions. If none is known to be light, the chosen one stays.
+    fn take_lightest(&mut self, store: &Store) {
+        const LIGHT: [&str; 7] = ["haiku", "nano", "mini", "luna", "flash", "lite", "sol"];
+        let is = |m: &Model, word: &str| [&m.id, &m.name].iter().any(|name| name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|part| part == word));
+        let light = LIGHT.iter().find_map(|word| self.models.iter().find(|m| m.id != "default" && is(m, word)));
+        if let Some(light) = light {
+            self.chat.model = Some(light.id.clone());
+        }
+        if self.model().is_some_and(|m| m.efforts.iter().any(|effort| effort == "low")) {
+            self.chat.effort = Some("low".into());
+        }
+        self.changed(store);
+    }
+
     /// The next new chat with this agent begins with the same model and effort.
     pub fn keep_choice(&mut self, store: &Store) {
-        let kept = store.set_last_model(&self.chat.account, self.chat.model.as_deref(), self.chat.effort.as_deref());
+        let account = if self.side.is_some() { super::side::choice(&self.chat.account) } else { self.chat.account.clone() };
+        let kept = store.set_last_model(&account, self.chat.model.as_deref(), self.chat.effort.as_deref());
         self.keep(kept);
     }
 

@@ -31,6 +31,8 @@ fn access(may_ask: bool, extras: bool) -> Access {
         browser: false,
         memory: false,
         earlier: false,
+        main: None,
+        list: false,
         tools: Vec::new(),
     }
 }
@@ -202,4 +204,43 @@ fn an_agent_reads_back_only_its_own_chat() {
     assert!(call(&shut, json!({ "words": "plant" })).contains("Not supported"));
     let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
     assert!(send(&link, &link.token, "", &list).contains(EARLIER) && !send(&shut, &shut.token, "", &list).contains(EARLIER));
+}
+
+/// A side chat reads the chat that it is beside, with times and failures, and no other one.
+#[test]
+fn a_side_chat_reads_its_main_chat_only() {
+    use vriksh_core::earlier::{main_tool, MAIN};
+    use vriksh_core::store::{Chat, Role, Store};
+    let folder = std::env::temp_dir().join(format!("vriksh-main-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("chats.db");
+    let store = Store::open(&file).unwrap();
+    let chat = Chat {
+        id: 0, title: "Main".into(), project: "here".into(), agent: vriksh_core::agent::AgentKind::Codex,
+        account: "codex-1".into(), model: None, effort: None, mode: "ask".into(), conversation: None, open: true,
+    };
+    let main = store.add_chat(&chat).unwrap();
+    store.add_message(main, Role::User, "Build the timer, password: hunter22", &[]).unwrap();
+    let step = store.add_message(main, Role::Tool, "Run a command\ncargo test", &[]).unwrap();
+    store.step_failed(step).unwrap();
+    let write = store.add_message(main, Role::Tool, &format!("Write a file\ntimer.rs\n{}THE END", "line\n".repeat(50)), &[]).unwrap();
+    assert!(write > step);
+    let side = store.add_side_chat(main, &Chat { title: "Side".into(), ..chat }).unwrap();
+    store.add_message(side, Role::User, "How far is it?", &[]).unwrap();
+
+    let links = Links::start(vec![main_tool(file)], |_| panic!("nothing is asked for")).unwrap();
+    let link = links.open(Access { chat: side, main: Some(main), ..access(false, false) }).unwrap();
+    let call = |given: Value| send(&link, &link.token, "", &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": MAIN, "arguments": given } }));
+    let said = call(json!({ "from": "1" }));
+    assert!(said.contains("Build the timer") && !said.contains("hunter22") && !said.contains("How far"), "{said}");
+    assert!(said.contains(", failed): Run a command: cargo test") && !said.contains("THE END"), "{said}");
+    assert!(call(json!({ "from": 3 })).contains("THE END"), "the one that is asked for comes whole");
+
+    // It is in no list, and goes with its main chat.
+    assert_eq!(store.chats().unwrap().len(), 1);
+    assert_eq!(store.history("").unwrap(), [main]);
+    assert!(store.history("How far").unwrap().is_empty());
+    assert_eq!(store.side_chat(main).unwrap().unwrap().id, side);
+    store.delete_chat(main).unwrap();
+    assert!(store.side_chat(main).unwrap().is_none() && store.chat(side).unwrap().is_none());
 }

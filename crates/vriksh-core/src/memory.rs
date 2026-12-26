@@ -257,7 +257,7 @@ first one, or a new one. instructions: every lasting wish, also said in passing 
 forbidden or allowed; none replaces asking for approval. rejected: what and why. later: wanted, but not now. errors: what \
 went wrong and what fixed it, or \"not fixed\". good: what the user praised. facts: links, versions, exact values; the same \
 name changes one. how: how a part works now. outdated: how lines begin that are no longer true, always when a new line \
-replaces one.\n\
+replaces one. Two lines that disagree: the lower one counts, and the upper one goes there.\n\
 When the user likes a result, add \"recipe\": {\"title\": \"\", \"goal\": \"\", \"sample\": [files used], \"settings\": \
 [exact final values], \"steps\": [], \"style\": [], \"rejected\": [what and why]}. A changed recipe keeps its title.";
 
@@ -341,7 +341,7 @@ fn handed(pages: &Pages, chat: i64, name: &str) -> String {
     if own.len() > MOST_OWN {
         said.push_str(&format!("\nNot sent, because it is long: {} line(s) in {name} that are not from Vriksh. Open it when a task may touch them.", lines_in(&own)));
     } else if !own.is_empty() {
-        said.push_str(&format!("\nWritten by the user in {name}:\n{own}"));
+        said.push_str(&format!("\n{OWN} in {name}:\n{own}"));
     }
     for section in SECTIONS[..FIRST_OF_CONTEXT].iter().filter(|s| s.key != "chats") {
         let text = body(page, section.key);
@@ -359,6 +359,106 @@ fn handed(pages: &Pages, chat: i64, name: &str) -> String {
         said.push_str(&format!("\nOther chats have their own parts there: {}.", others.join("; ")));
     }
     said
+}
+
+/// What an agent that helps has to keep to in this project: the user's own text, rules, restrictions and corrections.
+/// Empty if there are none.
+pub fn for_helper(project: &Path) -> String {
+    if chosen(project).is_err() {
+        return String::new();
+    }
+    let (pages, unread) = Pages::to_tell(project);
+    let mut said: Vec<String> = unread.iter().map(|trouble| format!("{trouble} Its rules are missing here. Say so in your answer.")).collect();
+    let own = own_text(&pages.project);
+    if own.len() > MOST_OWN {
+        said.push(format!("Not sent, because it is long: {} line(s) in {} that are not from Vriksh. Open it before you change files.", lines_in(&own), page_name(project)));
+    } else if !own.is_empty() {
+        said.push(format!("{OWN}:\n{own}"));
+    }
+    for section in SECTIONS.iter().filter(|s| matches!(s.key, "instructions" | "limits" | "corrections")) {
+        let text = body(&pages.project, section.key);
+        if !text.is_empty() {
+            said.push(format!("{}:\n{text}", section.title));
+        }
+    }
+    if said.is_empty() { String::new() } else { format!("<project>\nThe user's rules here. Keep to them. Two lines that disagree: the lower one counts.\n{}\n</project>", said.join("\n")) }
+}
+
+const OWN: &str = "Written by the user";
+const ABOUT_ME: &str = "The user's rules for all projects";
+
+/// The lines of the memory that an agent was given, so that it is told later only what changed. Each has the title of
+/// its section.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told(Vec<(String, String)>);
+
+impl Told {
+    /// What an agent would be given now, without the part of its own chat, which it wrote itself. `about` is
+    /// `about-me.md`. `None` if a file cannot be read, because that says nothing about its lines.
+    pub fn now(project: &Path, about: Option<Vec<String>>) -> Option<Self> {
+        let mut lines: Vec<(String, String)> = about?.into_iter().map(|line| (ABOUT_ME.to_owned(), line)).collect();
+        if chosen(project).is_ok() {
+            let (pages, unread) = Pages::to_tell(project);
+            if !unread.is_empty() {
+                return None;
+            }
+            let own = own_text(&pages.project);
+            if own.len() <= MOST_OWN {
+                lines.extend(own.lines().map(|line| (OWN.to_owned(), line.to_owned())));
+            }
+            for section in SECTIONS[..FIRST_OF_CONTEXT].iter().filter(|s| s.key != "chats") {
+                lines.extend(body(&pages.project, section.key).lines().map(|line| (section.title.to_owned(), line.to_owned())));
+            }
+        }
+        lines.retain_mut(|(_, line)| {
+            *line = line.trim().to_owned();
+            !line.is_empty() && !line.starts_with(OLDER)
+        });
+        Some(Self(lines))
+    }
+
+    fn has(&self, line: &str) -> bool {
+        self.0.iter().any(|(_, known)| known == line)
+    }
+
+    /// The agent wrote these itself, so it knows them.
+    pub fn wrote(&mut self, saved: &Saved) {
+        for part in saved.parts.iter().filter(|part| part.chat.is_none() && !in_context(&part.key)) {
+            self.0.retain(|(_, line)| !part.gone.contains(line));
+            self.0.extend(part.added.iter().map(|line| (part.title().to_owned(), line.trim().to_owned())));
+        }
+    }
+
+    /// The same for `about-me.md`.
+    pub fn wrote_about(&mut self, lines: &[&str]) {
+        self.0.extend(lines.iter().map(|line| (ABOUT_ME.to_owned(), line.trim().to_owned())));
+    }
+
+    /// What changed until `now`, in the words for an agent. Empty if nothing did.
+    pub fn news(&self, now: &Self, project: &Path) -> String {
+        let mut said = String::new();
+        let mut title = "";
+        for (section, line) in now.0.iter().filter(|(_, line)| !self.has(line)) {
+            if section != title {
+                said.push_str(&format!("\n{section}:"));
+                title = section;
+            }
+            said.push_str(&format!("\n{line}"));
+        }
+        // A line that only moved still holds. Of errors, recipes and later tasks the old ones make room without being wrong.
+        let pages = if chosen(project).is_ok() { Pages::to_tell(project).0 } else { Pages::default() };
+        let moved = body(&pages.context, "old");
+        let makes_room = |section: &str| SECTIONS.iter().any(|s| s.title == section && matches!(s.key, "failed" | "recipes" | "later"));
+        let gone: Vec<&str> = self.0.iter()
+            // A page that is not there, as in another branch of Git, takes nothing back.
+            .filter(|(section, _)| section == ABOUT_ME || !pages.project.trim().is_empty())
+            .filter(|(section, line)| !makes_room(section) && !now.has(line) && !pages.project.contains(line.as_str()) && !moved.contains(line.as_str()))
+            .map(|(_, line)| line.as_str()).collect();
+        if !gone.is_empty() {
+            said.push_str(&format!("\nNo longer holds:\n{}", gone.join("\n")));
+        }
+        if said.is_empty() { said } else { format!("[Vriksh: the memory changed since your last message, in another chat or by the user. This counts from now on, also against what was said here before.{said}]") }
+    }
 }
 
 /// Why the user should look at `project.md`: it costs much each time an agent begins.

@@ -19,6 +19,117 @@ pub(super) struct View<'a> {
     pub busy: bool,
     /// What the user has made of it so far, while it is being changed.
     pub edit: Option<&'a mut Edit>,
+    /// It is in a side chat, where nothing is learned from a like.
+    pub beside: bool,
+}
+
+/// The place for the messages of a chat.
+pub(super) struct Room {
+    pub area: Rect,
+    /// How much is left free at both ends, because something else lies there.
+    pub above: f32,
+    pub below: f32,
+    /// Where the scroll bar begins.
+    pub rail: f32,
+    pub margin: f32,
+    pub beside: bool,
+}
+
+/// All messages of a chat, and what its agent does now. `marks` gets where each one in view is, and `more` comes after the last.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn all(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    room: Room,
+    markdown: &mut CommonMarkCache,
+    glide: &mut Option<glide::Glide>,
+    acts: &mut Vec<Act>,
+    marks: &mut Vec<(usize, Rect)>,
+    more: impl FnOnce(&mut Ui, &mut Vec<Act>),
+) {
+    let id = tab.chat.id;
+    let mut rail = room.area;
+    rail.min.y += room.rail;
+    rail.max.y -= 5.;
+    let chat = ScrollArea::vertical().id_salt(("chat", id)).stick_to_bottom(!glide::is_on(glide, id) && tab.steady == 0).auto_shrink([false, false]);
+    if tab.steady > 0 {
+        tab.steady -= 1;
+        ui.ctx().request_repaint();
+    }
+    chat.scroll_bar_rect(rail).overlay_viewport(ui, |ui, view| {
+        glide::go_on(glide, ui, id);
+        let origin = ui.max_rect().top();
+        ui.add_space(room.above);
+        centred(ui, room.margin, |ui| {
+            let width = ui.available_width();
+            let (busy, from) = (tab.busy, tab.turn_from());
+            let mut below_buttons = false;
+            let count = tab.messages.len();
+            let mut next = 0;
+            while next < count {
+                let at = next;
+                let run = tab.messages[at].is_step();
+                next = if run { crate::steps::run_end(&tab.messages, at) } else { at + 1 };
+                let shown = &mut tab.messages[at];
+                let buttons = std::mem::replace(&mut below_buttons, shown.role == Role::Agent && !shown.visible().trim().is_empty());
+                let top = ui.cursor().top() - origin;
+                if let Some((w, h)) = shown.drawn {
+                    if w == width && (top + h < view.top() - 600.0 || top > view.bottom() + 600.0) {
+                        ui.allocate_space(vec2(width, h));
+                        continue;
+                    }
+                }
+                if run {
+                    let working = busy && next == count && at >= from;
+                    let drawn = ui.push_id(at, |ui| fold::section(ui, &tab.messages[at..next], at, working, acts));
+                    marks.push((at, drawn.response.rect));
+                    tab.messages[at].drawn = Some((width, drawn.response.rect.height()));
+                    continue;
+                }
+                let edit = tab.editing.as_mut().filter(|e| e.at == at);
+                let changing = edit.is_some();
+                let view = View { at, writing: busy && at >= from, below_buttons: buttons, busy, edit, beside: room.beside };
+                let drawn = ui.push_id(at, |ui| show(ui, shown, markdown, view, acts));
+                if !changing {
+                    marks.push((at, drawn.response.rect));
+                }
+                shown.drawn = Some((width, drawn.response.rect.height()));
+            }
+            if !tab.busy && !room.beside {
+                fold::hands_over(ui, tab);
+            }
+            more(ui, acts);
+            todo::show(ui, tab, acts);
+            if tab.busy && tab.asks.is_empty() {
+                doing(ui, tab);
+            }
+        });
+        ui.add_space(room.below);
+    });
+}
+
+/// What the agent does right now, and for how long already.
+fn doing(ui: &mut Ui, tab: &Tab) {
+    let doing = match tab.helping() {
+        _ if tab.stopping.is_some() => "Stopping".to_owned(),
+        Some(helper) => format!("{helper} is helping"),
+        None if tab.trouble.is_some() => tab.trouble.clone().unwrap_or_default(),
+        None if tab.thinking => "Thinking".into(),
+        None if tab.may_try_again() => format!("Waiting for {}", tab.agent_name()),
+        None => "Working".into(),
+    };
+    let doing = match tab.since.map(|since| since.elapsed().as_secs()) {
+        Some(seconds) if seconds > 0 => format!("{doing}  {}", crate::tab::side::lasted(seconds)),
+        _ => doing,
+    };
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(16.));
+        ui.label(RichText::new(doing).color(DIM));
+    });
+    if tab.may_wait_for_windows() {
+        let hint = "This step is taking a while. If Windows is asking for permission, Codex waits for your answer.";
+        ui.add(Label::new(RichText::new(hint).small().color(AMBER)).wrap());
+    }
 }
 
 /// "33m ago", or the day when it is long ago.
@@ -40,7 +151,7 @@ pub fn day(at: i64, now: i64) -> String {
     if year(at) == year(now) { day } else { format!("{day}, {}", year(at)) }
 }
 
-pub(super) fn local(at: i64, format: &[time::format_description::BorrowedFormatItem<'_>]) -> String {
+pub(crate) fn local(at: i64, format: &[time::format_description::BorrowedFormatItem<'_>]) -> String {
     let when = time::OffsetDateTime::from_unix_timestamp(at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
     let here = time::UtcOffset::local_offset_at(when).unwrap_or(time::UtcOffset::UTC);
     when.to_offset(here).format(format).unwrap_or_default()
@@ -90,15 +201,23 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
             ui.spacing_mut().item_spacing.y = 8.0;
             let most = (ui.available_width() * 0.8).min(COLUMN * 0.8);
             let font = egui::TextStyle::Body.resolve(ui.style());
-            let wide = ui.painter().layout(shown.text.clone(), font, TEXT, most).size().x + 1.0;
+            let (quote, words) = crate::tab::side::quote_of(&shown.text);
+            let quoted = quote.map(|quote| quoted(ui, &quote, most - QUOTE_AT, 6));
+            let wide = ui.painter().layout(words.to_owned(), font, TEXT, most).size().x + 1.0;
+            let wide = quoted.as_ref().map_or(wide, |quoted| wide.max(quoted.size().x + QUOTE_AT + 1.0));
             let pictures = shown.images.iter().map(|path| picture(path).load_and_calc_size(ui, PICTURE).map_or(PICTURE.x, |size| size.x));
             let wide = pictures.fold(if shown.text.is_empty() { 0.0 } else { wide }, f32::max);
             ui.set_max_width(if editing { most } else { wide.min(most) });
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 if let Some(edit) = view.edit {
                     field(ui, view.at, edit, acts);
-                } else if !shown.text.is_empty() {
-                    ui.add(Label::new(&shown.text).wrap());
+                } else {
+                    if let Some(quoted) = quoted {
+                        show_quote(ui, quoted);
+                    }
+                    if !words.is_empty() {
+                        ui.add(Label::new(words).wrap());
+                    }
                 }
                 for path in &shown.images {
                     thumbnail(ui, path);
@@ -142,6 +261,23 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
     if small_icon(&mut over, place(0.0), Icon::Pencil, "Edit", false, !view.busy).clicked() {
         acts.push(Act::Edit(view.at));
     }
+}
+
+/// Where the words of a selected part begin, after the line at its left.
+pub(super) const QUOTE_AT: f32 = 12.0;
+
+/// A selected part of the chat in quiet letters, with at most this many lines.
+pub(super) fn quoted(ui: &Ui, quote: &str, width: f32, lines: usize) -> Arc<egui::Galley> {
+    let font = egui::FontId::proportional(13.0);
+    let mut job = egui::text::LayoutJob::simple(quote.trim().to_owned(), font, DIM, width);
+    job.wrap.max_rows = lines;
+    ui.painter().layout_job(job)
+}
+
+pub(super) fn show_quote(ui: &mut Ui, quoted: Arc<egui::Galley>) {
+    let (rect, _) = ui.allocate_exact_size(quoted.size() + vec2(QUOTE_AT, 0.0), Sense::hover());
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.5, rect.height())), 1.0, Color32::from_white_alpha(110));
+    ui.painter().galley(rect.min + vec2(QUOTE_AT, 0.0), quoted, DIM);
 }
 
 /// The user's message while it is changed. Enter sends, Shift+Enter starts a new line, Escape leaves it as it was.
@@ -199,6 +335,9 @@ fn reply(ui: &mut Ui, shown: &mut Shown, markdown: &mut CommonMarkCache, view: &
     // The first icon itself, and not the square around it, stands below the first letters.
     let place = |n: f32| Rect::from_min_size(pos2(row.left() - 5.0 + n * (SMALL + 2.0), row.top()), vec2(SMALL, SMALL));
     copy(ui, place(0.0), &text);
+    if view.beside {
+        return;
+    }
     for (n, icon, label, liked) in [(1.0, Icon::ThumbUp, "Like", true), (2.0, Icon::ThumbDown, "Dislike", false)] {
         let chosen = shown.liked == Some(liked);
         let about = if chosen && !shown.told { "Your agent learns this with your next message. Click to take it back." } else { label };

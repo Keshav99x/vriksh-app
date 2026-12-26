@@ -213,6 +213,7 @@ pub fn run() -> i32 {
         keeps_variables: false,
         skills: Vec::new(),
         link: None,
+        side: false,
     };
     let result = match kind.as_str() {
         "claude" => all(launch, Claude::new),

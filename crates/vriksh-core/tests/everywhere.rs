@@ -148,6 +148,7 @@ fn a_project_can_be_kept_out_and_let_in_again() {
     assert!(!p.page(PROJECTS).contains("Shop") && p.page(PROJECTS).contains("## Here") && p.page("projects/shop.md").is_empty());
     assert!(p.memory.recall(Path::new(&here), "seeds water").unwrap().contains("Nothing in the memory"));
     assert!(p.memory.save(&Kept { summary: "More".into(), ..kept("Shop", &shop) }).unwrap().is_none());
+    assert!(p.memory.recall(Path::new(&shop), "here").unwrap_err().contains("keeps this project out"), "it works both ways");
     p.memory.keep_out(&shop, false).unwrap();
     assert!(p.memory.recall(Path::new(&here), "seeds water").unwrap().contains("Water them"));
     assert!(p.page(PROJECTS).contains("- Summary: Seeds"));

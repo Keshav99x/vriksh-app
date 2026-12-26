@@ -322,6 +322,8 @@ impl VrikshApp {
         let folder = tab.working_folder(&self.programs).unwrap_or_default();
         browser.set_up(chat, level(tab), &folder, self.usual_folder(chat));
         self.browsing.big = Some(chat);
+        self.layout.open_beside(true);
+        self.persist();
         self.browsing.fit = None;
         if self.browsing.pages.get(&chat).is_none_or(|p| p.tabs.is_empty()) {
             self.browsing.pages.entry(chat).or_default();
@@ -366,7 +368,7 @@ impl VrikshApp {
             self.browsing.big = None;
         }
         let hidden = ctx.input(|i| i.viewport().minimized == Some(true));
-        let mut wanted = shown.filter(|chat| !hidden && self.browsing.pages.contains_key(chat)).map(|chat| (chat, None));
+        let mut wanted = shown.filter(|chat| !hidden && self.layout.beside() && self.settings.is_none() && self.browsing.pages.contains_key(chat)).map(|chat| (chat, None));
         if let Some((chat, fit)) = wanted.as_mut().filter(|(chat, _)| self.browsing.big == Some(*chat)) {
             // While the window is being resized, the page keeps its size.
             let before = self.browsing.watched.filter(|(old, _)| old == chat).and_then(|(_, fit)| fit);
@@ -441,12 +443,21 @@ impl Browsing {
         self.getting.is_some()
     }
 
-    /// The small live picture at the end of the chat.
-    pub(super) fn small(&self, ui: &mut Ui, chat: i64, acts: &mut Vec<Act>) {
+    /// The line about the browser in the chat, while the panel is closed.
+    pub(super) fn line(&self, ui: &mut Ui, chat: i64, acts: &mut Vec<Act>) {
         let Some(page) = self.pages.get(&chat).filter(|p| !p.url().is_empty()) else { return };
-        let width = ui.available_width().min(300.);
-        let height = width * SIZE.1 as f32 / SIZE.0 as f32;
-        ui.add_space(4.);
+        let r = ui.add(controls::quiet(RichText::new(format!("Browser: {}", first_line(&page.place(), 60))).color(DIM)));
+        if hint(r, "Shows the browser beside this chat").clicked() {
+            acts.push(Act::ShowSide(true));
+        }
+    }
+
+    /// The live picture above the side chat, at most this high. Returns whether there is one.
+    pub(super) fn small(&self, ui: &mut Ui, chat: i64, most: f32, acts: &mut Vec<Act>) -> bool {
+        let Some(page) = self.pages.get(&chat).filter(|p| !p.url().is_empty()) else { return false };
+        let shape = SIZE.1 as f32 / SIZE.0 as f32;
+        let width = ui.available_width().min((most - 30.).max(60.) / shape);
+        let height = width * shape;
         let (rect, r) = ui.allocate_exact_size(vec2(width, height + 30.), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Open the browser picture"));
         let corner = look::CORNER;
@@ -461,32 +472,30 @@ impl Browsing {
         if hint(r, "The browser of this chat. Click to see it large and to take over.").clicked() {
             acts.push(Act::ShowBrowser(true));
         }
+        true
     }
 
-    /// The large picture, with the address above it.
-    pub(super) fn large(&mut self, ui: &mut Ui, tab: &mut Tab, downloads: Option<&Path>, acts: &mut Vec<Act>) {
-        let chat = tab.chat.id;
+    /// The large picture in the panel, with the address above it.
+    pub(super) fn large(&mut self, ui: &mut Ui, chat: i64, acts: &mut Vec<Act>) {
         let taken = self.taken == Some(chat);
         let Some(page) = self.pages.get(&chat) else { return };
-        let area = ui.max_rect().shrink2(vec2(16., 0.));
-        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(egui::pos2(area.left(), area.top() + 52.), area.max)).id_salt(("browser", chat)));
+        let area = ui.max_rect().shrink2(vec2(12., 0.));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(area.min, area.max)).id_salt(("browser", chat)));
         let ui = &mut ui;
         ui.spacing_mut().item_spacing.y = 8.;
         page.strip(ui, taken, acts);
         ui.horizontal(|ui| {
-            if ui.add_enabled(taken, Button::new("Back")).clicked() {
+            ui.spacing_mut().item_spacing.x = 4.;
+            if tool(ui, controls::Icon::Back, "Back", taken) {
                 acts.push(Act::Hand(Hand::Back));
             }
-            if ui.add_enabled(taken, Button::new("Reload")).clicked() {
+            if tool(ui, controls::Icon::Reload, "Reload", taken) {
                 acts.push(Act::Hand(Hand::Reload));
             }
             if page.file && hint(ui.add_enabled(taken, Button::new("Save file")), "Downloads the file in this tab").clicked() {
                 acts.push(Act::Hand(Hand::Save));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if controls::icon(ui, controls::Icon::Close, "Back to the chat").clicked() {
-                    acts.push(Act::ShowBrowser(false));
-                }
                 let words = if taken { "Give back" } else { "Take over" };
                 if ui.add(look::primary(words)).clicked() {
                     acts.push(Act::TakeBrowser(!taken));
@@ -514,12 +523,6 @@ impl Browsing {
                 ("You are watching. Take over to click and type yourself.", DIM)
             };
             controls::cut(ui, RichText::new(words).color(colour));
-        });
-        ScrollArea::vertical().id_salt("browser questions").max_height(area.height() * 0.4).overlay(ui, |ui| {
-            for ask in &mut tab.asks {
-                asking(ui, ask, Color32::from_gray(37), acts);
-            }
-            self.files(ui, &tab.chat, downloads, acts);
         });
         let Some(page) = self.pages.get(&chat) else { return };
         let mut room = ui.available_rect_before_wrap();
@@ -597,6 +600,11 @@ impl Browsing {
             acts.push(Act::Hand(Hand::Move(at.x, at.y)));
         }
     }
+}
+
+fn tool(ui: &mut Ui, icon: controls::Icon, label: &str, enabled: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(controls::HEIGHT, controls::HEIGHT), Sense::hover());
+    controls::icon_at(ui, rect, icon, label, enabled).clicked()
 }
 
 /// How the browser calls a key that types nothing. Letters come as text.

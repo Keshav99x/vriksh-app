@@ -5,6 +5,59 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.23.0 - 2026-12-27
+
+### Changed
+- When an agent stops in the middle of a reply, for example at its limit, the next agent gets everything it said and did in that reply. Before, that was
+  only the last bit. It also works when several agents in a row reach their limits, and after a restart. Above about 17,000 tokens the oldest texts are
+  left out, and the next agent is told which ones and how to read them.
+- The chat says when a reply could not be finished.
+- A new chat with Claude Code starts with about 3,700 tokens less. Four of its own tools that have no use in Vriksh are left out. Claude Code outside Vriksh is
+  not changed.
+
+## 0.22.0 - 2026-12-27
+
+### Added
+- **A side chat** at the right of each chat, for questions while the main chat stays as it is. It is opened with the bubble in the title bar. It
+  knows what the main chat is about, how far the agent is and what it did, also while the agent works. It can only read. It gets a short
+  status with your question and looks up the rest, so a question costs little. It begins with the light model of the same agent, and you can choose another.
+- **Ask about a part.** Select something in an answer, and **Ask about this** takes it to the side chat. **Quote in message** puts it into the
+  main message box.
+- **A to-do list in long tasks.** It stands at the end of the chat and shows what is done, what the agent does now and what is left. Short questions get none.
+
+### Changed
+- **The browser** opens in the panel at the right, small and large. The main chat stays usable next to it.
+
+## 0.21.0 - 2026-12-27
+
+### Added
+- **Open chats stay up to date.** A rule or decision from one chat, or a change you make in `project.md` or `about-me.md`, reaches the other open chats
+  with their next message. Only the lines that changed are sent, and only once.
+- When an agent shortens a long conversation, it gets your rules again with the next message.
+- After a switch, **Hands over about … tokens** shows how much the new agent gets. A click shows all of it.
+- An agent that is asked for help gets your rules and restrictions for the project.
+
+### Changed
+- The mode "Ask" of Codex is now called **Edits project files**, because it changes files in the project without asking. When you switch from an agent that asks
+  first, the chat says so.
+- When an old and a new decision disagree, agents know that the later one counts.
+- **Keep out of Vriksh's memory** works both ways: agents of that project no longer look up your other projects and standalone chats.
+- A chat from before this version gets the rules of its project once more.
+
+### Fixed
+- Turning off **Search in this project** ends the reading at once, also while many small files are read.
+
+## 0.20.0 - 2026-12-27
+
+### Added
+- **Tabs at the top.** Open chats stand as tabs in the title bar, each with its agent, how it stands and a cross. A middle click closes one too.
+  If there are many, the mouse wheel moves them. The column at the right is still there: Settings, Look, **Tabs**.
+- **Short names.** The agent names a chat in one to three words with the beginning of its first answer. That takes no request of its own.
+- **Ctrl+Tab** goes to the next tab, and Ctrl+Shift+Tab to the one before, but not while you type or speak. It can be turned off in the settings.
+
+### Changed
+- The list of projects, and the chats of each project, slide out from under their line and back.
+
 ## 0.19.0 - 2026-12-27
 
 ### Added

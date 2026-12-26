@@ -109,7 +109,13 @@ pub(crate) fn run(command: &mut Command, patience: Duration, stop: &AtomicBool, 
     });
     let (mut all, mut heard) = (String::new(), Instant::now());
     loop {
-        match lines.recv_timeout(Duration::from_millis(200)) {
+        let next = lines.recv_timeout(Duration::from_millis(200));
+        // Also in the middle of its lines: a program that talks all the time never lets the wait run out.
+        if !matches!(next, Err(RecvTimeoutError::Disconnected)) && (stop.load(Ordering::Relaxed) || next.is_err() && heard.elapsed() > patience) {
+            let _ = process.stop();
+            return Err("It took too long.".into());
+        }
+        match next {
             Ok(said) => {
                 heard = Instant::now();
                 line(&said);
@@ -117,10 +123,6 @@ pub(crate) fn run(command: &mut Command, patience: Duration, stop: &AtomicBool, 
                 all.push('\n');
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) || heard.elapsed() > patience => {
-                let _ = process.stop();
-                return Err("It took too long.".into());
-            }
             Err(RecvTimeoutError::Timeout) => {}
         }
     }

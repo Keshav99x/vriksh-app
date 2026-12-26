@@ -341,7 +341,7 @@ fn an_agent_is_told_about_the_project_once_and_about_new_folders_in_one_line() {
         last_reply(&mut h);
     }
     let said = given(&work);
-    assert!(said[0].starts_with("<project>\nwork. Work in ") && said[0].contains("- Short words") && said[0].ends_with("</project>\n\nOne"), "{said:?}");
+    assert!(said[0].starts_with("<project>\nwork. Work in ") && said[0].contains("- Short words") && said[0].ends_with(&format!("</project>\n\nOne{}", vriksh_core::naming::ASK)), "{said:?}");
     assert_eq!(said[1], "Two");
     // Also not after a restart.
     drop(h);
@@ -379,4 +379,49 @@ fn after_a_switch_the_next_agent_is_told_once_even_behind_a_command() {
     assert_eq!((said[0].as_str(), said[2].as_str()), ("/review now", "Thanks"));
     assert!(said[1].starts_with("<project>\n") && said[1].contains("The intro is half done") && said[1].ends_with("Current user request:\nFinish it"), "{said:?}");
     assert_eq!(said[1].matches("Read project.md").count(), 0);
+}
+
+#[test]
+fn a_helper_gets_the_restrictions_of_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("given.txt"), "").unwrap();
+    std::fs::write(dir.path().join("project.md"), "<!-- vriksh:limits -->\n- Never touch art/\n<!-- /vriksh:limits -->\n<!-- vriksh:decisions -->\n- Use SQLite\n<!-- /vriksh:decisions -->\n").unwrap();
+    let mut h = open(dir.path());
+    let a = app(&mut h);
+    a.tabs[0].set_auto_calls(&a.store, true);
+    for (text, at) in [("call claude look at it", 1), ("call claude model=small look at it", 3)] {
+        send(&mut h, text);
+        assert!(finished(&mut h).starts_with("answer: did look at it"));
+        let helper = &given(dir.path())[at];
+        assert!(helper.contains("- Never touch art/") && !helper.contains("SQLite") && helper.ends_with("look at it"), "{helper}");
+    }
+}
+
+#[test]
+fn a_switch_shows_what_is_handed_over_and_says_when_nobody_asks_any_more() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("project.md"), "<!-- vriksh:limits -->\n- Never touch art/\n<!-- /vriksh:limits -->\n").unwrap();
+    let mut h = switched(dir.path());
+    let notes = |h: &mut Window| app(h).tabs[0].messages.iter().filter(|m| m.role == Role::Note).map(|m| m.text.clone()).collect::<Vec<_>>();
+    assert!(!notes(&mut h).iter().any(|n| n.contains("without asking")), "from Codex to Claude Code it only gets stricter");
+    let line = |h: &Window| h.query_by_label_contains("Hands over about").is_some();
+    assert!(line(&h));
+    assert!(h.query_by_label_contains("The intro is half done\n").is_none());
+    h.get_by_label_contains("Hands over about").click();
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("- Never touch art/").is_some() && h.query_by_label_contains("Current user request").is_none());
+    let all = app(&mut h).tabs[0].hands_over();
+    assert!(all.contains("The intro is half done") && !all.contains("Current user request"), "{all}");
+    send(&mut h, "Finish it");
+    last_reply(&mut h);
+    assert!(!line(&h), "it is handed over");
+    // Back to Codex, which has no question before it changes a file.
+    click(&mut h, "Agent");
+    h.run_steps(6);
+    click(&mut h, "Codex");
+    h.run_steps(6);
+    click(&mut h, "Codex 1");
+    let said = notes(&mut h);
+    assert!(said.last().unwrap().starts_with("Codex 1 changes files here without asking first, unlike Claude Code before."), "{said:?}");
+    assert!(line(&h));
 }

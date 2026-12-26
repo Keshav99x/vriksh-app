@@ -113,6 +113,9 @@ fn attach(ui: &mut Ui, at: Rect, t: &mut Tab, acts: &mut Vec<Act>, voice: &voice
             acts.push(Act::Attach);
             ui.close()
         }
+        if t.side.is_some() {
+            return;
+        }
         submenu(ui, Row::new("Slash commands"), "", |ui| {
             let sign = if t.chat.agent == AgentKind::Codex { '$' } else { '/' };
             if t.skills.is_empty() && Row::new("Type a command").show(ui).clicked() {
@@ -168,6 +171,11 @@ fn faded(ui: &mut Ui, name: &str, at: Rect, seen: f32) -> Ui {
     part
 }
 
+/// The message box of a chat.
+pub(super) fn draft_id(chat: i64) -> egui::Id {
+    egui::Id::unique(("draft", chat))
+}
+
 /// Whether Enter was pressed to send. Shift+Enter is left for the text field, which starts a new line.
 pub(super) fn enter(ui: &Ui, id: egui::Id) -> bool {
     let mut enter = false;
@@ -192,17 +200,18 @@ pub(super) fn enter(ui: &Ui, id: egui::Id) -> bool {
 /// While something is recorded, its sound takes the place of the text.
 fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice, small: bool) {
     const GAP: f32 = 4.;
-    let id = egui::Id::unique(("draft", t.chat.id));
+    let id = draft_id(t.chat.id);
+    let beside = t.side.is_some();
     let records = voice.records(t.chat.id);
     let moved = look::moved(ui.ctx(), id.with("recording"), records, 0.24);
     let moved = moved * moved * (3. - 2. * moved);
     let enter = !records && enter(ui, id);
     let around = HEIGHT + 6.;
-    let width = (ui.available_width() - around - 3. * (HEIGHT + GAP) - 6.).max(60.);
+    let width = (ui.available_width() - around - if beside { 1. } else { 3. } * (HEIGHT + GAP) - 6.).max(60.);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let one = ui.text_style_height(&egui::TextStyle::Body);
     let most = (ui.ctx().content_rect().height() * 0.19).clamp(one, 168.);
-    let written = ui.painter().layout(t.draft.clone(), font, TEXT, width);
+    let written = ui.painter().layout(t.draft.clone(), font.clone(), TEXT, width);
     let words = written.size().y.clamp(one, most);
     let pad = ((HEIGHT - one) / 2.).round_ui();
     let high = egui::lerp(words + 2. * pad..=HEIGHT, moved);
@@ -225,7 +234,9 @@ fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice,
         let mut part = faded(ui, "sounding", last_line, (moved - 0.35) / 0.65);
         voice.sound(&mut part, last_line.with_max_x(end));
     } else if !voice.reading(ui, t.chat.id, last_line) {
-        let about = format!("Message {}…", t.agent_name());
+        let about = if beside { "Ask about this chat…".into() } else { format!("Message {}…", t.agent_name()) };
+        let long = ui.painter().layout_no_wrap(about.clone(), font, TEXT).size().x > width - 6.;
+        let about = if long { "Message…".into() } else { about };
         let mut field = faded(ui, "text", text, 1. - moved);
         ScrollArea::vertical().id_salt("draft").max_height(words).min_scrolled_height(words).overlay(&mut field, |ui| {
             // A field is otherwise as high as a button, and its text no longer in line with the icons.
@@ -242,17 +253,19 @@ fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice,
         });
     }
 
-    let ready = !t.draft.trim().is_empty() || !t.images.is_empty();
+    let ready = !t.draft.trim().is_empty() || !t.images.is_empty() || (beside && t.quote.is_some());
     let mut pressed = false;
     if moved < 0.5 {
         let mut part = faded(ui, "end", all, 1. - 2. * moved);
-        approvals(&mut part, from_right(1.), t, acts);
+        if !beside {
+            approvals(&mut part, from_right(1.), t, acts);
+        }
         pressed = controls::send(&mut part, from_right(0.), ready, t.busy, t.stopping.is_some()).clicked();
         pressed &= !records && !voice.just_ended();
     }
     // Last, so that it lies above the others on its way.
     let usable = records || (voice.idle() && !t.busy);
-    if microphone(ui, from_right(2.), from_right(0.), moved, records, usable, !records && voice.just_ended()).clicked() {
+    if !beside && microphone(ui, from_right(2.), from_right(0.), moved, records, usable, !records && voice.just_ended()).clicked() {
         if records {
             voice.finish();
         } else if let Err(e) = voice.start(t.chat.id, small) {
@@ -302,6 +315,21 @@ pub(super) fn compose(
                     });
                 });
             }
+            if let Some(quote) = &t.quote {
+                let (width, line) = (ui.available_width() - HEIGHT, ui.text_style_height(&egui::TextStyle::Body));
+                let quoted = message::quoted(ui, &quote.text, width - message::QUOTE_AT - 8., 2);
+                let r = ui.horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.set_width(width);
+                    message::show_quote(ui, quoted);
+                });
+                let place = r.response.rect;
+                let cross = Rect::from_center_size(pos2(place.left() + width + HEIGHT / 2., place.top() + line / 2.), vec2(HEIGHT, HEIGHT) * 0.8);
+                if controls::cross_at(ui, cross, "Leave out the selected part") {
+                    acts.push(Act::Unquote);
+                }
+                ui.add_space(2.);
+            }
             line(ui, t, acts, voice, small);
         });
     // In one column with the icons at both ends of the box.
@@ -309,10 +337,12 @@ pub(super) fn compose(
         ui.spacing_mut().item_spacing.x = 0.;
         ui.add_space(f32::from(INSIDE));
         agent_picker(ui, t, acts, limits, accounts);
-        ui.add_space(4.);
-        let mode = t.mode();
-        let shown = RichText::new(format!("·   {}", mode.label)).color(if mode.unsafe_mode { RED } else { DIM }).small();
-        hint(ui.add(Label::new(shown).selectable(false)), mode.description);
+        if t.side.is_none() {
+            ui.add_space(4.);
+            let mode = t.mode();
+            let shown = RichText::new(format!("·   {}", mode.label)).color(if mode.unsafe_mode { RED } else { DIM }).small();
+            hint(ui.add(Label::new(shown).selectable(false)), mode.description);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(f32::from(INSIDE) - 4.);
             usage_box::ring(ui, t, limits.get(&t.chat.account));

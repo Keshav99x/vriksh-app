@@ -65,6 +65,9 @@ Three ways to get the blur were tried on a real screen:
   Nothing runs without a sandbox unless the user allows that step or turns off all checks.
 - **A new agent version gives a warning, not a block.**
 
+**A mode has the name of what it does.** "Ask" means that the user is asked before a file changes. Codex has no such question in its usual mode, so that one
+is called "Edits project files". When a switch leads from the first to the second, the chat says so in one line.
+
 ## Accounts and models
 
 - **Signing in needs no project.** Codex then runs in the empty folder `sign-in` of the app's data folder, only for
@@ -100,7 +103,9 @@ The app keeps the full saved chat locally.
 - The first two and the last two messages of the user are whole, with their pictures. Those between have one line each, the newest 40 of them.
 - The newest reply is whole. Of the others only the end is told, or the line `In short:` that agents write below a long answer.
 - One message has at most 16,000 bytes, and says so when it is shortened. Every message has its number, the same as in `earlier_messages`.
-- A reply that was stopped, failed or ended with a step keeps its last three messages, because they show where it stopped.
+- Of a reply that was cut off goes along everything that was said, and each step in a line, in their order. If the next agent is cut off too, both replies
+  go along, until one is finished. A line in the chat ("The agent could not finish this reply.") keeps this for a restart and a second switch.
+  The limit is 60,000 bytes for the words, about 17,000 tokens, and the newest 60 steps. What is left out is named with its numbers.
 - The changed files, and the commands that failed and did not work later, with the last line of what they said. Both come from the steps, so files that
   a command changed are not in it.
 - **What fits the request** (`relevant.rs`): parts of `context.md` and of the messages between, at most 3,500 bytes. Rare words of the request count
@@ -120,11 +125,23 @@ given again at each start, and nothing is known for Grok Build. Both get one mes
 ## Workspace and dictation
 
 The left sidebar lists saved conversations and projects. Search matches chat titles, project paths and
-message text locally in SQLite. The right sidebar shows running and idle chats. Each side remembers its
-own width and visibility. Account usage is shown only when reported by an agent during this run.
+message text locally in SQLite. Each side remembers its own width and visibility. Account usage is shown only when reported by an agent during this run.
 
 The title bar uses a dark overlay. On the native Glow renderer, a reduced copy of the chat behind it
 is enlarged with linear filtering. Offscreen previews and solid mode use an opaque header.
+
+**Tabs** (`strip.rs`) stand in the title bar. The column at the right shows the same chats and is a choice in the settings, so `sessions` stays.
+Both draw how a chat stands with `sign`. Tabs share the room between 124 and 210 points each and scroll below that, and the open one is brought into
+view when it changes. Room for one more button is kept before those of the window.
+
+**Ctrl+Tab** waits until one second after the last letter. The message box nearly always has the focus, so its focus cannot mean "typing".
+A recording would be lost with a change of chat, so it does nothing then either.
+
+**The name of a chat** (`naming.rs`) comes from the agent that answers: the first message asks it to begin with `<chat-name>`. A request of its own
+would start a second program and pay for the message twice, and this costs about 45 tokens once. The tag is cut out as soon as it is whole
+and hidden while it arrives. Without it, the first words of the user stay the name.
+
+**Lists that open** use `look::unfold`: it measures the list, clips it below its line and moves it down. It obeys the Windows setting for animations.
 
 The microphone slides to the end and turns into the tick, and the plus turns into the cross, in 0.24 seconds. Both can be pressed at once where they
 are going to be. Escape discards a recording before it does anything else. The microphone starts only on a click. Audio stays in memory and is limited to five minutes per recording.
@@ -181,9 +198,18 @@ A wish never changes what needs approval: that is only set in the window.
 **Few and short lines.** 30 in the log, 15 changes, 10 for what worked and 10 for what did not. Older ones go to an archive file. An agent can name a line
 that is outdated, and the new one takes its place. The user's own rules and wishes are never dropped for that.
 
-An agent does not read the whole page at the start. Vriksh puts the project's folders, the instructions, the
-preferences, the key facts and the current state in front of the first message, once per conversation and at most about 1,500
-tokens. The rest is only named. Instructions for the agent never change during a conversation, so it can keep
+**Open chats stay up to date.** `Told` holds the lines that an agent was given, in the setting `told <chat>`. With each message they are compared with
+the files, and only what differs goes along: new lines below the title of their section, and lines that no longer hold. Without a difference nothing
+is added. What the agent wrote itself is no news to it, and neither is the part of another chat. A line that only moved is not taken back, and
+neither is a page that is gone, as in another branch of Git. The lines count as known once the agent has answered.
+
+**After an agent shortened its conversation**, its next message brings all of the opening again, also when Vriksh was closed in between. Claude Code
+(`compact_boundary`), Codex (`contextCompaction`), OpenCode and Grok Build each tell it in their own way. The command `/compact` counts too, because not every
+agent tells about that one. In the rest of the turn in which it happens the agent goes on without them. A chat from before version 0.21 gets the opening once more.
+
+**Two lines that disagree:** agents are told that the lower one counts, and that the upper one belongs in `outdated`.
+
+Instructions for the agent never change during a conversation, so it can keep
 them ready and they are not paid for again.
 
 ## Projects
@@ -231,8 +257,10 @@ The app offers each agent one tool, "ask another agent", over MCP.
 
 - **The user is asked every time.** A chat can be set to automatic. New chats always start with asking.
 - **One level.** The agent that helps does not get the tool.
-- **Checks stay on.** The helper starts in its own "Ask" mode, whatever the caller's mode is, and its questions
+- **The rules go along.** The helper gets the user's own text, the instructions, restrictions and corrections of `project.md` before its task, and nothing else of it.
+- **Checks stay on.** The helper starts in the first mode of its kind, whatever the caller's mode is, and its questions
   show in the same chat. A chat that may only look gets a helper that may only look.
+  When the chat asks before files change and the helper does not, the question says so.
 - **Stop ends the helper too.**
 - **No silent change of account.** At a limit the caller is told to leave the choice to the user. Once a Codex
   account has run out in a chat, calls to any Codex account need a yes again, also when set to automatic.
@@ -358,6 +386,8 @@ already stays there, and the user is told once.
   two come once. How often a tool's description is counted is up to the agent. `examples/look_memory.rs` prints them, and a test keeps the first two small.
 - **Facts about the user** are proposed when they ask for it, plain ones too. Unasked, only what stays true for months and helps in other
   projects. Lines about the user also count in a project that is kept out. What looks private is not proposed, and the chat says so.
+- **Four tools of Claude Code are left out** in chats of Vriksh (`Workflow`, `ScheduleWakeup`, `ListAgents`, `ReportFindings`). Measured with 2.1.358 and a stand-in for the
+  model: 8,250 instead of 11,960 tokens at the start. The tools of Vriksh and the user's own rules in the Claude settings work as before.
 - **Claude Code's own memory is off** in the processes that Vriksh starts (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`), so that all agents share one.
   Its settings, what it saved before and `CLAUDE.md` files are not touched.
 - **No extra prompt.** The app fills in name, folder and link. The agent adds a summary to its usual notes only when something important changed.
@@ -366,7 +396,7 @@ already stays there, and the user is told once.
   file that was changed elsewhere without a second click.
 - **Nothing private:** lines that look like passwords, keys or mail addresses are not written, and names or tokens in a Git address are cut off. This goes by
   patterns, so it is a help and no guarantee. What the user types into the page is not checked.
-- **A project that is kept out** is neither written nor found. What was known goes to `.vriksh\removed`, and comes back with it. It still gets `about-me.md`.
+- **A project that is kept out** is neither written nor found, and its agents do not have the tool `recall`: it works both ways. What was known goes to `.vriksh\removed`, and comes back with it. It still gets `about-me.md`.
 - **A project that the user took out** comes back when something is learned in it, but not by its name alone.
 - **When Windows blocks the folder**, the notes wait in the app, as for `project.md`.
 - **Tests never use the real folder.** They name their own, and with `VRIKSH_DATA` set the folder is made in there.
@@ -427,6 +457,29 @@ compiler then asks for its words, its icon and its page. Settings that belong to
 ## Scrolling with the middle button
 
 `glide.rs`. Speed goes by time and not by frames, and 12 points around the click are still. While it is on, new text does not pull the chat to its end.
+
+## The side chat
+
+`beside.rs` draws the panel, `tab/side.rs` is what the chat knows. A side chat is a chat of its own in the database (`side_chats` names its main chat). It is not in the lists,
+and goes with its main chat.
+
+- **A status and a lookup, not the whole chat.** Each question comes with how the main chat stands at that moment, made by Vriksh without a model: the requests, the plan
+  with its points, the latest steps with their times and the last words. Later questions bring only what is new. For the
+  rest the agent has the tool `main_chat`, which finds messages by words or by number.
+- **It says when it does not know.** The instructions ask for the number of the message something comes from, and for an estimate only from
+  the points and times, named as an estimate.
+- **It only reads.** It has no tools that change files, no project notes to write and no memory. Its questions never go into the main chat, so they cost
+  nothing there.
+- **A light start.** Claude Code begins with few tools and short instructions, and with the lightest model. The choice is kept for each account. The
+  agent starts when the user begins to type, and ends when another chat is in front.
+- **A selected part** goes along word for word with the number of its message, and is widened to whole words. In a message to the main agent it stands as a quote.
+- **The browser** lives in the same panel. The panel opens by itself only for the first page of a chat, so closing it counts.
+
+## The to-do list
+
+`todo.rs` in the core and in the app. Codex, OpenCode and Grok Build tell their plan by themselves. Claude Code offers no list in this mode, so it gets a small tool,
+`todo_list`, with one text of a few words for each point. The instructions ask for it only from three steps on. Points are
+drawn, and never sent back. With the next message the old list goes away.
 
 ## Left for later
 

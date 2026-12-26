@@ -5,6 +5,7 @@
 
 use crate::agent::*;
 use crate::link::{PATIENCE, SERVER, TOKEN_VARIABLE};
+use crate::todo;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Command;
@@ -29,6 +30,10 @@ pub struct Claude {
     /// Permission questions waiting for an answer: the input, and the rules Claude Code suggests.
     asks: HashMap<String, (String, Value, Value)>,
     tools: HashMap<String, (String, String)>,
+    /// Its to-do list, by the numbers that it gives the points.
+    points: Vec<(String, Point)>,
+    /// Points it has just written down, by the id of the step. Their number comes with the result.
+    new_points: HashMap<String, String>,
     message: String,
     conversation: Option<String>,
     stopping: bool,
@@ -53,6 +58,8 @@ impl Claude {
             next: 0,
             asks: HashMap::new(),
             tools: HashMap::new(),
+            points: Vec::new(),
+            new_points: HashMap::new(),
             message: String::new(),
             conversation,
             stopping: false,
@@ -166,6 +173,11 @@ impl Claude {
         for block in array(&message["message"]["content"]) {
             if block["type"] == "tool_use" {
                 let item = text(block, "id");
+                events.extend(self.planned(&item, &text(block, "name"), &block["input"]));
+                if todo::is_ours(&text(block, "name")) {
+                    // The list itself is shown, so there is no step to show.
+                    continue;
+                }
                 let (title, detail) = describe(&text(block, "name"), &block["input"]);
                 self.tools.insert(item.clone(), (title.clone(), detail.clone()));
                 events.push(Event::Tool { item, title, detail, status: ToolStatus::Running });
@@ -181,6 +193,45 @@ impl Claude {
         events
     }
 
+    /// Its to-do list, if this step changes it. Older models write all of it at once, others point by point.
+    fn planned(&mut self, item: &str, tool: &str, input: &Value) -> Option<Event> {
+        match tool {
+            "TodoWrite" => {
+                self.points = array(&input["todos"]).iter().map(|p| (String::new(), point(text(p, "content"), &text(p, "status")))).collect();
+            }
+            ours if todo::is_ours(ours) => {
+                self.points = todo::read(&text(input, "points")).into_iter().map(|p| (String::new(), p)).collect();
+                if self.points.is_empty() {
+                    return None;
+                }
+            }
+            "TaskCreate" => {
+                self.new_points.insert(item.to_owned(), text(input, "subject"));
+                return None;
+            }
+            "TaskUpdate" => {
+                let number = text(input, "taskId");
+                let at = self.points.iter().position(|(known, _)| *known == number)?;
+                if input["status"] == "deleted" {
+                    self.points.remove(at);
+                } else {
+                    let old = &mut self.points[at].1;
+                    let words = input["subject"].as_str().map_or_else(|| old.text.clone(), str::to_owned);
+                    *old = match input["status"].as_str() {
+                        Some(status) => point(words, status),
+                        None => Point { text: words, status: old.status },
+                    };
+                }
+            }
+            _ => return None,
+        }
+        Some(self.plan())
+    }
+
+    fn plan(&self) -> Event {
+        Event::Plan(self.points.iter().map(|(_, point)| point.clone()).collect())
+    }
+
     fn tool_results(&mut self, message: &Value) -> Vec<Event> {
         let mut events = Vec::new();
         for block in array(&message["message"]["content"]) {
@@ -188,6 +239,15 @@ impl Claude {
                 continue;
             }
             let item = text(block, "tool_use_id");
+            if let Some(new) = self.new_points.remove(&item) {
+                // "Task #3 created successfully: ..."
+                let said = blocks_text(&block["content"]);
+                let number: String = said.split_once('#').map_or("", |(_, rest)| rest).chars().take_while(char::is_ascii_digit).collect();
+                if !number.is_empty() {
+                    self.points.push((number, Point { text: new, status: None }));
+                    events.push(self.plan());
+                }
+            }
             if let Some((title, detail)) = self.tools.remove(&item) {
                 let failed = block["is_error"] == true;
                 let detail = if failed {
@@ -340,8 +400,17 @@ impl Adapter for Claude {
         if let Some(id) = &self.conversation {
             command.arg(format!("--resume={id}"));
         }
-        if !launch.brief.is_empty() {
-            command.arg(format!("--append-system-prompt={}", launch.brief));
+        if launch.side {
+            // Its own instructions and tools are about 10,000 tokens of every message, for work that it does not do here.
+            command
+                .args(["--tools=Read,Grep,Glob", "--strict-mcp-config", "--disable-slash-commands"])
+                .arg(format!("--system-prompt={}", launch.brief));
+        } else {
+            // They have no use in a window of Vriksh, and their descriptions are about 3,700 tokens at the start of each chat.
+            command.arg("--disallowedTools=Workflow,ScheduleWakeup,ListAgents,ReportFindings");
+            if !launch.brief.is_empty() {
+                command.arg(format!("--append-system-prompt={}", launch.brief));
+            }
         }
         for skill in &launch.skills {
             command.arg("--plugin-dir").arg(skill.plugin());
@@ -379,6 +448,8 @@ impl Adapter for Claude {
                 events.push(Event::Conversation { id });
                 events
             }
+            // https://code.claude.com/docs/en/agent-sdk/typescript, SDKCompactBoundaryMessage
+            Some("system") if message["subtype"] == "compact_boundary" && !nested => vec![Event::Shortened],
             Some("system") if message["subtype"] == "api_retry" => vec![Event::Waiting(retrying(&message))],
             Some("stream_event") if !nested => {
                 let events = self.stream_event(&message["event"]);

@@ -44,6 +44,8 @@ fn open(scale: f32, size: egui::Vec2) -> (Window, tempfile::TempDir) {
         tab.chat.title = title.into();
         tab.save(&a.store);
         tab.problem = None;
+        // The name of the folder moves the tabs a little.
+        h.run_steps(1);
         click(&mut h, "New tab");
     }
     let a = h.state_mut().as_mut().unwrap();
@@ -189,8 +191,10 @@ fn one_line(h: &Window) {
 
 #[test]
 fn everything_is_in_the_middle_at_every_scale() {
-    for scale in [1.0, 1.25, 1.5, 2.0] {
+    for (scale, side) in [(1.0, false), (1.25, false), (1.5, false), (2.0, false), (1.0, true), (1.5, true)] {
         let (mut h, _data) = open(scale, vec2(1180.0, 780.0));
+        h.state_mut().as_mut().unwrap().set_side_tabs(side);
+        h.run_steps(8);
         one_line(&h);
         assert!(measure(&mut h, "the window") > 15);
         // Also with the pointer on each of them.
@@ -353,6 +357,7 @@ fn the_status_of_a_chat_and_an_address_are_whole_and_on_one_line() {
     for scale in [1.0, 1.25, 1.5, 2.0] {
         let (mut h, _data) = open(scale, vec2(1180.0, 780.0));
         let a = h.state_mut().as_mut().unwrap();
+        a.set_side_tabs(true);
         a.tabs[0].problem = Some("Something went wrong.".into());
         let long = "maya.with.a.very.long.name@studio.example.com";
         for id in ["codex-1", "codex-2"] {

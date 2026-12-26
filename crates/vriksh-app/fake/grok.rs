@@ -91,6 +91,8 @@ fn main() {
                 let blocks = params["prompt"].as_array().unwrap();
                 let text = blocks.last().unwrap()["text"].as_str().unwrap();
                 let task = text.split_once("</project>\n\n").map_or(text, |(_, task)| task);
+                // What Vriksh adds after the words of the user is not the task.
+                let task = task.split("\n\n[Vriksh: before anything else").next().unwrap_or_default();
                 match task {
                     "limit" => say(json!({ "id": id, "error": { "code": -32003, "message": "Rate limited",
                         "data": { "http_status": 429, "message": "API error (status 429 Too Many Requests): subscription:free-usage-exhausted" } } })),

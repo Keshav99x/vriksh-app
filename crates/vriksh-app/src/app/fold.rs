@@ -93,6 +93,38 @@ fn step(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) {
     }
 }
 
+/// What the next agent gets of the chat: closed one line with its size, and open the whole text.
+pub(super) fn hands_over(ui: &mut Ui, tab: &Tab) {
+    let id = ui.scope_id().with(("hands over", tab.chat.id));
+    let open_id = id.with("open");
+    // Its parts are read from files, so it is made again only when the chat goes on, another agent is chosen or it is opened.
+    let state = (tab.messages.len(), tab.chat.account.clone(), ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false));
+    let known = ui.data(|d| d.get_temp::<((usize, String, bool), std::sync::Arc<str>)>(id)).filter(|known| known.0 == state);
+    let text = known.map_or_else(|| {
+        let text: std::sync::Arc<str> = tab.hands_over().into();
+        ui.data_mut(|d| d.insert_temp(id, (state.clone(), text.clone())));
+        text
+    }, |known| known.1);
+    if text.is_empty() {
+        return;
+    }
+    let open = state.2;
+    let tokens = (text.len() * 2 / 7).max(1);
+    let size = if tokens < 1000 { format!("{}", tokens.div_ceil(100) * 100) } else { format!("{},{}00", tokens / 1000, tokens % 1000 / 100) };
+    let words = format!("Hands over about {size} tokens");
+    if hint(line(ui, &words, &[(&words, DIM)], open, false), "What the new agent gets with your next message. Click to read all of it.").clicked() {
+        ui.data_mut(|d| d.insert_temp(open_id, !open));
+    }
+    if open {
+        Frame::new().fill(look::card()).corner_radius(look::CARD_CORNER).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.add(Label::new(RichText::new("Goes along with your next message. Parts of context.md and of older messages that fit it are added then.").small().color(DIM)).wrap());
+            ui.add(Label::new(RichText::new(&*text).color(DIM)).wrap());
+        });
+    }
+}
+
 fn reason(why: &str) -> &'static str {
     match why {
         "files" => "Saved because files changed",

@@ -357,6 +357,19 @@ impl<M: Maker> Acp<M> {
         }
     }
 
+    /// Whether the agent says that it has shortened this conversation, not that of a helper.
+    /// The first form is that of the protocol: https://agentclientprotocol.com/rfds/session-compaction
+    /// The others are what OpenCode sends to an app that did not ask for the first, and what Grok Build sends.
+    fn shortened(&self, params: &Value) -> bool {
+        let update = &params["update"];
+        let ours = params["sessionId"].is_null() || params["sessionId"].as_str() == self.session.as_deref();
+        ours && match update["sessionUpdate"].as_str() {
+            Some("compaction_update") => update["status"] == "completed",
+            Some("auto_compact_completed") => true,
+            _ => update["_meta"]["opencode/compaction"]["status"] == "completed",
+        }
+    }
+
     fn update(&mut self, update: &Value) -> Vec<Event> {
         let item = || text(update, "messageId");
         let delta = || text(&update["content"], "text");
@@ -370,6 +383,7 @@ impl<M: Maker> Acp<M> {
                 self.replied = true;
                 self.tool(update)
             }
+            Some("plan") => vec![Event::Plan(array(&update["entries"]).iter().map(|p| point(text(p, "content"), &text(p, "status"))).collect())],
             Some("available_commands_update") => {
                 let skills = array(&update["availableCommands"]).iter().map(|command| Skill {
                     name: text(command, "name"),
@@ -457,6 +471,7 @@ impl<M: Maker> Adapter for Acp<M> {
         let Ok(message) = serde_json::from_str::<Value>(line) else { return Vec::new() };
         match (message["method"].as_str(), message.get("id")) {
             (Some(method), Some(id)) => self.asked(id, method, &message["params"]),
+            (Some(_), None) if self.shortened(&message["params"]) => vec![Event::Shortened],
             (Some("session/update"), None) => self.update(&message["params"]["update"]),
             (Some(_), None) | (None, None) => Vec::new(),
             (None, Some(id)) => {

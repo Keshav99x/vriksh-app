@@ -211,6 +211,17 @@ impl VrikshApp {
                 self.acts.push(Act::Strength(strength));
             }
         });
+        group(ui, "Tabs", "Where your open chats stand: in the title bar, or in a column at the right that says more about each of them.", |ui| {
+            if let Some(side) = pick(ui, self.layout.side_tabs(), &[(false, "At the top"), (true, "At the side")]) {
+                self.set_side_tabs(side);
+            }
+            ui.add_space(6.);
+            let mut on = self.layout.tab_key();
+            if look::switch(ui, &mut on, "Ctrl+Tab goes to the next tab").clicked() {
+                self.set_tab_key(on);
+            }
+            quiet(ui, "Ctrl+Shift+Tab goes back. Neither does anything while you are typing or speaking.");
+        });
     }
 
     fn agents_part(&mut self, ui: &mut Ui) {

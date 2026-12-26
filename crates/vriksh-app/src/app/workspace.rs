@@ -17,6 +17,19 @@ struct Preferences {
     projects_closed: bool,
     #[serde(default)]
     open_projects: HashSet<i64>,
+    /// The panel beside the chat, and how wide it is with the side chat and with a page. 0 until the user has moved its edge.
+    #[serde(default)]
+    beside: bool,
+    #[serde(default)]
+    beside_width: f32,
+    #[serde(default)]
+    page_width: f32,
+    /// The open chats stand in a column at the right, not in the title bar.
+    #[serde(default)]
+    side_tabs: bool,
+    /// Ctrl+Tab does not go through the open chats.
+    #[serde(default)]
+    no_tab_key: bool,
 }
 
 /// Downsample the strip under the header and enlarge it with linear filtering.
@@ -77,6 +90,8 @@ pub(super) struct Workspace {
     /// Another part of the window asked for the Accounts menu.
     pub open_accounts: bool,
     history: Vec<i64>,
+    /// The chat that the tabs were last moved to, and how many there were.
+    pub in_view: Option<(i64, usize)>,
 }
 impl Workspace {
     pub fn load(store: &Store) -> Self {
@@ -88,8 +103,13 @@ impl Workspace {
             small: false,
             projects_closed: false,
             open_projects: Default::default(),
+            beside: false,
+            beside_width: 0.,
+            page_width: 0.,
+            side_tabs: false,
+            no_tab_key: false,
         });
-        Self { prefs, query: String::new(), searching: false, open_accounts: false, history: store.history("").unwrap_or_default() }
+        Self { prefs, query: String::new(), searching: false, open_accounts: false, in_view: None, history: store.history("").unwrap_or_default() }
     }
     pub fn refresh(&mut self, store: &Store) {
         self.history = store.history(&self.query).unwrap_or_default();
@@ -111,8 +131,21 @@ impl Workspace {
         self.prefs.projects_closed = false;
         self.prefs.open_projects.insert(id);
     }
+    /// Whether the panel beside the chat is open.
+    pub fn beside(&self) -> bool {
+        self.prefs.beside
+    }
+    pub fn open_beside(&mut self, on: bool) {
+        self.prefs.beside = on;
+    }
     pub fn small(&self) -> bool {
         self.prefs.small
+    }
+    pub fn side_tabs(&self) -> bool {
+        self.prefs.side_tabs
+    }
+    pub fn tab_key(&self) -> bool {
+        !self.prefs.no_tab_key
     }
 }
 fn section(ui: &mut Ui, label: &str) {
@@ -161,7 +194,7 @@ fn about_chat(r: &egui::Response, store: &Store, chat: &Chat) {
 }
 
 impl VrikshApp {
-    fn persist(&mut self) {
+    pub(super) fn persist(&mut self) {
         if let Ok(json) = serde_json::to_string(&self.layout.prefs) {
             if let Err(e) = self.store.set_setting("workspace", &json) {
                 if let Some(t) = self.tabs.get_mut(self.active) {
@@ -172,6 +205,17 @@ impl VrikshApp {
     }
     pub(super) fn choose_dictation(&mut self, small: bool) {
         self.layout.prefs.small = small;
+        self.persist();
+    }
+    /// Puts the open chats in a column at the right, or in the title bar.
+    pub fn set_side_tabs(&mut self, side: bool) {
+        self.layout.prefs.side_tabs = side;
+        // Whoever asks for the column wants to see it.
+        self.layout.prefs.visible[1] |= side;
+        self.persist();
+    }
+    pub fn set_tab_key(&mut self, on: bool) {
+        self.layout.prefs.no_tab_key = !on;
         self.persist();
     }
     pub(super) fn workspace(&mut self, ui: &mut Ui) {
@@ -185,10 +229,25 @@ impl VrikshApp {
         }
         let mut main = all;
         let mut widths = self.layout.prefs.widths;
+        let shown = [self.layout.prefs.visible[0], self.layout.prefs.visible[1] && self.layout.prefs.side_tabs];
         for (i, w) in widths.iter_mut().enumerate() {
-            *w = w.clamp(58., 380.) * look::moved(ui.ctx(), egui::Id::unique(("sidebar", i)), self.layout.prefs.visible[i], 0.22);
+            *w = w.clamp(58., 380.) * look::moved(ui.ctx(), egui::Id::unique(("sidebar", i)), shown[i], 0.22);
         }
-        let budget = (all.width() - 486.).max(116.);
+        // The panel gets its room first. The lists give way to it, down to their icons.
+        let open = self.layout.prefs.beside && !self.tabs.is_empty();
+        let shown = look::moved(ui.ctx(), egui::Id::unique("beside"), open, 0.24);
+        let shown = shown * shown * (3. - 2. * shown);
+        let page = self.browsing.big.is_some();
+        let paged = look::moved(ui.ctx(), egui::Id::unique("beside page"), page, 0.24);
+        let room = (all.width() - beside::CHAT).max(0.);
+        let wide = |own: f32, usual: f32, least: f32| {
+            let own = if own > 0. { own } else { usual };
+            own.min(room - widths[0] - widths[1]).max(least).min((room - 116.).max(0.))
+        };
+        let chat_wide = wide(self.layout.prefs.beside_width, 380., beside::NARROWEST);
+        let page_wide = wide(self.layout.prefs.page_width, (all.width() * 0.5).max(560.), beside::NARROWEST_PAGE);
+        let panel = egui::lerp(chat_wide..=page_wide, paged);
+        let budget = egui::lerp(all.width() - 486.0..=room - panel, shown).max(116.);
         widths[1] = widths[1].min((budget - widths[0]).max(58.));
         widths[0] = widths[0].min(budget - widths[1]);
         main.min.x += widths[0];
@@ -241,6 +300,28 @@ impl VrikshApp {
                 self.persist()
             }
         }
+        if shown > 0. {
+            // It slides in from the right, already as wide as it will be.
+            let mut place = main;
+            place.min.x = main.max.x - panel * shown;
+            place.min.y += 46.;
+            main.max.x = place.min.x;
+            let mut child = ui.new_child(egui::UiBuilder::new().id_salt("panel").max_rect(Rect::from_min_size(place.min, vec2(panel, place.height()))));
+            child.set_clip_rect(place);
+            self.panel(&mut child);
+            let grip = Rect::from_center_size(pos2(place.left() + 3., place.center().y), vec2(8., place.height()));
+            let r = ui.interact(grip, ui.scope_id().with("panel grip"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            let line = Color32::from_white_alpha(if r.hovered() || r.dragged() { 56 } else { 21 });
+            ui.painter().vline(place.left(), place.y_range(), Stroke::new(1., line));
+            if r.dragged() {
+                let least = if page { beside::NARROWEST_PAGE } else { beside::NARROWEST };
+                let width = (panel - r.drag_delta().x).min(room - 116.).max(least);
+                *(if page { &mut self.layout.prefs.page_width } else { &mut self.layout.prefs.beside_width }) = width;
+            }
+            if r.drag_stopped() {
+                self.persist()
+            }
+        }
         region(ui, "chat", main, |ui| self.chat(ui));
         self.title_and_edges(ui, all, main.left() - all.left());
     }
@@ -277,6 +358,9 @@ impl VrikshApp {
                 self.layout.prefs.visible[0] ^= true;
                 self.persist()
             }
+            let side = self.layout.prefs.side_tabs;
+            // The tabs need the room more than a name that cannot be changed any more.
+            let tight = !side && rect.width() < 640.;
             if let Some(tab) = self.tabs.get(self.active).filter(|_| !plain) {
                 let folder = match &tab.project {
                     _ if tab.chat.project.is_empty() && tab.started() => "No project".to_string(),
@@ -284,12 +368,14 @@ impl VrikshApp {
                     Some(project) => project.name.clone(),
                     None => folder_name(&tab.chat.project),
                 };
-                let mut r = ui.add_enabled(!tab.started(), controls::quiet(first_line(&folder, 17)));
-                if !tab.chat.project.is_empty() {
-                    r = hint(r, &tab.chat.project);
-                }
-                if r.clicked() {
-                    self.acts.push(Act::Folder)
+                if !tight || !tab.started() {
+                    let mut r = ui.add_enabled(!tab.started(), controls::quiet(first_line(&folder, 17)));
+                    if !tab.chat.project.is_empty() {
+                        r = hint(r, &tab.chat.project);
+                    }
+                    if r.clicked() {
+                        self.acts.push(Act::Folder)
+                    }
                 }
                 let finding = self.finding.get(&folder_key(&tab.chat.project));
                 let acts = &mut self.acts;
@@ -326,17 +412,25 @@ impl VrikshApp {
                     Self::browser_menu(ui, self.browsing.getting(), acts);
                     Self::tools_menu(ui, &self.added.switches(), &tab.on, !tab.chat.project.is_empty(), acts);
                 });
-                let remaining = (ui.available_width() - 4. * (HEIGHT + 4.) - 12.).max(1.);
-                ui.allocate_ui_with_layout(vec2(remaining, HEIGHT), Layout::left_to_right(Align::Center), |ui| {
-                    controls::cut(ui, RichText::new(&tab.chat.title).color(DIM));
-                });
+                let remaining = (ui.available_width() - if side { 5. } else { 4. } * (HEIGHT + 4.) - 12.).max(1.);
+                if side {
+                    ui.allocate_ui_with_layout(vec2(remaining, HEIGHT), Layout::left_to_right(Align::Center), |ui| {
+                        controls::cut(ui, RichText::new(&tab.chat.title).color(DIM));
+                    });
+                } else {
+                    self.strip(ui, remaining);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.);
                 Self::window_buttons(ui, max);
-                if !plain && icon(ui, Icon::PanelRight, if self.layout.prefs.visible[1] { "Hide active chats" } else { "Show active chats" }).clicked() {
+                if !plain && side && icon(ui, Icon::PanelRight, if self.layout.prefs.visible[1] { "Hide active chats" } else { "Show active chats" }).clicked() {
                     self.layout.prefs.visible[1] ^= true;
                     self.persist()
+                }
+                let open = self.layout.beside();
+                if !plain && !self.tabs.is_empty() && icon(ui, Icon::Chat, if open { "Close side chat" } else { "Open side chat" }).clicked() {
+                    self.acts.push(Act::ShowSide(!open));
                 }
             });
         });
@@ -394,9 +488,7 @@ impl VrikshApp {
                 if compact {
                     return;
                 }
-                if !self.layout.prefs.projects_closed {
-                    dirty |= self.project_list(ui);
-                }
+                look::unfold(ui, "projects", !self.layout.prefs.projects_closed, |ui| dirty |= self.project_list(ui));
                 let current = self.tabs.get(self.active).map(|t| t.chat.id);
                 let chats: HashMap<_, _> = self.saved.iter().map(|c| (c.id, c)).collect();
                 let mut recent = Vec::new();
@@ -490,34 +582,70 @@ impl VrikshApp {
                         self.layout.prefs.open_projects.insert(project.id);
                     }
                 }
-                if !self.layout.prefs.open_projects.contains(&project.id) {
-                    return;
-                }
-                let current = self.tabs.get(self.active).map(|t| t.chat.id);
-                let mine = |c: &&Chat| self.chat_projects.get(&c.id) == Some(&project.id) && c.title != "New chat";
-                let mut none = true;
-                for chat in self.saved.iter().filter(mine) {
-                    none = false;
-                    let row = Row::new(&chat.title).indent(TEXT_AT - PAD + 12.).chosen(current == Some(chat.id)).fill().boxed();
-                    let r = ui.push_id(chat.id, |ui| row.show(ui)).inner;
-                    if r.clicked() {
-                        self.acts.push(Act::Reopen(chat.id))
-                    }
-                    about_chat(&r, &self.store, chat);
-                    context_menu(&r, |ui| {
-                        if Row::new("Delete chat").show(ui).clicked() {
-                            self.acts.push(Act::DeleteChat(chat.id));
-                            ui.close()
+                let open = self.layout.prefs.open_projects.contains(&project.id);
+                look::unfold(ui, "chats", open, |ui| {
+                    let current = self.tabs.get(self.active).map(|t| t.chat.id);
+                    let mine = |c: &&Chat| self.chat_projects.get(&c.id) == Some(&project.id) && c.title != "New chat";
+                    let mut none = true;
+                    for chat in self.saved.iter().filter(mine) {
+                        none = false;
+                        let row = Row::new(&chat.title).indent(TEXT_AT - PAD + 12.).chosen(current == Some(chat.id)).fill().boxed();
+                        let r = ui.push_id(chat.id, |ui| row.show(ui)).inner;
+                        if r.clicked() {
+                            self.acts.push(Act::Reopen(chat.id))
                         }
-                    });
-                }
-                if none {
-                    controls::under(ui, TEXT_AT - PAD + 12., RichText::new("No chats yet").small().color(DIM));
-                }
+                        about_chat(&r, &self.store, chat);
+                        context_menu(&r, |ui| {
+                            if Row::new("Delete chat").show(ui).clicked() {
+                                self.acts.push(Act::DeleteChat(chat.id));
+                                ui.close()
+                            }
+                        });
+                    }
+                    if none {
+                        controls::under(ui, TEXT_AT - PAD + 12., RichText::new("No chats yet").small().color(DIM));
+                    }
+                });
             });
         }
         changed
     }
+    /// The logo of a chat's agent with a mark that says how the chat stands. Returns the word for it.
+    pub(super) fn sign(&self, ui: &Ui, p: &egui::Painter, center: egui::Pos2, t: &Tab) -> &'static str {
+        logo(t.chat.agent).paint_at(ui, Rect::from_center_size(center, vec2(15., 15.)));
+        let (status, mark, color) = if !t.asks.is_empty() || t.waiting.is_some() || self.browsing.asks(t.chat.id) {
+            ("Waiting", None, AMBER)
+        } else if t.busy {
+            ("Working", None, TEXT)
+        } else if t.problem.is_some() || t.limit.is_some() || t.sign_in.is_some() || t.last_failed {
+            ("Attention", Some(Icon::Alert), RED)
+        } else if t.messages.last().is_some_and(|m| m.role == Role::Note && m.text == STOPPED) {
+            ("Stopped", None, DIM)
+        } else if t.started() {
+            ("Finished", Some(Icon::Check), TEXT)
+        } else {
+            ("Ready", None, DIM)
+        };
+        let time = ui.input(|i| i.time as f32);
+        if status == "Working" {
+            let pts = (0..19).map(|n| center + egui::Vec2::angled(time * 4. + n as f32 * 0.23) * 12.).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(1.4, TEXT)));
+            ui.ctx().request_repaint();
+        } else if status == "Waiting" {
+            p.circle_filled(center + vec2(10., -9.), 3.2 + 0.6 * (time * 5.).sin(), color);
+            ui.ctx().request_repaint();
+        } else if let Some(mark) = mark {
+            // Two thirds of the usual size, beside the logo.
+            let mut shapes = egui::Shape::Vec(mark.shapes(egui::Pos2::ZERO, color, 0.));
+            shapes.transform(egui::emath::TSTransform::new(center.to_vec2() + vec2(11., -9.), 0.62));
+            p.add(shapes);
+        }
+        if let Some(sign) = self.store.accounts.badge(&t.chat.account) {
+            controls::badge(p, center + vec2(8., 8.), &sign);
+        }
+        status
+    }
+
     fn sessions(&mut self, ui: &mut Ui) {
         let compact = ui.available_width() < 123.;
         ui.allocate_ui_with_layout(vec2(ui.available_width(), HEIGHT), Layout::right_to_left(Align::Center), |ui| {
@@ -543,37 +671,7 @@ impl VrikshApp {
                     p.rect_filled(rect, look::CORNER, Color32::from_white_alpha(if r.hovered() { 40 } else { 25 }));
                 }
                 let center = if compact { rect.center() } else { pos2(rect.left() + 21., rect.center().y) };
-                logo(t.chat.agent).paint_at(ui, Rect::from_center_size(center, vec2(15., 15.)));
-                let (status, mark, color) = if !t.asks.is_empty() || t.waiting.is_some() || self.browsing.asks(t.chat.id) {
-                    ("Waiting", None, AMBER)
-                } else if t.busy {
-                    ("Working", None, TEXT)
-                } else if t.problem.is_some() || t.limit.is_some() || t.sign_in.is_some() || t.last_failed {
-                    ("Attention", Some(Icon::Alert), RED)
-                } else if t.messages.last().is_some_and(|m| m.role == Role::Note && m.text == STOPPED) {
-                    ("Stopped", None, DIM)
-                } else if t.started() {
-                    ("Finished", Some(Icon::Check), TEXT)
-                } else {
-                    ("Ready", None, DIM)
-                };
-                let time = ui.input(|i| i.time as f32);
-                if status == "Working" {
-                    let pts = (0..19).map(|n| center + egui::Vec2::angled(time * 4. + n as f32 * 0.23) * 12.).collect();
-                    p.add(egui::Shape::line(pts, Stroke::new(1.4, TEXT)));
-                    ui.ctx().request_repaint();
-                } else if status == "Waiting" {
-                    p.circle_filled(center + vec2(10., -9.), 3.2 + 0.6 * (time * 5.).sin(), color);
-                    ui.ctx().request_repaint();
-                } else if let Some(mark) = mark {
-                    // Two thirds of the usual size, beside the logo.
-                    let mut shapes = egui::Shape::Vec(mark.shapes(egui::Pos2::ZERO, color, 0.));
-                    shapes.transform(egui::emath::TSTransform::new(center.to_vec2() + vec2(11., -9.), 0.62));
-                    p.add(shapes);
-                }
-                if let Some(sign) = self.store.accounts.badge(&t.chat.account) {
-                    controls::badge(&p, center + vec2(8., 8.), &sign);
-                }
+                let status = self.sign(ui, &p, center, t);
                 if !compact {
                     let fade = ((rect.width() - 122.) / 36.).clamp(0., 1.);
                     let room = rect.width() - 44. - HEIGHT - 6.;

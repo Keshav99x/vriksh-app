@@ -218,6 +218,9 @@ fn agents_get_about_me_once_and_look_up_the_rest() {
     assert!(said.contains("Nothing in the memory fits") && !said.contains("shop"), "{said}");
     app(&mut h).active = 0;
     h.run_steps(3);
+    // It works both ways: the agent there has the tool no more, and finds nothing.
+    let said = send(&mut h, r#"browse recall {"words":"game"}"#);
+    assert!(!said.contains("Nothing in the memory fits") && !said.contains("game."), "{said}");
     task(&mut h, r#"{"summary": "Secret plans", "about_me": ["Likes blue"]}"#);
     assert!(!page(all.path(), "projects.md").contains("Secret plans"));
     // What is about the user is not about the project.

@@ -89,6 +89,8 @@ pub struct Launch {
     pub link: Option<Link>,
     /// Skills of the user's that are on for this chat. Grok Build is told about them in a message instead.
     pub skills: Vec<Kept>,
+    /// It only answers beside another chat: it reads, changes nothing, and gets as little as possible to read each time.
+    pub side: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -149,6 +151,24 @@ pub enum ToolStatus {
     Running,
     Done,
     Failed,
+}
+
+/// One point of the agent's own to-do list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Point {
+    pub text: String,
+    /// `None` is one it has not begun.
+    pub status: Option<ToolStatus>,
+}
+
+/// What the agents call the states of a point.
+pub(crate) fn point(text: String, status: &str) -> Point {
+    let status = match status {
+        "completed" => Some(ToolStatus::Done),
+        "in_progress" | "inProgress" => Some(ToolStatus::Running),
+        _ => None,
+    };
+    Point { text, status }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,6 +272,8 @@ pub enum Event {
     Tool { item: String, title: String, detail: String, status: ToolStatus },
     /// The end of what the command `item` said, when it worked. What a failed one said is in its detail.
     Output { item: String, text: String },
+    /// The agent's whole to-do list, as it is now.
+    Plan(Vec<Point>),
     Ask { id: String, ask: Ask },
     /// The question no longer needs an answer.
     AskWithdrawn { id: String },
@@ -266,6 +288,8 @@ pub enum Event {
     Warning(String),
     /// The agent cannot go on right now and tries again by itself. Says why.
     Waiting(String),
+    /// The agent shortened what it knows of the conversation, so the rules it was given at the beginning may be gone.
+    Shortened,
     /// Something arrived that is not shown, such as a part of a long tool call.
     Alive,
     TurnEnded { outcome: Outcome, message: String },

@@ -29,6 +29,14 @@ fn open(folder: &std::path::Path) -> Harness<'static, Option<VrikshApp>> {
     harness
 }
 
+/// With the open chats in a column at the right, as somebody may have chosen.
+fn open_with_column(folder: &std::path::Path) -> Harness<'static, Option<VrikshApp>> {
+    let mut h = open(folder);
+    app(&mut h).set_side_tabs(true);
+    h.run_steps(24);
+    h
+}
+
 fn app<'a>(harness: &'a mut Harness<'static, Option<VrikshApp>>) -> &'a mut VrikshApp {
     harness.state_mut().as_mut().unwrap()
 }
@@ -36,7 +44,7 @@ fn app<'a>(harness: &'a mut Harness<'static, Option<VrikshApp>>) -> &'a mut Vrik
 #[test]
 fn chat_scrollbar_keeps_its_width_and_leaves_the_divider_in_place() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = open(dir.path());
+    let mut h = open_with_column(dir.path());
     let a = app(&mut h);
     a.tabs[0].sent(&a.store, "Show a long answer".into());
     a.tabs[0].apply(&a.store, Event::Text { item: "answer".into(), delta: "Sample paragraph.\n\n".repeat(80) });
@@ -73,7 +81,7 @@ fn chat_scrollbar_keeps_its_width_and_leaves_the_divider_in_place() {
 #[test]
 fn dragging_to_icons_keeps_chats_reachable_after_restarting() {
     let folder = tempfile::tempdir().unwrap();
-    let mut h = open(folder.path());
+    let mut h = open_with_column(folder.path());
     let start = egui::pos2(1180.0 - 206.0, 260.0);
     let end = egui::pos2(1170.0, 260.0);
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -95,7 +103,7 @@ fn dragging_to_icons_keeps_chats_reachable_after_restarting() {
 #[test]
 fn both_sidebars_remember_visibility_and_leave_the_composer_usable() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = open(dir.path());
+    let mut h = open_with_column(dir.path());
     h.set_size(egui::vec2(760.0, 480.0));
     h.run_steps(6);
     for label in ["Hide chat list", "Hide active chats"] {

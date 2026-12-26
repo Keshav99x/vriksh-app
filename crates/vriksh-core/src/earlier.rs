@@ -9,6 +9,8 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
 pub const EARLIER: &str = "earlier_messages";
+/// The same for the chat that a side chat is beside.
+pub const MAIN: &str = "main_chat";
 /// The most that one look brings, in bytes: about 1,000 tokens.
 pub const MOST: usize = 3600;
 /// How much of one long message comes at a time.
@@ -21,11 +23,66 @@ pub fn tool(chats: PathBuf) -> Extra {
         takes: &[("words", "What to look for"), ("from", "Or the number of the message to read on from"), ("part", "With from: which part of a long message, 1 is its beginning")],
         kind: Kind::Earlier,
         run: Box::new(move |access, said| {
-            let number = |name: &str| said[name].as_u64().or(said[name].as_str().and_then(|n| n.trim().trim_start_matches('#').parse().ok())).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
             let messages = read(&chats, access.chat).map_err(|error| format!("The chat could not be read: {error}"))?;
-            Ok(look(&messages, said["words"].as_str().unwrap_or_default(), number("from"), number("part").unwrap_or(1)))
+            Ok(asked(&lines(&messages), said))
         }),
     }
+}
+
+/// The lookup of a side chat. It also tells when a step was and whether it failed, and shows a step whole when its number is given.
+pub fn main_tool(chats: PathBuf) -> Extra {
+    Extra {
+        name: MAIN,
+        description: "Reads the main chat as it is now: messages and steps with their number and time. Give words to search, or a number to read on from.",
+        takes: &[("words", "What to look for"), ("from", "Or the number to read on from. That one comes whole"), ("part", "With from: which part of a long message, 1 is its beginning")],
+        kind: Kind::Main,
+        run: Box::new(move |access, said| {
+            let main = access.main.ok_or("There is no main chat.")?;
+            let messages = read_timed(&chats, main, number(said, "from")).map_err(|error| format!("The chat could not be read: {error}"))?;
+            Ok(asked(&messages, said))
+        }),
+    }
+}
+
+fn number(said: &serde_json::Value, name: &str) -> Option<usize> {
+    said[name].as_u64().or(said[name].as_str().and_then(|n| n.trim().trim_start_matches('#').parse().ok())).map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+}
+
+fn asked(messages: &[String], said: &serde_json::Value) -> String {
+    look(messages, said["words"].as_str().unwrap_or_default(), number(said, "from"), number(said, "part").unwrap_or(1))
+}
+
+/// What to show of each message of a chat, with its time and the end of each command. Only the step with the number `whole` keeps all of its text.
+fn read_timed(chats: &Path, chat: i64, whole: Option<usize>) -> rusqlite::Result<Vec<String>> {
+    let db = Connection::open_with_flags(chats, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut query = db.prepare(
+        "SELECT role, messages.text, coalesce(step_outputs.text, ''), strftime('%Y-%m-%d %H:%M', at, 'unixepoch', 'localtime'),
+                EXISTS (SELECT 1 FROM failed_steps WHERE message = id)
+         FROM messages LEFT JOIN step_outputs ON message = id WHERE chat = ?1 ORDER BY id",
+    )?;
+    let rows = query.query_map([chat], |row| {
+        let (role, text, output, at, failed): (String, String, String, String, bool) = (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
+        Ok((role, text, output, at, failed))
+    })?;
+    let mut messages: Vec<String> = Vec::new();
+    for row in rows {
+        let (role, text, output, at, failed) = row?;
+        messages.push(match role.as_str() {
+            _ if text.trim().is_empty() => String::new(),
+            "tool" => {
+                let (title, about) = text.split_once('\n').unwrap_or((&text, ""));
+                let all = whole == Some(messages.len() + 1) || title == "Run a command";
+                let about = if all { about.to_owned() } else { first_line(about, 160) };
+                let failed = if failed { ", failed" } else { "" };
+                let output = if output.is_empty() { output } else { format!("\n\n{output}") };
+                format!("Step ({at}{failed}): {title}: {about}{output}")
+            }
+            "agent" => format!("Agent ({at}): {}", split_notes(&text).0),
+            "user" => format!("User ({at}): {text}"),
+            _ => format!("Vriksh ({at}): {text}"),
+        });
+    }
+    Ok(messages)
 }
 
 /// Who said it, and what.
@@ -39,18 +96,23 @@ fn read(chats: &Path, chat: i64) -> rusqlite::Result<Vec<(String, String)>> {
     rows.collect()
 }
 
-fn look(messages: &[(String, String)], words: &str, from: Option<usize>, part: usize) -> String {
-    let said: Vec<(usize, String)> = messages.iter().enumerate().filter_map(|(at, (role, text))| {
+/// What to show of each message. Nothing for one that is left out.
+fn lines(messages: &[(String, String)]) -> Vec<String> {
+    messages.iter().map(|(role, text)| {
         let (who, text) = match role.as_str() {
             "user" => ("User", text.clone()),
             "agent" => ("Agent", split_notes(text).0),
             // The result of a command may be gone. What another step brought is long, and can be had again.
             "tool" if text.starts_with("Run a command\n") => ("Step", text.replacen('\n', ": ", 1)),
             "tool" => ("Step", text.split_once('\n').map_or(text.clone(), |(title, about)| format!("{title}: {}", first_line(about, 160)))),
-            _ => return None,
+            _ => return String::new(),
         };
-        (!text.trim().is_empty()).then(|| (at + 1, format!("{who}: {}", hide(text.trim()))))
-    }).collect();
+        if text.trim().is_empty() { String::new() } else { format!("{who}: {}", text.trim()) }
+    }).collect()
+}
+
+fn look(messages: &[String], words: &str, from: Option<usize>, part: usize) -> String {
+    let said: Vec<(usize, String)> = messages.iter().enumerate().filter(|(_, line)| !line.is_empty()).map(|(at, line)| (at + 1, hide(line.trim()))).collect();
     let low = words.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || w.chars().all(|c| c.is_ascii_digit())).collect();
     let mut found: Vec<&(usize, String)> = said.iter().collect();
@@ -129,6 +191,10 @@ fn around(text: &str, words: &[&str], most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn look(messages: &[(String, String)], words: &str, from: Option<usize>, part: usize) -> String {
+        super::look(&lines(messages), words, from, part)
+    }
 
     #[test]
     fn only_a_small_part_comes_and_the_rest_can_be_read_on() {

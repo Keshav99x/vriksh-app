@@ -39,6 +39,8 @@ impl Maker for Own {
         let mut command = Command::new(&launch.program);
         use_account(&mut command, AgentKind::OpenCode, launch.account_home.as_deref(), launch.keeps_variables);
         let permission = match launch.settings.mode.as_str() {
+            // It does not even read about tools that it may not use.
+            _ if launch.side => json!({ "edit": "deny", "bash": "deny", "webfetch": "deny", "websearch": "deny", "task": "deny", "skill": "deny", "external_directory": "ask" }),
             "allow" => json!("allow"),
             "edits" => json!({
                 "edit": "allow", "bash": "ask", "webfetch": "ask", "websearch": "ask",

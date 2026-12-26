@@ -52,6 +52,8 @@ pub enum Icon {
     Blocks,
     Globe,
     About,
+    Chat,
+    Reload,
 }
 
 impl Icon {
@@ -128,6 +130,11 @@ impl Icon {
                 line(&[(3.4, 0.9), (3.4, 5.9)]), line(&[(0.9, 3.4), (5.9, 3.4)]),
             ],
             Self::Globe => vec![Shape::circle_stroke(c, 6.2, pen), arc(c, vec2(2.7, 6.2), 0.0, 1.0), line(&[(-6.2, 0.0), (6.2, 0.0)])],
+            // A speech bubble.
+            Self::Chat => vec![closed([
+                (-5.2, -5.9), (5.2, -5.9), (6.6, -4.5), (6.6, 2.1), (5.2, 3.5), (0.2, 3.5), (-3.2, 6.6), (-3.2, 3.5), (-5.2, 3.5), (-6.6, 2.1), (-6.6, -4.5),
+            ].map(|p| at(p.0, p.1)).into())],
+            Self::Reload => vec![arc(c, vec2(5.4, 5.4), 0.02, 0.86), line(&[(4.6, -6.4), (4.1, -3.2), (0.9, -3.7)])],
             Self::About => vec![Shape::circle_stroke(c, 6.2, pen), line(&[(0.0, -0.4), (0.0, 3.2)]), Shape::circle_filled(at(0.0, -3.0), 0.9, colour)],
             Self::Check => vec![line(&[(-5.0, 0.0), (-1.7, 3.6), (5.0, -3.6)])],
             // It turns down while the list below it opens.

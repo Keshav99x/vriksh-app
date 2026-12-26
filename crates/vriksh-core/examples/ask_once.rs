@@ -22,6 +22,7 @@ fn main() {
         keeps_variables: false,
         skills: Vec::new(),
         link: None,
+        side: false,
     };
     let (tell, events) = std::sync::mpsc::channel();
     let start = Instant::now();

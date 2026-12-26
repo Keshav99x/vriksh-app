@@ -6,7 +6,6 @@ use crate::glass::Glass;
 use crate::look::OverlayScroll;
 use crate::look::{self, Strength, AMBER, DIM, ON_WHITE, RED, TEXT, WHITE};
 use crate::programs::{self, Programs};
-use crate::steps;
 use crate::tab::{PageChoice, first_mode, modes, now_seconds, Asking, Edit, Shown, Tab, Tell, STOPPED};
 use vriksh_core::accounts::Account;
 use vriksh_core::agent::*;
@@ -33,15 +32,18 @@ use pictures::add_file;
 
 mod accounts;
 mod acts;
+mod beside;
 mod fold;
 mod notices;
 mod pictures;
 pub mod add;
 mod manage;
 mod workspace;
+mod strip;
 mod composer;
 mod usage_box;
 mod glide;
+mod todo;
 mod voice;
 pub mod message;
 pub mod browsing;
@@ -166,6 +168,18 @@ enum Act {
     Search(bool),
     Strength(Strength),
     ShowBrowser(bool),
+    /// Opens or closes the panel with the side chat.
+    ShowSide(bool),
+    /// Something in the side chat of the chat on screen.
+    Side(Box<Act>),
+    /// Sends this question in the side chat.
+    AskBeside(&'static str),
+    /// A new side chat takes the place of the old one.
+    NewSide,
+    /// What the user selected goes with their next message, in the side chat or in the chat itself.
+    Quote(beside::Picked, bool),
+    /// It does not go with it any more.
+    Unquote,
     TakeBrowser(bool),
     Hand(vriksh_core::browse::Hand),
     /// Looks at another tab of the browser.
@@ -183,6 +197,8 @@ enum Act {
     /// Where the notes of a project go that has a project.md already.
     Page(PageChoice),
     UndoSaved(usize),
+    /// The to-do list shows all points, or only the one in progress.
+    FoldList,
     WriteKept,
     KeepOut(String, bool),
 }
@@ -249,6 +265,8 @@ pub struct VrikshApp {
     /// Whether a new version waits beside it. The user can close the line about it, and then there is no answer here.
     pub new_version: Option<bool>,
     looked: Option<std::time::Instant>,
+    /// When something was last typed, by the clock of the window.
+    typed: f64,
     acts: Vec<Act>,
     layout: workspace::Workspace,
     /// What each account last said about its limits.
@@ -257,6 +275,9 @@ pub struct VrikshApp {
     /// Scrolling with the middle mouse button.
     glide: Option<glide::Glide>,
     pub browsing: browsing::Browsing,
+    /// The side chat of each chat that had one since the start.
+    pub sides: HashMap<i64, Tab>,
+    beside: beside::Beside,
     /// The memory of all projects. Tests that are not about it have none.
     memory: Option<Arc<Everywhere>>,
     pub page: Option<memory_page::Page>,
@@ -279,6 +300,8 @@ impl VrikshApp {
         let mut tools = find::tools(&programs);
         tools.extend(memory.clone().map(everywhere::tool));
         tools.push(vriksh_core::earlier::tool(chats.to_owned()));
+        tools.push(vriksh_core::earlier::main_tool(chats.to_owned()));
+        tools.push(vriksh_core::todo::tool());
         let links = Links::start(tools, move |wish| {
             let _ = calls.send(match wish {
                 Wish::Call(call) => News::Call(call),
@@ -318,6 +341,8 @@ impl VrikshApp {
             voice: Default::default(),
             glide: None,
             browsing: Default::default(),
+            sides: HashMap::new(),
+            beside: beside::Beside::new(ctx),
             memory,
             page: None,
             tabs: Vec::new(),
@@ -350,6 +375,7 @@ impl VrikshApp {
             own,
             new_version: Some(false),
             looked: None,
+            typed: f64::NEG_INFINITY,
             acts: Vec::new(),
         };
         let mut problem = None;
@@ -507,14 +533,14 @@ impl VrikshApp {
                 self.mark_search();
             }
         }
-        let mut changed = Vec::new();
+        let (mut changed, mut renamed) = (Vec::new(), false);
         while let Ok(news) = self.news.try_recv() {
             match news {
                 News::Agent(chat, run, event) => {
                     let (store, programs, tell) = (&self.store, &self.programs, &self.tell);
                     let desks = self.desks.values_mut().map(|d| &mut d.tab);
-                    let Some(tab) = self.tabs.iter_mut().chain(desks).find(|t| t.chat.id == chat) else { continue };
-                    let (was_busy, was) = (tab.busy, tab.account.clone());
+                    let Some(tab) = self.tabs.iter_mut().chain(desks).chain(self.sides.values_mut()).find(|t| t.chat.id == chat) else { continue };
+                    let (was_busy, was, title) = (tab.busy, tab.account.clone(), tab.chat.title.clone());
                     if let Event::Usage(news) = &event {
                         let limits = self.limits.entry(tab.chat.account.clone()).or_default();
                         limits.take(news.clone(), now_seconds());
@@ -525,6 +551,7 @@ impl VrikshApp {
                     if catch_unwind(AssertUnwindSafe(|| tab.event(store, programs, tell, run, event))).is_err() {
                         tab.problem = Some("One message from the agent could not be read, so it was skipped.".into());
                     }
+                    renamed |= tab.chat.title != title;
                     if was_busy && !tab.busy && tab.search && tab.worked() {
                         changed.push(tab.chat.project.clone());
                     }
@@ -581,10 +608,13 @@ impl VrikshApp {
                 }
             }
         }
+        if renamed {
+            self.reload();
+        }
         for project in changed {
             self.update_search(&project, ctx);
         }
-        for tab in &mut self.tabs {
+        for tab in self.tabs.iter_mut().chain(self.sides.values_mut()) {
             tab.check_stop(&self.store);
             tab.check_own_asks();
             if tab.check_writing(&self.store) {
@@ -594,7 +624,7 @@ impl VrikshApp {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
         }
-        if self.tabs.iter().any(|t| t.stopping.is_some()) {
+        if self.tabs.iter().chain(self.sides.values()).any(|t| t.stopping.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
@@ -602,7 +632,7 @@ impl VrikshApp {
     /// Chats that use the same account learn that it was signed in or out.
     fn account_changed(&mut self, chat: i64, id: String, account: &(bool, String)) {
         let same = |t: &&mut Tab| t.chat.id != chat && t.chat.account == id && !t.busy && !t.signing_in;
-        for tab in self.tabs.iter_mut().filter(same) {
+        for tab in self.tabs.iter_mut().chain(self.sides.values_mut()).filter(same) {
             if tab.account.as_ref().is_some_and(|known| known != account) {
                 tab.account_changed(account);
             }
@@ -626,18 +656,23 @@ impl VrikshApp {
         }
     }
 
+    /// The chats that are open, and their side chats.
+    fn everyone(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.tabs.iter_mut().chain(self.sides.values_mut())
+    }
+
     fn working(&self) -> usize {
         self.tabs.iter().filter(|t| t.busy).count()
     }
 
     /// Whether something is typed, attached or recorded that was not sent. It is not saved anywhere.
     fn unsent(&self) -> bool {
-        !self.voice.idle() || self.unsaved_settings() || self.tabs.iter().any(|t| !t.draft.trim().is_empty() || !t.images.is_empty() || t.editing.is_some())
+        !self.voice.idle() || self.unsaved_settings() || self.tabs.iter().chain(self.sides.values()).any(|t| t.quote.is_some() || !t.draft.trim().is_empty() || !t.images.is_empty() || t.editing.is_some())
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
-        self.tabs.iter_mut().for_each(Tab::disconnect);
+        self.everyone().for_each(Tab::disconnect);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -723,6 +758,7 @@ impl VrikshApp {
         if self.active > at || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        self.end_side(chat);
         self.end_browsing(chat);
         self.added.runner.close(chat);
         self.reload();
@@ -732,8 +768,10 @@ impl VrikshApp {
     }
 
     /// Lets another agent carry on in a chat.
-    fn switch_agent(&mut self, at: usize, id: &str) {
-        let (Some(account), Some(tab)) = (self.store.accounts.get(id), self.tabs.get_mut(at)) else { return };
+    fn switch_agent(&mut self, at: usize, id: &str, beside: bool) {
+        let Some(main) = self.tabs.get(at).map(|t| t.chat.clone()) else { return };
+        let tab = if beside { self.sides.get_mut(&main.id) } else { self.tabs.get_mut(at) };
+        let (Some(account), Some(tab)) = (self.store.accounts.get(id), tab) else { return };
         if tab.busy || tab.signing_in || tab.chat.account == id {
             return;
         }
@@ -742,6 +780,7 @@ impl VrikshApp {
             tab.problem.clone_from(&tab.unread);
             return;
         }
+        let (asked_first, previous) = (tab.asks_first(), tab.agent_name());
         if tab.started() {
             tab.note(&self.store, format!("Switched from {} to {}", tab.agent_name(), account.name));
         }
@@ -752,7 +791,13 @@ impl VrikshApp {
         tab.chat.account = account.id;
         tab.chat.agent = account.kind;
         tab.chat.mode = first_mode(account.kind).into();
+        if !beside && tab.started() && asked_first && !tab.asks_first() {
+            tab.note(&self.store, format!("{} changes files here without asking first, unlike {} before. You can choose \u{201c}Read only\u{201d} below.", tab.agent_name(), previous));
+        }
         (tab.chat.model, tab.chat.effort) = self.store.last_model(&tab.chat.account).unwrap_or_default();
+        if beside {
+            Self::light_model(&self.store, tab, &main);
+        }
         tab.recall_names(&self.store);
         tab.chat.conversation = None;
         tab.tell_again(&self.store);
@@ -777,9 +822,12 @@ impl VrikshApp {
             ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         }
         glide::check(&mut self.glide, &ctx);
+        self.turn_tabs(&ctx);
         self.voice.leave_other_chats(self.tabs.get(self.active).map(|t| t.chat.id));
         self.update_browsing(&ctx);
         self.workspace(ui);
+        self.selection(&ctx);
+        self.rest_sides();
         self.close_desks(&ctx);
         self.dialog(&ctx);
         self.add_dialog(&ctx);
@@ -806,9 +854,6 @@ impl VrikshApp {
             tab.look_at_length();
         }
         let acts = &mut self.acts;
-        if self.browsing.big == Some(tab.chat.id) {
-            return self.browsing.large(ui, tab, self.programs.downloads.as_deref(), acts);
-        }
         let no_sandbox = self.codex_sandbox == Some(false);
         let label = self.accounts.get(&tab.chat.account);
         let others = self.store.accounts.of(tab.chat.agent).into_iter().filter(|a| a.id != tab.chat.account);
@@ -826,81 +871,21 @@ impl VrikshApp {
             .max(area.top() + 54.)
             .min(bottom - height.min(area.height() - 54.));
         let markdown = &mut self.markdown;
+        self.beside.marks.clear();
         if tab.started() {
-            let mut rail = area;
-            rail.min.y += 48.;
-            rail.max.y -= 5.;
-            let chat = ScrollArea::vertical().id_salt(("chat", id)).stick_to_bottom(!glide::is_on(&self.glide, id) && tab.steady == 0).auto_shrink([false, false]);
-            if tab.steady > 0 {
-                tab.steady -= 1;
-                ui.ctx().request_repaint();
-            }
-            chat.scroll_bar_rect(rail).overlay_viewport(ui, |ui, view| {
-                glide::go_on(&mut self.glide, ui, id);
-                let origin = ui.max_rect().top();
-                ui.add_space(70.);
-                centred(ui, |ui| {
-                    let width = ui.available_width();
-                    let (busy, from) = (tab.busy, tab.turn_from());
-                    let mut below_buttons = false;
-                    let count = tab.messages.len();
-                    let mut next = 0;
-                    while next < count {
-                        let at = next;
-                        let run = tab.messages[at].is_step();
-                        next = if run { steps::run_end(&tab.messages, at) } else { at + 1 };
-                        let shown = &mut tab.messages[at];
-                        let buttons = std::mem::replace(&mut below_buttons, shown.role == Role::Agent && !shown.visible().trim().is_empty());
-                        let top = ui.cursor().top() - origin;
-                        if let Some((w, h)) = shown.drawn {
-                            if w == width && (top + h < view.top() - 600.0 || top > view.bottom() + 600.0) {
-                                ui.allocate_space(vec2(width, h));
-                                continue;
-                            }
-                        }
-                        if run {
-                            let working = busy && next == count && at >= from;
-                            let drawn = ui.push_id(at, |ui| fold::section(ui, &tab.messages[at..next], at, working, acts));
-                            tab.messages[at].drawn = Some((width, drawn.response.rect.height()));
-                            continue;
-                        }
-                        let edit = tab.editing.as_mut().filter(|e| e.at == at);
-                        let view = message::View { at, writing: busy && at >= from, below_buttons: buttons, busy, edit };
-                        let drawn = ui.push_id(at, |ui| message::show(ui, shown, markdown, view, acts));
-                        shown.drawn = Some((width, drawn.response.rect.height()));
-                    }
-                    self.browsing.small(ui, id, acts);
-                    if tab.busy && tab.asks.is_empty() {
-                        let doing = match tab.helping() {
-                            _ if tab.stopping.is_some() => "Stopping".to_owned(),
-                            Some(helper) => format!("{helper} is helping"),
-                            None if tab.trouble.is_some() => tab.trouble.clone().unwrap_or_default(),
-                            None if tab.thinking => "Thinking".into(),
-                            None if tab.may_try_again() => format!("Waiting for {}", tab.agent_name()),
-                            None => "Working".into(),
-                        };
-                        let doing = match tab.since.map(|since| since.elapsed().as_secs()) {
-                            Some(seconds) if seconds >= 60 => format!("{doing}  {} min {} s", seconds / 60, seconds % 60),
-                            Some(seconds) if seconds > 0 => format!("{doing}  {seconds} s"),
-                            _ => doing,
-                        };
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(16.));
-                            ui.label(RichText::new(doing).color(DIM));
-                        });
-                        if tab.may_wait_for_windows() {
-                            let hint = "This step is taking a while. If Windows is asking for permission, Codex waits for your answer.";
-                            ui.add(Label::new(RichText::new(hint).small().color(AMBER)).wrap());
-                        }
-                    }
-                });
-                ui.add_space(height + 32.);
+            let room = message::Room { area, above: 70., below: height + 32., rail: 48., margin: 34., beside: false };
+            let (browsing, open) = (&self.browsing, self.layout.beside());
+            message::all(ui, tab, room, markdown, &mut self.glide, acts, &mut self.beside.marks, |ui, acts| {
+                if !open {
+                    browsing.line(ui, id, acts);
+                }
             });
             glide::begin(&mut self.glide, ui, area.with_max_y(y), id);
             if blur_header {
                 workspace::blur(ui, area);
             }
         }
+        self.beside.over = area.with_max_y(y);
         let w = (area.width() - 48.).min(COLUMN);
         let rect = egui::Rect::from_min_max(egui::pos2(area.center().x - w / 2., y), egui::pos2(area.center().x + w / 2., bottom));
         if !tab.started() {
@@ -968,10 +953,10 @@ impl eframe::App for VrikshApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.voice = Default::default();
-        self.tabs.iter_mut().for_each(|tab| tab.end(&self.store));
+        self.tabs.iter_mut().chain(self.sides.values_mut()).for_each(|tab| tab.end(&self.store));
         self.added.runner.end();
         self.browsing.end();
-        for tab in self.tabs.iter().filter(|t| !t.started()) {
+        for tab in self.tabs.iter().chain(self.sides.values()).filter(|t| !t.started()) {
             let _ = self.store.delete_if_empty(tab.chat.id);
         }
         if let Some(own) = self.own.as_deref().filter(|_| self.restart) {
@@ -1003,10 +988,10 @@ fn ask_version(kind: AgentKind, program: PathBuf, sender: &Sender<News>, ctx: &e
     });
 }
 
-/// A readable column in the middle of a wide window.
-fn centred<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+/// A readable column in the middle of a wide window, with at least this margin.
+fn centred<R>(ui: &mut Ui, margin: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let mut column = ui.available_rect_before_wrap();
-    let side = ((column.width() - COLUMN + 24.) / 2.0).max(34.0);
+    let side = ((column.width() - COLUMN + 24.) / 2.0).max(margin);
     column.min.x += side;
     column.max.x -= side;
     ui.scope_builder(egui::UiBuilder::new().max_rect(column), add).inner

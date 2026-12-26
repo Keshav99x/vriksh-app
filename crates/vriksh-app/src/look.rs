@@ -210,6 +210,38 @@ pub fn calm(ctx: &egui::Context) -> bool {
 pub fn moved(ctx: &egui::Context, id: egui::Id, on: bool, time: f32) -> f32 {
     ctx.animate_bool_with_time(id, on, if calm(ctx) { 0.0 } else { time })
 }
+/// A list that slides out from under the line above it, and back. Nothing of it is drawn while it is closed.
+pub fn unfold(ui: &mut Ui, id: &str, open: bool, add: impl FnOnce(&mut Ui)) {
+    let id = ui.scope_id().with(("unfold", id));
+    let part = moved(ui.ctx(), id, open, MOVES);
+    if part <= 0.0 {
+        return;
+    }
+    let part = part * part * (3.0 - 2.0 * part);
+    // How high it is was measured in the frame before. In its very first one it is only measured.
+    let known = ui.data(|d| d.get_temp::<f32>(id));
+    let full = known.unwrap_or(0.0);
+    let mut place = ui.available_rect_before_wrap();
+    let (top, bottom) = (place.top(), place.top() + full * part);
+    place.min.y = top - full * (1.0 - part);
+    place.max.y = f32::INFINITY;
+    let mut list = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(place));
+    if part < 1.0 {
+        let mut clip = ui.clip_rect();
+        (clip.min.y, clip.max.y) = (clip.min.y.max(top), clip.max.y.min(bottom));
+        list.set_clip_rect(clip);
+        list.multiply_opacity(part);
+    }
+    add(&mut list);
+    let height = list.min_rect().height();
+    if known != Some(height) {
+        ui.data_mut(|d| d.insert_temp(id, height));
+        ui.ctx().request_repaint();
+    }
+    let shown = if part < 1.0 { full * part } else { height };
+    ui.allocate_rect(Rect::from_min_size(egui::pos2(place.left(), top), vec2(place.width(), shown)), Sense::hover());
+}
+
 #[cfg(windows)]
 fn windows_is_calm() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};

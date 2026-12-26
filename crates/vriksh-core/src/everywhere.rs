@@ -436,7 +436,14 @@ impl Everywhere {
         if text.is_empty() {
             return text;
         }
-        format!("{open}{}{close}", memory::fitting(&text, MOST_ABOUT - open.len() - close.len(), true, "(older ones: use recall)"))
+        let older = if self.is_kept_out(&project.display().to_string()) { "(older ones do not fit)" } else { "(older ones: use recall)" };
+        format!("{open}{}{close}", memory::fitting(&text, MOST_ABOUT - open.len() - close.len(), true, older))
+    }
+
+    /// The lines of `about-me.md` that go out. `None` if it cannot be read.
+    pub fn about_lines(&self) -> Option<Vec<String>> {
+        let page = memory::legible(&self.folder.join(ABOUT)).ok()?.unwrap_or_default();
+        Some(own_lines(&page).map(str::to_owned).collect())
     }
 
     /// Why `about-me.md` cannot be read at all, so that no agent begins without its rules unnoticed.
@@ -469,6 +476,9 @@ impl Everywhere {
 
     /// The notes that fit these words best.
     pub fn recall(&self, here: &Path, question: &str) -> Result<String, String> {
+        if self.is_kept_out(&here.display().to_string()) {
+            return Err("The user keeps this project out of the memory of all projects, so nothing is looked up from here either.".into());
+        }
         let asked: Vec<String> = words(question).into_iter().filter(|w| !COMMON.contains(&w.as_str())).collect();
         if asked.is_empty() {
             return Err("Say what to look for in a few words, as \"words\".".into());

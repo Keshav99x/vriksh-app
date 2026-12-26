@@ -43,7 +43,8 @@ Vriksh has no server and collects nothing. What you write goes to the agent that
 
 ## What it does
 
-- Find past chats on the left and active chats on the right. Drag either sidebar edge to resize, or use its title bar toggle to hide it. Right-click a chat to pin it.
+- Find past chats on the left, and open chats as tabs in the title bar. The agent gives each chat a short name with its first answer. Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the one before.
+- If you prefer the open chats in a column at the right, choose it under Settings, Look. Drag the edge of a sidebar to resize it, or use its title bar toggle to hide it. Right-click a chat to pin it.
 - **New chat** and **New tab** start a standalone chat. To start a chat in a project, point at the project and click its new chat button.
 - Make projects with the plus beside **Projects**. Give each one a name and choose the primary folder where agents work. Each chat has its own agent, model, effort and approval mode.
 - Press **Shift+Enter** for a new line and **Enter** to send. The send button turns into Stop while an agent works.
@@ -51,19 +52,23 @@ Vriksh has no server and collects nothing. What you write goes to the agent that
 - The ring beside the model shows how much of the limits is used. Click it for each limit, when it starts again, and the tokens of this chat.
 - **Settings** at the bottom left opens a page with everything you can set, sorted into sections: look, agents, memory, tools, dictation, browser and about. **Esc** leads back to the chats.
 - Each account is kept apart, and shows who is signed in. The app never switches between accounts by itself.
-- The agent asks before it acts unless you choose another mode.
+- What an agent may do without asking is shown below the message box. Claude Code, OpenCode and Grok Build begin by asking before they change a file.
+  Codex begins with **Edits project files**: it changes files in the project without asking, and asks before it goes outside it or online. With **Read only** it asks first.
 - Use **+** for files or slash commands. Pictures are saved in `pasted-images` in the chat's working folder. Other files are added to the draft by path.
 - The microphone transcribes locally with Whisper. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats discards unfinished dictation.
 - Press the middle mouse button in a chat and move the pointer up or down to scroll. The farther, the faster.
 - Point at a chat on the left for its full name and the day it was last used.
 - Stop ends the agent and everything it started. The next message carries on the same chat.
 - Switch agents below the message box, including at a limit. The chat keeps its history. The next message shares recent context with the agent you chose.
+- Open the **side chat** with the bubble in the title bar, and ask about the main chat while its agent works: what it does, how far it is, or what a
+  word means. Select a part of an answer and press **Ask about this**. The side chat only reads, and never disturbs the main one.
+- In a long task the agent keeps a to-do list, and you see in the chat what is done and what is left.
 - Agents can ask each other for help. You are asked each time, or you set a chat to automatic.
 - Like or dislike a reply, and the agent learns it with your next message. How a liked result was made is saved as a recipe.
 - Point at your own message to copy it, or to change it and send it again.
 - Turn on **Search in this project** in the title bar’s **•••** menu, and agents can search its PDFs, long texts and code on
   your PC.
-- Every agent can use a browser by itself when a task needs a website, and you watch in a small live picture. Click it to make it large,
+- Every agent can use a browser by itself when a task needs a website, and you watch in a small live picture at the right of the chat. Click it to make it large there,
   look at any of its tabs, and press **Take over** to click and type yourself, for example to sign in. Sign-ins stay for the next time.
   When a file is downloaded, Vriksh asks where it goes. It asks before anything is bought, sent or deleted. The browser is the Edge or
   Chrome of this PC with a profile of its own, and needs Node.js 20 or newer. Vriksh asks before it gets Playwright (3.3 MB).
@@ -73,7 +78,9 @@ Vriksh has no server and collects nothing. What you write goes to the agent that
 - `project.md` in each project is kept up to date when something is worth saving, in labelled sections, and each new agent gets all
   of it but the parts of other chats. `context.md` holds the rest, and an agent gets what fits your message.
 - Change the agent in the middle of a chat, and the new one gets your first and last messages, the newest answer, the open tasks,
-  the changed files and what failed. It can look up the rest.
+  the changed files and what failed. It can look up the rest. **Hands over about … tokens** shows its size, and a click shows all of it.
+- A rule or decision from one chat reaches the other open chats of the project with their next message, and only the lines that changed. When an
+  agent shortens a long conversation, it gets the rules again. An agent that is asked for help gets your rules and restrictions too.
 - What looks like a password or key in the steps of an agent is hidden. Not everything can be found, so still take care where you put keys.
 - Vriksh also has a memory of all projects, in the folder `.vriksh` of your Windows user. `about-me.md` holds your rules for every
   project, and each new conversation gets it. Nothing goes in without your click. The other projects are only looked up when an agent

@@ -123,7 +123,10 @@ fn main() {
                     write!(file, "{said}\n----\n").unwrap();
                 }
                 // What the app says about the project is not the task.
-                let task = said.split_once("</project>\n\n").map_or(said, |(_, task)| task).to_owned();
+                let task = said.split_once("</project>\n\n").map_or(said, |(_, task)| task);
+                let task = task.split_once("The user asks you:\n").map_or(task, |(_, task)| task.trim_start());
+                // Neither is what it adds after the user's words.
+                let task = task.split("\n\n[Vriksh: before anything else").next().unwrap_or_default().to_owned();
                 // A test can make it leave one message without an answer.
                 if std::fs::remove_file("quiet.txt").is_ok() {
                     continue;
@@ -146,6 +149,21 @@ fn main() {
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "w", "name": "Write", "input": {} }] } }));
                         finish("made");
                     }
+                    // Works on a list of three until the test lets it go on.
+                    _ if task.starts_with("work") => {
+                        let list = |marks: [&str; 3]| json!({ "points": format!("[{}] Read the plan\n[{}] Plant the seeds\n[{}] Water them", marks[0], marks[1], marks[2]) });
+                        say(json!({ "type": "system", "subtype": "init", "session_id": "s" }));
+                        say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "l", "name": "mcp__vriksh__todo_list", "input": list(["x", ">", " "]) }] } }));
+                        say(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "l", "content": "" }] } }));
+                        say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "plant --all" } }] } }));
+                        while std::fs::remove_file("go.txt").is_err() {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        say(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "planted" }] } }));
+                        say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "m", "name": "mcp__vriksh__todo_list", "input": list(["x"; 3]) }] } }));
+                        finish("All seeds are in the ground.");
+                    }
+                    (Some(("say", rest)), _) => finish(rest),
                     _ if task == "args" => finish(&args.join("\n")),
                     (_, None) if task == "wait" => {
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "sleep" } }] } }));

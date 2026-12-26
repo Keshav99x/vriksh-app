@@ -472,3 +472,51 @@ fn notes_stay_few_and_short_and_hold_no_key() {
     assert!(memory::may_be_wish("only real past questions, at least 3 per chapter") && memory::may_be_wish("and don\u{2019}t ask me for small things"));
     assert!(!memory::may_be_wish("Make the button blue") && !memory::may_be_wish("Look at the nevertheless page"));
 }
+
+#[test]
+fn only_what_changed_is_told_later() {
+    use memory::Told;
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let now = || Told::now(project, Some(vec!["- Use simple words".into()])).unwrap();
+    record(project, &task("a"), &Notes { decisions: vec!["Use SQLite".into()], instructions: vec!["Short words".into()], ..Notes::default() }).unwrap();
+    let before = now();
+    assert_eq!(before.news(&now(), project), "");
+
+    let notes = Notes { decisions: vec!["Use PostgreSQL".into()], outdated: vec!["Use SQLite".into()], how: vec!["The page asks the server".into()], ..Notes::default() };
+    let saved = record(project, &Task { chat: 2, ..task("b") }, &notes).unwrap();
+    let news = before.news(&now(), project);
+    assert!(news.contains("Important decisions:\n- Use PostgreSQL\nNo longer holds:\n- Use SQLite]") && !news.contains("Short words") && !news.contains("server"), "{news}");
+    // The agent that wrote it knows it.
+    let mut own = before.clone();
+    own.wrote(&saved);
+    assert_eq!(own.news(&now(), project), "");
+
+    // Text that only moved still holds, and so does a page that is gone for a while.
+    let page = page(project);
+    std::fs::write(project.join("project.md"), format!("{page}\nNever touch art/\n")).unwrap();
+    let with_own = now();
+    assert!(before.news(&with_own, project).contains("Written by the user:\nNever touch art/"));
+    memory::move_own_text(project).unwrap();
+    assert_eq!(with_own.news(&now(), project), "");
+    std::fs::rename(project.join("project.md"), project.join("away.md")).unwrap();
+    assert_eq!(with_own.news(&now(), project), "");
+    // About the user, for all projects.
+    let other = Told::now(project, Some(vec!["- Answer in English".into()])).unwrap();
+    let news = with_own.news(&other, project);
+    assert!(news.contains("- Answer in English") && news.contains("No longer holds:\n- Use simple words"), "{news}");
+    // What cannot be read says nothing about its lines.
+    std::fs::create_dir(project.join("project.md")).unwrap();
+    assert!(Told::now(project, Some(Vec::new())).is_none() && Told::now(Path::new(""), None).is_none());
+}
+
+#[test]
+fn a_helper_gets_the_rules_and_nothing_else() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    assert_eq!((memory::for_helper(project), memory::for_helper(Path::new(""))), (String::new(), String::new()));
+    let notes = Notes { limits: vec!["Never change data/plants.json".into()], instructions: vec!["Short words".into()], decisions: vec!["Use SQLite".into()], ..Notes::default() };
+    record(project, &task("a"), &notes).unwrap();
+    let said = memory::for_helper(project);
+    assert!(said.contains("- Never change data/plants.json") && said.contains("- Short words") && !said.contains("SQLite"), "{said}");
+}

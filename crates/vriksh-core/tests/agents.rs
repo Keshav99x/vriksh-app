@@ -17,6 +17,7 @@ fn launch(mode: &str) -> Launch {
         keeps_variables: false,
         skills: Vec::new(),
         link: None,
+        side: false,
     }
 }
 
@@ -300,6 +301,66 @@ fn claude_changes_the_model_while_running_but_restarts_for_effort_or_no_checks()
     assert_eq!(changes[1]["request"], json!({ "subtype": "set_permission_mode", "mode": "plan" }));
     assert!(!claude.change(&settings("sonnet", Some("max"), "plan")));
     assert!(!claude.change(&settings("sonnet", Some("max"), "bypassPermissions")));
+}
+
+/// Beside another chat an agent only reads, and brings along as little as possible.
+#[test]
+fn a_side_chat_starts_light_and_changes_nothing() {
+    let side = |mode: &str| Launch { side: true, ..launch(mode) };
+    let command = Claude::new(side("default")).command();
+    let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    for arg in ["--tools=Read,Grep,Glob", "--strict-mcp-config", "--system-prompt=Read project.md"] {
+        assert!(args.iter().any(|a| a == arg), "{args:?}");
+    }
+    assert!(!args.iter().any(|a| a.starts_with("--append-system-prompt")));
+    let left_out = "--disallowedTools=Workflow,ScheduleWakeup,ListAgents,ReportFindings";
+    assert!(!args.iter().any(|a| a == left_out));
+    assert!(Claude::new(launch("default")).command().get_args().any(|a| a == left_out), "a main chat has the others");
+
+    let mut codex = Codex::new(side("full-access"));
+    codex.start();
+    codex.outgoing();
+    hear(&mut codex, json!({ "id": 1, "result": {} }));
+    let start = said(&mut codex).into_iter().find(|m| m["method"] == "thread/start").unwrap();
+    assert_eq!((&start["params"]["sandbox"], &start["params"]["approvalPolicy"]), (&json!("read-only"), &json!("never")));
+    hear(&mut codex, json!({ "id": start["id"], "result": { "thread": { "id": "t1" } } }));
+    codex.send(&prompt("How far?"));
+    assert_eq!(said(&mut codex)[0]["params"]["sandboxPolicy"], json!({ "type": "readOnly" }));
+
+    let command = OpenCode::new(side("allow")).command();
+    let config = command.get_envs().find(|(name, _)| *name == "OPENCODE_CONFIG_CONTENT").unwrap().1.unwrap().to_string_lossy().into_owned();
+    let config: Value = serde_json::from_str(&config).unwrap();
+    assert_eq!((&config["permission"]["edit"], &config["permission"]["bash"]), (&json!("deny"), &json!("deny")));
+}
+
+#[test]
+fn every_agent_tells_its_to_do_list() {
+    let list = |done: Option<ToolStatus>| vec![Event::Plan(vec![
+        Point { text: "Write the parser".into(), status: Some(ToolStatus::Done) },
+        Point { text: "Test it".into(), status: done },
+    ])];
+    let mut codex = open_codex("ask");
+    let told = json!({ "method": "turn/plan/updated", "params": { "threadId": "t1", "turnId": "u1", "plan": [
+        { "step": "Write the parser", "status": "completed" }, { "step": "Test it", "status": "inProgress" }] } });
+    assert_eq!(hear(&mut codex, told), list(Some(ToolStatus::Running)));
+
+    let mut opencode = open_opencode(Settings::default());
+    let told = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1", "update": { "sessionUpdate": "plan", "entries": [
+        { "content": "Write the parser", "priority": "high", "status": "completed" }, { "content": "Test it", "priority": "low", "status": "pending" }] } } });
+    assert_eq!(hear(&mut opencode, told), list(None));
+
+    let mut claude = Claude::new(launch("default"));
+    let step = |id: &str, name: &str, input: Value| json!({ "type": "assistant", "message": { "id": "m", "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] } });
+    let result = |id: &str, said: &str| json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": said }] } });
+    let todos = json!({ "todos": [{ "content": "Write the parser", "status": "completed" }, { "content": "Test it", "status": "in_progress" }] });
+    assert_eq!(hear(&mut claude, step("a", "TodoWrite", todos))[..1], list(Some(ToolStatus::Running))[..]);
+
+    let mut claude = Claude::new(launch("default"));
+    for (id, text) in [("1", "Write the parser"), ("2", "Test it")] {
+        hear(&mut claude, step(id, "TaskCreate", json!({ "subject": text, "description": "" })));
+        hear(&mut claude, result(id, &format!("Task #{id} created successfully: {text}")));
+    }
+    assert_eq!(hear(&mut claude, step("c", "TaskUpdate", json!({ "taskId": "1", "status": "completed" })))[..1], list(None)[..]);
 }
 
 fn choice(id: &str, current: &str, all: &[&str]) -> Value {
@@ -708,4 +769,26 @@ fn the_output_of_a_command_that_worked_is_told_by_each_agent() {
     let update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "kind": "execute", "status": "completed", "rawInput": { "command": "cargo test" },
         "content": [{ "type": "content", "content": { "type": "text", "text": "212 passed" } }] });
     assert_eq!(output(&hear(&mut opencode, json!({ "method": "session/update", "params": { "sessionId": "s1", "update": update } }))).as_deref(), Some("212 passed"));
+}
+
+#[test]
+fn each_agent_says_when_it_shortened_the_conversation() {
+    let mut claude = Claude::new(launch("default"));
+    let told = json!({ "type": "system", "subtype": "compact_boundary", "compact_metadata": { "trigger": "auto", "pre_tokens": 150_000 } });
+    assert_eq!(hear(&mut claude, told), [Event::Shortened]);
+
+    let mut codex = open_codex("ask");
+    let item = |thread: &str| json!({ "method": "item/completed", "params": { "threadId": thread, "turnId": "u1", "item": { "type": "contextCompaction", "id": "c" } } });
+    assert_eq!(hear(&mut codex, item("t1")), [Event::Shortened]);
+    assert_eq!(hear(&mut codex, item("a helper of Codex")), []);
+
+    let update = |method: &str, update: Value| json!({ "method": method, "params": { "sessionId": if method.starts_with('_') { "g" } else { "s" }, "update": update } });
+    let mut opencode = open_opencode(Settings::default());
+    assert_eq!(hear(&mut opencode, update("session/update", json!({ "sessionUpdate": "compaction_update", "compactionId": "c", "status": "in_progress" }))), []);
+    assert_eq!(hear(&mut opencode, update("session/update", json!({ "sessionUpdate": "compaction_update", "compactionId": "c", "status": "completed" }))), [Event::Shortened]);
+    let marker = json!({ "sessionUpdate": "session_info_update", "_meta": { "opencode/compaction": { "status": "completed", "messageId": "m", "reason": "auto" } } });
+    assert_eq!(hear(&mut opencode, update("session/update", marker)), [Event::Shortened]);
+
+    let mut grok = open_grok(Settings::default(), None).0;
+    assert_eq!(hear(&mut grok, update("_x.ai/session/update", json!({ "sessionUpdate": "auto_compact_completed", "tokens_after": 9000 }))), [Event::Shortened]);
 }

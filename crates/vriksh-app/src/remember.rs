@@ -2,7 +2,7 @@
 
 use crate::tab::{now, Tab};
 use std::path::Path;
-use vriksh_core::everywhere::{is_private, Everywhere, Kept, Saved, PROJECTS};
+use vriksh_core::everywhere::{is_private, Everywhere, Kept, Saved, ABOUT, PROJECTS};
 use vriksh_core::memory::{take_back, Notes};
 use vriksh_core::store::{folder_key, Store};
 
@@ -15,6 +15,11 @@ impl Tab {
     /// The memory, if this chat's project is not kept out of it.
     pub(crate) fn remembers(&self) -> Option<&Everywhere> {
         self.memory.as_deref().filter(|memory| !self.chat.project.is_empty() && !memory.is_kept_out(&self.chat.project))
+    }
+
+    /// Whether agents may look things up here. A project that is kept out neither gives nor takes.
+    pub(crate) fn may_recall(&self) -> bool {
+        if self.chat.project.is_empty() { self.memory.is_some() } else { self.remembers().is_some() }
     }
 
     /// Takes the parts that are for all projects out of an agent's notes.
@@ -81,6 +86,9 @@ impl Tab {
                 Ok(saved) => {
                     self.keep(store.drop_kept(id));
                     if let Some(saved) = saved {
+                        for change in saved.changes.iter().filter(|change| change.file == ABOUT) {
+                            self.wrote(store, |rules| rules.wrote_about(&change.lines().1));
+                        }
                         self.tell_saved(store, &memory, saved);
                     }
                 }

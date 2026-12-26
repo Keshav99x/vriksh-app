@@ -13,8 +13,8 @@ use std::process::Command;
 
 pub const MODES: &[Mode] = &[
     mode("read-only", "Read only", "Looks at files, asks before anything else"),
-    mode("ask", "Ask", "Changes files in the project, asks before going outside it or online"),
-    mode("auto", "Auto review", "Like Ask, but Codex reviews most requests itself"),
+    mode("ask", "Edits project files", "Changes files in the project without asking, asks before going outside it or online"),
+    mode("auto", "Auto review", "Changes files in the project without asking, and Codex reviews most other requests itself"),
     Mode {
         id: "full-access",
         label: "Full access",
@@ -162,8 +162,13 @@ impl Codex {
         self.out.push(message.to_string());
     }
 
+    /// One beside another chat cannot change anything, so it need not ask either.
+    fn policy(&self) -> (&'static str, &'static str, &'static str) {
+        if self.launch.side { ("never", "user", "read-only") } else { policy(&self.launch.settings.mode) }
+    }
+
     fn open_thread(&mut self) {
-        let (approval, reviewer, sandbox) = policy(&self.launch.settings.mode);
+        let (approval, reviewer, sandbox) = self.policy();
         let mut params = json!({
             "cwd": self.launch.project,
             "approvalPolicy": approval,
@@ -200,7 +205,7 @@ impl Codex {
     fn start_turn(&mut self, thread: &str, prompt: &Prompt) {
         let mut input = vec![json!({ "type": "text", "text": prompt.text })];
         input.extend(prompt.images.iter().map(|path| json!({ "type": "localImage", "path": path })));
-        let (approval, reviewer, sandbox) = policy(&self.launch.settings.mode);
+        let (approval, reviewer, sandbox) = self.policy();
         let sandbox = match sandbox {
             "read-only" => json!({ "type": "readOnly" }),
             "danger-full-access" => json!({ "type": "dangerFullAccess" }),
@@ -444,6 +449,10 @@ impl Codex {
             "item/reasoning/summaryTextDelta" => {
                 vec![Event::Thinking { item: item(), delta: delta() }]
             }
+            "turn/plan/updated" => vec![Event::Plan(array(&params["plan"]).iter().map(|p| point(text(p, "step"), &text(p, "status"))).collect())],
+            // Older versions tell it in a message of its own.
+            "item/completed" if params["item"]["type"] == "contextCompaction" => vec![Event::Shortened],
+            "thread/compacted" => vec![Event::Shortened],
             "item/started" => show(&params["item"], false),
             "item/completed" => show(&params["item"], true),
             "account/rateLimits/updated" => vec![Event::Usage(usage(&params["rateLimits"]))],

@@ -25,6 +25,9 @@ fn back_up(db: &Connection, file: &Path, name: &str) -> Result<()> {
     std::fs::rename(&unfinished, &copy).map_err(failed)
 }
 
+/// A side chat goes with the chat it is beside.
+const ITS_SIDE_CHATS: &str = "DELETE FROM chats WHERE id IN (SELECT chat FROM side_chats WHERE main = ?1)";
+
 /// How many of these copies stay. Those that the user or an older version made are never touched.
 const KEPT_FOR_UPDATES: usize = 5;
 
@@ -181,6 +184,10 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS chat_calls (
                 chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE,
                 calls TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS side_chats (
+                chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE,
+                main INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS browsing_chats (chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS added_servers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, about TEXT NOT NULL);
@@ -352,9 +359,9 @@ impl Store {
         Ok(())
     }
 
-    /// All chats, the last used first. A chat of an agent this version does not know is left out.
+    /// All chats, the last used first. A chat of an agent this version does not know is left out, and so are side chats.
     pub fn chats(&self) -> Result<Vec<Chat>> {
-        let mut query = self.db.prepare("SELECT * FROM chats ORDER BY changed DESC, id DESC")?;
+        let mut query = self.db.prepare("SELECT * FROM chats WHERE id NOT IN (SELECT chat FROM side_chats) ORDER BY changed DESC, id DESC")?;
         let chats = query.query_map([], read_chat)?.collect::<Result<Vec<_>>>()?;
         Ok(chats.into_iter().flatten().collect())
     }
@@ -363,8 +370,9 @@ impl Store {
     pub fn history(&self, term: &str) -> Result<Vec<i64>> {
         let mut query = self.db.prepare(
             "SELECT id FROM chats
-             WHERE ?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(project), lower(?1))
-             OR EXISTS (SELECT 1 FROM messages WHERE chat = chats.id AND instr(lower(text), lower(?1)))
+             WHERE id NOT IN (SELECT chat FROM side_chats)
+             AND (?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(project), lower(?1))
+             OR EXISTS (SELECT 1 FROM messages WHERE chat = chats.id AND instr(lower(text), lower(?1))))
              ORDER BY changed DESC, id DESC")?;
         let rows = query.query_map([term], |r| r.get(0))?;
         rows.collect()
@@ -379,6 +387,19 @@ impl Store {
     pub fn chat(&self, id: i64) -> Result<Option<Chat>> {
         let mut query = self.db.prepare("SELECT * FROM chats WHERE id = ?1")?;
         Ok(query.query_row([id], read_chat).optional()?.flatten())
+    }
+
+    /// Saves a new side chat beside the chat `main`, which had none.
+    pub fn add_side_chat(&self, main: i64, chat: &Chat) -> Result<i64> {
+        let id = self.add_chat(chat)?;
+        self.db.execute("INSERT INTO side_chats (chat, main) VALUES (?1, ?2)", [id, main])?;
+        Ok(id)
+    }
+
+    /// The side chat of the chat `main`, if it has one.
+    pub fn side_chat(&self, main: i64) -> Result<Option<Chat>> {
+        let mut query = self.db.prepare("SELECT chats.* FROM chats JOIN side_chats ON chat = id WHERE main = ?1 ORDER BY id DESC LIMIT 1")?;
+        Ok(query.query_row([main], read_chat).optional()?.flatten())
     }
 
     /// How this chat's agent may ask other agents, if the user chose.
@@ -552,6 +573,9 @@ impl Store {
     /// could not be shown is never taken for an empty one.
     pub fn delete_if_empty(&self, id: i64) -> Result<bool> {
         let gone = self.db.execute("DELETE FROM chats WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM messages WHERE chat = ?1)", [id])?;
+        if gone > 0 {
+            self.db.execute(ITS_SIDE_CHATS, [id])?;
+        }
         Ok(gone > 0)
     }
 
@@ -560,6 +584,9 @@ impl Store {
         let write = self.db.unchecked_transaction()?;
         write.execute("DELETE FROM waiting_notes WHERE project = ?1", [format!("{}{id}", crate::everywhere::STANDALONE_QUEUE)])?;
         write.execute("DELETE FROM settings WHERE name = ?1", [format!("turn {id}")])?;
+        write.execute("DELETE FROM settings WHERE name IN (SELECT 'turn ' || chat FROM side_chats WHERE main = ?1)", [id])?;
+        write.execute(ITS_SIDE_CHATS, [id])?;
+        write.execute("DELETE FROM settings WHERE name = ?1", [format!("told {id}")])?;
         write.execute("DELETE FROM chats WHERE id = ?1", [id])?;
         write.commit()
     }

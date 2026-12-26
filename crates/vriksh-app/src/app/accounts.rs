@@ -94,7 +94,7 @@ impl VrikshApp {
         // Its own window shows the sign-in. When that is closed, the program says who is signed in now.
         match programs.of(&account).map(|cli| (cli.sign_in(), cli)) {
             Ok((Ok(mut window), cli)) => {
-                self.tabs.iter_mut().filter(|t| t.chat.account == id && !t.busy).for_each(Tab::disconnect);
+                self.everyone().filter(|t| t.chat.account == id && !t.busy).for_each(Tab::disconnect);
                 self.windows_open.insert(account.id.clone());
                 let (sender, own) = (self.sender.clone(), account.id.clone());
                 self.ask_cli(account.id, move || {
@@ -123,7 +123,7 @@ impl VrikshApp {
         }
         let Ok(cli) = programs.of(&account) else { return };
         // They start again with the next message, and then see that nobody is signed in.
-        self.tabs.iter_mut().filter(|t| t.chat.account == id).for_each(Tab::disconnect);
+        self.everyone().filter(|t| t.chat.account == id).for_each(Tab::disconnect);
         self.known.remove(id);
         self.ask_cli(account.id, move || {
             cli.sign_out();
@@ -132,7 +132,7 @@ impl VrikshApp {
     }
 
     pub(super) fn account_works(&self, id: &str) -> bool {
-        self.tabs.iter().any(|t| t.uses(id))
+        self.tabs.iter().chain(self.sides.values()).any(|t| t.uses(id))
     }
 
     pub(super) fn tell_problem(&mut self, problem: String) {

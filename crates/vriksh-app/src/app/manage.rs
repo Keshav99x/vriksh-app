@@ -63,7 +63,7 @@ impl VrikshApp {
         let changed = self.store.set_leaves_out(id, on);
         // They start again with the next message, and with the new choice.
         self.desks.remove(id);
-        self.tabs.iter_mut().filter(|t| t.chat.account == id && !t.signing_in).for_each(Tab::disconnect);
+        self.everyone().filter(|t| t.chat.account == id && !t.signing_in).for_each(Tab::disconnect);
         self.changed_list(changed);
         self.connect();
     }
@@ -89,7 +89,7 @@ impl VrikshApp {
     fn signs_in(&self, id: &str) -> bool {
         self.windows_open.contains(id)
             || self.desks.get(id).is_some_and(|d| d.tab.signing_in)
-            || self.tabs.iter().any(|t| t.chat.account == id && t.signing_in)
+            || self.tabs.iter().chain(self.sides.values()).any(|t| t.chat.account == id && t.signing_in)
     }
 
     /// What is deleted and what stays, before it happens.
@@ -113,7 +113,7 @@ impl VrikshApp {
         }
         let Some(account) = self.store.accounts.get(id) else { return };
         self.desks.remove(id);
-        self.tabs.iter_mut().filter(|t| t.chat.account == id).for_each(Tab::disconnect);
+        self.everyone().filter(|t| t.chat.account == id).for_each(Tab::disconnect);
         // Only a folder that this app made for this agent, and never a usual one.
         let own = account.folder.as_deref().filter(|f| *f == format!("accounts/{id}"));
         let Some(home) = own.and_then(|f| self.programs.data.as_ref().map(|data| data.join(f))) else {
@@ -143,13 +143,16 @@ impl VrikshApp {
         let _ = self.store.forget_limits(id);
         self.unclear.remove(id);
         self.tell_agents();
+        // A side chat goes on with an agent that is there.
+        let gone: Vec<i64> = self.sides.iter().filter(|(_, side)| side.chat.account == id).map(|(main, _)| *main).collect();
+        gone.into_iter().for_each(|main| self.end_side(main));
         // Chats without a message yet have nothing to keep of it.
         let next = self.store.accounts.all().into_iter().next();
         let empty: Vec<i64> = self.tabs.iter().filter(|t| t.chat.account == id && !t.started()).map(|t| t.chat.id).collect();
         for chat in empty {
             let Some(at) = self.tabs.iter().position(|t| t.chat.id == chat) else { continue };
             match &next {
-                Some(next) => self.switch_agent(at, &next.id),
+                Some(next) => self.switch_agent(at, &next.id, false),
                 None if self.tabs[at].draft.trim().is_empty() => self.close_tab(chat),
                 None => {}
             }

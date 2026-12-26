@@ -97,5 +97,19 @@ fn main() {
         h.hover_at(egui::pos2(size[0] / 2.0, 200.0));
         h.run_steps(16);
         shot(&mut h, "stopped");
+        std::fs::write(project.join("project.md"), "<!-- vriksh:instructions -->\n- One shot for each line\n<!-- /vriksh:instructions -->\n<!-- vriksh:limits -->\n- No people in the film\n<!-- /vriksh:limits -->\n").unwrap();
+        h.get_by_label("Agent").click();
+        h.run_steps(6);
+        h.get_by_label("Codex").click();
+        h.run_steps(6);
+        h.get_by_label("Codex 1").click();
+        h.run_steps(16);
+        shot(&mut h, "switched");
+        h.get_by_label_contains("Hands over about").click();
+        h.run_steps(16);
+        shot(&mut h, "handed-over");
+        h.get_by_label("Approvals").click();
+        h.run_steps(12);
+        shot(&mut h, "approvals");
     }
 }

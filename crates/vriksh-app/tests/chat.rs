@@ -566,8 +566,10 @@ fn a_reply_that_was_cut_off_shows_where_it_stopped() {
         let (store, mut tab) = chat(folder.path());
         exchange(&store, &mut tab, "Build it", &steps, outcome);
         let said = tab.handover();
-        assert!(said.contains("Step four.") && !said.contains("Step one."), "{said}");
-        assert_eq!(said.contains("Step two.") && said.contains("Step three."), outcome != Outcome::Finished, "{outcome:?}: {said}");
+        assert!(said.contains("Step four."), "{said}");
+        for early in &steps[..3] {
+            assert_eq!(said.contains(early), outcome != Outcome::Finished, "{outcome:?}: {said}");
+        }
     }
     // The program went away after a step.
     let (store, mut tab) = chat(folder.path());
@@ -577,6 +579,63 @@ fn a_reply_that_was_cut_off_shows_where_it_stopped() {
     }
     tab.apply(&store, step("Run a command", "npm run build", ToolStatus::Running));
     assert!(tab.handover().contains("Step two."));
+}
+
+/// Two agents in a row reach their limits. The third gets all that both said and did, also after a restart.
+#[test]
+fn all_of_a_reply_that_ended_at_a_limit_goes_to_the_next_agent() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab) = chat(folder.path());
+    exchange(&store, &mut tab, "Hello", &["I greet you.", "Hello."], Outcome::Finished);
+    let limit = || Event::LimitReached { message: "The limit is reached".into(), resets_at: None };
+    tab.sent(&store, "Build it".into());
+    for n in 0..9 {
+        tab.apply(&store, text(&format!("w{n}"), &format!("Finding {n}. {}", "It is long. ".repeat(40))));
+        tab.apply(&store, step("Read a file", &format!("part-{n}.txt"), ToolStatus::Done));
+    }
+    tab.apply(&store, limit());
+    tab.apply(&store, ended(Outcome::Failed));
+    assert!(tab.messages.last().unwrap().text.contains("could not finish this reply. It reached its limit."));
+    let switched = |tab: &Tab, line: &str| {
+        store.add_message(tab.chat.id, Role::Note, line, &[]).unwrap();
+        Tab::open(&store, tab.chat.clone())
+    };
+    let mut tab = switched(&tab, "Switched from Claude Code to Codex 2");
+    let all = |said: &str| (0..9).all(|n| said.contains(&format!("Finding {n}.")) && said.contains(&format!("Step: Read a file: part-{n}.txt")));
+    assert!(all(&tab.handover()), "{}", tab.handover());
+    tab.sent(&store, "Go on".into());
+    tab.apply(&store, text("next", "I begin with part 9."));
+    tab.apply(&store, limit());
+    tab.apply(&store, ended(Outcome::Failed));
+    let mut tab = switched(&tab, "Switched from Codex 2 to Codex 1");
+    let said = tab.handover();
+    assert!(all(&said) && said.contains("Codex 2: I begin with part 9.") && said.contains("Claude Code: Finding 0.") && !said.contains("I greet you."), "{said}");
+    assert!(said.find("Finding 3.") < said.find("part-3.txt") && said.find("part-3.txt") < said.find("Finding 4."), "in their order");
+    // Once somebody has finished it, its end is enough.
+    exchange(&store, &mut tab, "Go on", &["All nine parts are done."], Outcome::Finished);
+    assert!(!all(&tab.handover()) && tab.handover().len() < 3000, "{}", tab.handover());
+}
+
+#[test]
+fn a_limit_before_the_first_word_leaves_no_line() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab) = chat(folder.path());
+    tab.sent(&store, "Build it".into());
+    tab.apply(&store, Event::LimitReached { message: "The limit is reached".into(), resets_at: None });
+    tab.apply(&store, ended(Outcome::Failed));
+    assert_eq!(texts(&tab), ["Build it"]);
+}
+
+/// What does not fit is named, never dropped in silence.
+#[test]
+fn a_huge_reply_that_was_cut_off_says_what_is_left_out() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab) = chat(folder.path());
+    let parts: Vec<String> = (0..20).map(|n| format!("Part {n}: {}", "words ".repeat(1000))).collect();
+    exchange(&store, &mut tab, "Build it", &parts.iter().map(String::as_str).collect::<Vec<_>>(), Outcome::Stopped);
+    let said = tab.handover();
+    assert!(said.contains("Part 19: ") && said.contains("Part 11: ") && !said.contains("Part 10: "), "{}", said.len());
+    assert!(said.contains("Left out here, because it is very long: 11 older texts, #2 to #12.") && said.len() < 62_000, "{}", said.len());
 }
 
 /// The request that is sent now comes last, and only once, also when it was sent before and nobody answered.
@@ -694,4 +753,75 @@ fn notes_that_did_not_come_are_asked_for_once_with_the_next_message() {
     tab.apply(&store, text("c", "I will use"));
     tab.apply(&store, ended(Outcome::Stopped));
     assert!(say(&mut tab, "Six").contains(ASK));
+}
+
+/// A second chat in the same project, with its own agent.
+fn second_chat(store: &Store, project: &std::path::Path) -> Tab {
+    let mut chat = Chat {
+        id: 0, title: "Second".into(), project: project.display().to_string(), agent: AgentKind::Codex,
+        account: "codex-1".into(), model: None, effort: None, mode: "ask".into(), conversation: None, open: true,
+    };
+    chat.id = store.add_chat(&chat).unwrap();
+    Tab::open(store, chat)
+}
+
+/// The chat after Vriksh was closed and opened. The last words of the old agent do not count as those of the new one.
+fn again(store: &Store, mut tab: Tab) -> Tab {
+    tab.end(store);
+    let mut tab = Tab::open(store, store.chat(tab.chat.id).unwrap().unwrap());
+    (0..9).for_each(|_| tab.disconnect());
+    tab
+}
+
+#[test]
+fn an_open_chat_learns_a_decision_of_another_one_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab, programs, tell, news) = with_agent(folder.path());
+    let say = |tab: &mut Tab, words: &str| {
+        tab.draft = words.into();
+        assert!(tab.send(&store, &programs, &tell));
+        until_done(&store, tab, &programs, &tell, &news)
+    };
+    say(&mut tab, "One");
+    let mut other = second_chat(&store, folder.path());
+    turn(&store, &mut other, "Use PostgreSQL", r#"{"why": "decision", "decisions": ["Use PostgreSQL"], "chat": {"todo": ["Write the tests"]}}"#, || {});
+    let said = say(&mut tab, "Two");
+    assert!(said.contains("Important decisions:\n- Use PostgreSQL]") && !said.contains("Write the tests"), "{said}");
+    assert!(!say(&mut tab, "Three").contains("Vriksh"), "it is told once");
+    // Also after a restart, and what the agent wrote itself is no news to it.
+    turn(&store, &mut tab, "Short words", r#"{"why": "decision", "instructions": ["Short words"]}"#, || {});
+    let mut tab = again(&store, tab);
+    let said = say(&mut tab, "Four");
+    assert!(!said.contains("PostgreSQL") && !said.contains("Short words"), "{said}");
+    // The user takes it back in the other chat.
+    let at = other.messages.iter().position(|m| m.page.is_some()).unwrap();
+    other.undo_saved(&store, at);
+    let said = say(&mut tab, "Five");
+    assert!(said.contains("No longer holds:\n- Use PostgreSQL]"), "{said}");
+}
+
+#[test]
+fn rules_come_again_after_the_agent_shortened_the_conversation() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("project.md"), "<!-- vriksh:limits -->\n- Never touch art/\n<!-- /vriksh:limits -->\n").unwrap();
+    let (store, mut tab, programs, tell, news) = with_agent(folder.path());
+    let given = || std::fs::read_to_string(folder.path().join("given.txt")).unwrap().matches("- Never touch art/").count();
+    std::fs::write(folder.path().join("given.txt"), "").unwrap();
+    let say = |tab: &mut Tab, words: &str| {
+        tab.draft = words.into();
+        assert!(tab.send(&store, &programs, &tell));
+        until_done(&store, tab, &programs, &tell, &news);
+        given()
+    };
+    assert_eq!((say(&mut tab, "One"), say(&mut tab, "Two")), (1, 1));
+    tab.apply(&store, Event::Shortened);
+    // Vriksh may be closed before the next message.
+    let mut tab = again(&store, tab);
+    assert_eq!((say(&mut tab, "Three"), say(&mut tab, "Four")), (2, 2));
+    // It happens at the beginning of a turn too, before the first word: what came with that message may be gone.
+    tab.sent(&store, "Five".into());
+    tab.apply(&store, Event::Shortened);
+    tab.apply(&store, text("m", "Fine."));
+    tab.apply(&store, ended(Outcome::Finished));
+    assert_eq!((say(&mut tab, "Six"), say(&mut tab, "/compact"), say(&mut tab, "Seven")), (3, 3, 4));
 }

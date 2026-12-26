@@ -13,7 +13,8 @@ impl VrikshApp {
             let dropped: Vec<PathBuf> = i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect();
             (pasted, dropped)
         });
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let side = self.writes_beside(ctx).and_then(|main| self.sides.get_mut(&main));
+        let Some(tab) = side.or(self.tabs.get_mut(self.active)) else { return };
         for picture in pasted {
             match png(&picture) {
                 Some(bytes) => add_picture(tab, &self.programs, &bytes),

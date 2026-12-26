@@ -149,7 +149,7 @@ impl VrikshApp {
         }
         if let Some(memory) = &self.memory {
             let mut out = memory.is_kept_out(&project.primary);
-            let about = "Nothing about this project is written to the memory of all projects, and agents of other projects find nothing about it. Its own project.md stays.";
+            let about = "Nothing about this project is written to the memory of all projects, and agents of other projects find nothing about it. Its own agents look up nothing from there. Its project.md and your rules in about-me.md stay.";
             if inside(ui, |ui| hint(look::switch(ui, &mut out, "Keep out of Vriksh's memory"), about)).clicked() {
                 self.acts.push(Act::KeepOut(project.primary.clone(), out));
             }

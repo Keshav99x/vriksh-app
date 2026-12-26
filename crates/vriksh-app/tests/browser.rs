@@ -65,10 +65,17 @@ fn click(h: &mut Window, label: &str) {
     h.run_steps(4);
 }
 
+/// The address above the page. The chat at the left names the same one in the steps of its agent.
+fn in_the_bar(h: &Window, address: &str) {
+    let page = h.get_by_label("The page").rect();
+    assert!(h.query_all_by_label(address).any(|a| a.rect().left() > page.left() && a.rect().bottom() < page.top()), "{address}");
+}
+
 fn send(h: &mut Window, text: &str) {
     app(h).tabs[0].draft = text.into();
     h.run_steps(3);
-    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    // The side chat beside it has one too.
+    h.get_all_by_role(egui::Role::MultilineTextInput).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().focus();
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
@@ -177,10 +184,10 @@ fn all_tabs_can_be_seen_and_used() {
         assert_eq!(said.contains("Tabs: 1"), site != "seeds", "{said}");
     }
     click(&mut h, "Open the browser picture");
-    h.get_by_label("https://vercel.invalid/");
+    in_the_bar(&h, "https://vercel.invalid/");
     click(&mut h, "Tab 2: Github");
     wait(&mut h, "the other tab", |a| a.browsing.pages[&a.tabs[0].chat.id].seen == 1);
-    h.get_by_label("https://github.invalid/");
+    in_the_bar(&h, "https://github.invalid/");
     assert!(h.query_by_label("Close tab 1").is_none() && h.query_by_label("New browser tab").is_none(), "only for who has taken over");
     // The agent is still in its own.
     click(&mut h, "Take over");
@@ -191,7 +198,7 @@ fn all_tabs_can_be_seen_and_used() {
     click(&mut h, "Tab 1: Github");
     click(&mut h, "Give back");
     // The agent goes on in the tab where the user was.
-    click(&mut h, "Back to the chat");
+    click(&mut h, "Side chat");
     send(&mut h, r#"browse browser {"do":"tabs"}"#);
     let said = finished(&mut h);
     assert!(said.contains("1. Github https://github.invalid/ (open)"), "{said}");
@@ -217,7 +224,7 @@ fn the_page_has_the_size_of_its_place() {
     let size: Vec<f32> = last().split(' ').map(|n| n.parse().unwrap()).collect();
     // Less than 1024 points wide, so the page is drawn with smaller points, and still with each pixel of the screen.
     assert!(size[0] == 1024. && (size[0] * size[2] - page.width()).abs() < 1.5 && (size[1] * size[2] - page.height()).abs() < 1.5, "{size:?} {page:?}");
-    h.set_size(egui::vec2(1700., 900.));
+    h.set_size(egui::vec2(2500., 900.));
     // The new picture takes the stand-in a moment.
     for _ in 0..10 {
         settle(&mut h);
@@ -264,7 +271,7 @@ fn the_user_takes_over_and_gives_back() {
     send(&mut h, SHOP);
     finished(&mut h);
     click(&mut h, "Open the browser picture");
-    h.get_by_label("https://seeds.invalid/shop");
+    in_the_bar(&h, "https://seeds.invalid/shop");
     let middle = h.get_by_label("The page").rect().center();
     let press = |h: &mut Window| {
         h.hover_at(middle);
@@ -298,7 +305,7 @@ fn the_user_takes_over_and_gives_back() {
     click(&mut h, "Give back");
     assert!(app(&mut h).browsing.taken.is_none());
     click(&mut h, "Take over");
-    click(&mut h, "Back to the chat");
+    click(&mut h, "Side chat");
     let a = app(&mut h);
     assert!(a.browsing.taken.is_none() && a.browsing.big.is_none(), "closing the picture gives back");
     click(&mut h, "Open the browser picture");
