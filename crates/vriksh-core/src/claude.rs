@@ -196,7 +196,9 @@ impl Claude {
                     detail
                 };
                 let status = if failed { ToolStatus::Failed } else { ToolStatus::Done };
+                let said = if failed || title != "Run a command" { None } else { output(&item, &blocks_text(&block["content"])) };
                 events.push(Event::Tool { item, title, detail, status });
+                events.extend(said);
             }
         }
         events

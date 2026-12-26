@@ -143,8 +143,8 @@ fn documents(project: &Path) -> Vec<Found> {
         }
         let Ok(inside) = entry.path().strip_prefix(project) else { continue };
         let name = inside.to_string_lossy().replace('\\', "/");
-        // Agents read project.md itself.
-        if looks_secret(&name) || name.eq_ignore_ascii_case(crate::memory::FILE) {
+        // Agents get both from Vriksh.
+        if looks_secret(&name) || [crate::memory::FILE, crate::memory::CONTEXT].iter().any(|own| name.eq_ignore_ascii_case(own)) {
             continue;
         }
         let changed = about.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |t| t.as_millis() as i64);

@@ -101,7 +101,7 @@ fn write(h: &mut Window, text: &str) {
 }
 
 #[test]
-fn signs_in_without_a_folder_and_never_opens_a_chat_there() {
+fn signs_in_and_sends_a_standalone_chat() {
     let data = tempfile::tempdir().unwrap();
     let mut h = open(data.path());
     pick(&mut h, "Codex 2");
@@ -126,11 +126,11 @@ fn signs_in_without_a_folder_and_never_opens_a_chat_there() {
     wait(&mut h, "the end of the sign-in", |a| !a.tabs[0].signing_in);
     assert_eq!(app(&mut h).tabs[0].account, Some((true, "two@example.invalid (plus)".into())));
 
-    // Nothing is sent without a folder, and the text stays.
     write(&mut h, "hello");
-    assert_eq!(app(&mut h).tabs[0].draft, "hello");
+    wait(&mut h, "the standalone reply", |a| a.tabs[0].messages.iter().any(|m| m.text == "hi"));
+    assert!(app(&mut h).tabs[0].chat.project.is_empty());
     let seen = seen(&home(data.path(), "codex-2"));
-    assert!(!seen.contains("thread/") && !seen.contains("turn/"), "{seen}");
+    assert!(seen.contains("thread/start") && seen.contains("turn/start"), "{seen}");
     // The link is not kept anywhere.
     drop(h);
     for file in ["chats.db", "chats.db-wal"] {
@@ -290,11 +290,12 @@ fn notes_are_kept_until_the_folder_works() {
     click(&mut h, "Try again");
     assert!(app(&mut h).tabs[0].unsaved.is_none());
     assert!(app(&mut h).tabs[0].messages.iter().any(|m| m.text == "Saved as a recipe: Blue"));
-    let page = fs::read_to_string(project.join(memory::FILE)).unwrap();
-    assert_eq!(page.matches("Blue title").count(), 1);
+    let both = || [memory::FILE, memory::CONTEXT].map(|name| fs::read_to_string(project.join(name)).unwrap());
+    let page = both();
+    assert_eq!(page.concat().matches("Blue title").count(), 1);
     assert_eq!(fs::read_dir(project.join(memory::RECIPES)).unwrap().count(), 1, "no recipe is left from the failed tries");
     click(&mut h, "New tab");
-    assert_eq!(fs::read_to_string(project.join(memory::FILE)).unwrap(), page, "nothing is written twice");
+    assert_eq!(both(), page, "nothing is written twice");
 }
 
 /// Whoever allowed Vriksh in Windows Security comes back to the window, and need not press or send anything.
@@ -431,9 +432,31 @@ fn closing_the_card_about_the_notes_keeps_a_reminder() {
     app(&mut h).tabs[0].unsaved = Some("The file is locked.".into());
     h.run_steps(3);
     h.get_by_label("The file is locked.");
-    click(&mut h, "Close this warning");
+    let notes_y = h.get_by_label("Chat notes are not up to date").rect().center().y;
+    h.get_all_by_label("Close this warning").min_by(|a, b| {
+        (a.rect().center().y - notes_y).abs().total_cmp(&(b.rect().center().y - notes_y).abs())
+    }).unwrap().click();
+    h.run_steps(3);
     assert!(h.query_by_label("The file is locked.").is_none());
     assert!(app(&mut h).tabs[0].unsaved.is_some(), "the notes still wait");
-    click(&mut h, "project.md is not up to date");
+    click(&mut h, "Chat notes are not up to date");
     h.get_by_label("The file is locked.");
+}
+
+/// Whoever runs the tests from inside Codex has its real folder in `CODEX_HOME`.
+#[test]
+fn the_stand_ins_never_touch_a_real_account() {
+    let work = tempfile::tempdir().unwrap();
+    let real = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a real account");
+    let _ = fs::remove_dir_all(&real);
+    fs::create_dir_all(&real).unwrap();
+    fs::write(real.join("account.txt"), "me@example.invalid").unwrap();
+    for (program, name, args) in [(env!("CARGO_BIN_EXE_fake-codex"), "CODEX_HOME", &["app-server"][..]), (env!("CARGO_BIN_EXE_fake-agent"), "CLAUDE_CONFIG_DIR", &["auth", "logout"]), (env!("CARGO_BIN_EXE_fake-grok"), "GROK_HOME", &["logout"])] {
+        let mut child = std::process::Command::new(program).args(args).current_dir(work.path()).env(name, &real)
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"{\"id\": 1, \"method\": \"account/logout\"}\n").unwrap();
+        child.wait().unwrap();
+        let left: Vec<_> = fs::read_dir(&real).unwrap().map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(left, ["account.txt"], "{name}");
+    }
 }

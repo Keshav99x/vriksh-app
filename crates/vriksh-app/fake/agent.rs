@@ -57,8 +57,9 @@ fn beside(what: &str) -> Option<String> {
 /// Signing in and out, with `account.txt` in the account's folder. Without a folder somebody is signed in already.
 /// The test ends a sign-in by writing an address to `finish.txt`.
 fn auth(what: &str) {
-    let claude = std::env::var_os("CLAUDE_CONFIG_DIR");
-    let own = claude.clone().or(std::env::var_os("XDG_DATA_HOME")).map(std::path::PathBuf::from);
+    // One that is not from a test is the real folder of whoever runs the tests. It is never touched.
+    let given = |name| std::env::var_os(name).map(std::path::PathBuf::from).filter(|home| home.starts_with(std::env::temp_dir()));
+    let own = given("CLAUDE_CONFIG_DIR").or(given("XDG_DATA_HOME"));
     let who = own.as_ref().map_or(beside("account").or(Some("usual@example.invalid".to_owned())), |f| std::fs::read_to_string(f.join("account.txt")).ok());
     match (what, own) {
         ("status", _) => println!("{}", json!({ "loggedIn": who.is_some(), "email": who })),
@@ -79,6 +80,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
         return println!("{}", beside("version").unwrap_or("0.0.0".into()));
+    }
+    // As Vriksh itself, started again.
+    if args.len() == 1 {
+        return std::fs::write(std::env::current_exe().unwrap().with_extension("again"), "").unwrap();
     }
     // As a new version of Vriksh that starts, ends at once, or never shows a window.
     if args.get(1).is_some_and(|a| a == "--started") {
@@ -130,7 +135,9 @@ fn main() {
                     }
                     (Some(("browse", rest)), Some(config)) => {
                         let (tool, given) = rest.split_once(' ').unwrap();
-                        finish(&call(config, tool, serde_json::from_str(given).unwrap()))
+                        // Vriksh may add a request of its own after the input.
+                        let given = serde_json::Deserializer::from_str(given).into_iter().next().unwrap().unwrap();
+                        finish(&call(config, tool, given))
                     }
                     (Some(("find", rest)), Some(config)) => finish(&call(config, "search_documents", json!({ "question": rest }))),
                     (Some(("map", rest)), Some(config)) => finish(&call(config, "code_map", json!({ "name": rest }))),

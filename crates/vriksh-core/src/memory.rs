@@ -1,8 +1,10 @@
-//! `project.md`: what every agent should know about a project, whichever one is chosen.
+//! `project.md`: what every agent must know about a project, whichever one is chosen. An agent gets all of it, but of
+//! the chats only its own. `context.md`: everything else worth keeping, of which an agent gets what fits its task.
 //!
-//! The app writes only between its own markers. Everything else in the file is the user's.
+//! The app writes only between its own markers. Everything else in the files is the user's.
 
 use crate::agent::first_line;
+use crate::relevant::{self, Piece};
 use crate::trouble::{at, Trouble};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 pub const FILE: &str = "project.md";
+pub const CONTEXT: &str = "context.md";
 /// Where the app keeps what it makes for itself.
 const FOLDER: &str = ".vriksh";
 /// The same, from when the app was called CombiAgent.
@@ -28,17 +31,56 @@ struct Section {
     about: &'static str,
 }
 
-const SECTIONS: [Section; 9] = [
-    Section { key: "instructions", title: "Instructions", about: "What this project is for and the rules every agent follows." },
-    Section { key: "preferences", title: "Preferences", about: "How the user likes things done here." },
-    Section { key: "facts", title: "Key facts", about: "Goal, links, main results and choices. A line changes only when the same thing gets a new value." },
-    Section { key: "state", title: "Current state", about: "Where the work stands now, one line for each chat, newest first." },
-    Section { key: "changes", title: "Changes", about: "What was changed, newest first." },
-    Section { key: "worked", title: "What worked", about: "Approaches and settings that gave good results." },
-    Section { key: "recipes", title: "Recipes", about: "Results the user liked, one file each. Open one only for a similar task." },
-    Section { key: "failed", title: "What did not work", about: "What was tried and should not be repeated." },
-    Section { key: "log", title: "Log", about: "One line for each task, newest first." },
+const fn section(key: &'static str, title: &'static str, about: &'static str) -> Section {
+    Section { key, title, about }
+}
+
+/// Those of `project.md` first, and then those of `context.md`.
+const SECTIONS: [Section; 18] = [
+    section("goal", "Original objective", "What the user wanted at the very beginning. It stays as it is."),
+    section("turns", "Changes in objective", "Newest last."),
+    section("instructions", "Active instructions", "The rules and wishes that every agent follows."),
+    section("limits", "Restrictions and permissions", "What must not be done, and what the user allowed. An agent still asks for approval."),
+    section("decisions", "Important decisions", "What the user chose, and why."),
+    section("corrections", "User corrections", "Where the user put an agent right."),
+    section("rejected", "Rejected approaches", "Turned down by the user. Not to be proposed again."),
+    section("later", "Future tasks", "Wanted, but not now."),
+    section("failed", "Errors and resolutions", "What went wrong and what helped, newest first."),
+    section("recipes", "What the user said is good", "Results the user liked. A link leads to how it was made: open it only for a similar task."),
+    section("facts", "Key facts", "Links, versions, places and exact values. A line changes only when the same thing gets a new value."),
+    section("chats", "Chats", "What matters only in one chat. An agent gets the part of its own chat, by itself."),
+    section("how", "How it works now", "Newest first."),
+    section("changes", "Changes", "What was changed, newest first."),
+    section("worked", "What worked", "Approaches and settings that gave good results."),
+    section("done", "Finished and replaced", "Tasks that are done, and lines of project.md that no longer hold, newest first."),
+    section("log", "Log", "One line for each task, newest first."),
+    section("old", "Earlier text", "Longer text that stood in project.md, word for word."),
 ];
+
+/// Where those of `context.md` begin.
+const FIRST_OF_CONTEXT: usize = 12;
+
+fn in_context(key: &str) -> bool {
+    SECTIONS[FIRST_OF_CONTEXT..].iter().any(|section| section.key == key)
+}
+
+/// The sections of `project.md` up to version 0.17, when there was no `context.md`.
+const BEFORE: [(&str, &str); 8] = [
+    ("instructions", "Instructions"), ("preferences", "Preferences"), ("state", "Current state"), ("changes", "Changes"),
+    ("worked", "What worked"), ("recipes", "Recipes"), ("failed", "What did not work"), ("log", "Log"),
+];
+
+/// What matters only in the chat where it was said.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatNotes {
+    pub objective: String,
+    pub decisions: Vec<String>,
+    pub corrections: Vec<String>,
+    pub rejected: Vec<String>,
+    pub todo: Vec<String>,
+    pub done: Vec<String>,
+}
 
 /// What an agent reports at the end of a task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +88,15 @@ const SECTIONS: [Section; 9] = [
 pub struct Notes {
     /// Why it is worth keeping, when no file was changed: `decision`, `learned` or `asked`.
     pub why: String,
+    pub chat: ChatNotes,
+    pub objective: String,
+    pub limits: Vec<String>,
+    pub decisions: Vec<String>,
+    pub corrections: Vec<String>,
+    pub rejected: Vec<String>,
+    pub later: Vec<String>,
+    pub good: Vec<String>,
+    pub how: Vec<String>,
     pub instructions: Vec<String>,
     pub preferences: Vec<String>,
     /// Name and value.
@@ -56,11 +107,21 @@ pub struct Notes {
     pub failed: Vec<String>,
     /// How lines begin that are no longer true.
     pub outdated: Vec<String>,
+    /// The rules of a moved text are back in `project.md`, see [`unsorted`].
+    pub sorted: bool,
     pub recipe: Option<Recipe>,
     /// For the memory of all projects, see `everywhere.rs`: what this project is, and what holds for all of them.
     pub summary: String,
     pub elsewhere: Vec<String>,
     pub about_me: Vec<String>,
+}
+
+impl Notes {
+    /// Whether the user said something that must not be lost, also when the agent forgot to say why it is kept.
+    pub fn must_stay(&self) -> bool {
+        let lists = [&self.instructions, &self.preferences, &self.limits, &self.decisions, &self.corrections, &self.rejected, &self.later, &self.good];
+        self.sorted || self.chat != ChatNotes::default() || !self.objective.is_empty() || !self.facts.is_empty() || lists.iter().any(|list| !list.is_empty())
+    }
 }
 
 /// How a result that the user liked was made, so that it can be made again.
@@ -112,6 +173,8 @@ pub struct Saved {
     pub why: String,
     /// There was no page before.
     made: bool,
+    /// There was no `context.md` before.
+    made_context: bool,
     pub parts: Vec<Part>,
     recipe: Option<String>,
     /// The recipe that this one took the place of, and the name that it has now in the folder `removed`.
@@ -123,6 +186,8 @@ pub struct Saved {
 #[serde(default)]
 pub struct Part {
     key: String,
+    /// The part of this chat, when it is not for all of them.
+    chat: Option<i64>,
     /// The section came with them.
     made: bool,
     pub added: Vec<String>,
@@ -130,9 +195,17 @@ pub struct Part {
     pub gone: Vec<String>,
 }
 
+impl Saved {
+    /// The file that the user finds it in. The log alone is not worth a word.
+    pub fn file(&self) -> &'static str {
+        if self.parts.iter().all(|part| in_context(&part.key)) { CONTEXT } else { FILE }
+    }
+}
+
 impl Part {
     pub fn title(&self) -> &'static str {
-        SECTIONS.iter().find(|s| s.key == self.key).map_or("", |s| s.title)
+        let old = || BEFORE.iter().find(|(key, _)| *key == self.key).map_or("", |(_, title)| title);
+        if self.chat.is_some() { "This chat" } else { SECTIONS.iter().find(|s| s.key == self.key).map_or_else(old, |s| s.title) }
     }
 }
 
@@ -164,25 +237,56 @@ pub(crate) fn chosen(project: &Path) -> Result<(), Trouble> {
 
 /// Added to each agent's instructions. It is the same for every project and chat, so agents can keep it ready.
 pub const BRIEF: &str = "\
-You work in Vriksh, where several AI agents share one project and its memory, project.md. Vriksh gives you the \
-part that you need and writes that file from the block below. Never edit it: if the user asks you to, use the block \
-and say that Vriksh saves it.\n\
-Most replies need no block: never for a question, an explanation or reading. End your reply with it only when you \
-changed project files, or with \"why\": \"decision\" (the user decided or wished something), \"learned\" (the next agent \
-must know it) or \"asked\" (to save). If unsure, leave it out. Only what is new and helps next time, one short \
-sentence a line, no secrets. Vriksh hides it from the user.\n\
+You work in Vriksh, where several AI agents share one project and its memory. project.md holds what every agent must \
+know: the next agent gets all of it. context.md holds the rest. Vriksh writes both from the block below. Never edit \
+them: if the user asks you to, use the block and say that Vriksh saves it.\n\
+Most replies need no block: never for a plain question, an explanation or reading. End your reply with it when you changed \
+project files, or with \"why\": \"decision\" (the user decided, corrected, forbade, allowed, turned down or wished \
+something, or the tasks changed), \"learned\" (the next agent must know it) or \"asked\" (to save). Only what is new. One \
+point a line, in the fewest words that keep names, numbers and reasons, no secrets. Leave out empty parts. Vriksh hides it \
+from the user.\n\
 ```vriksh-notes\n\
-{\"why\": \"\", \"facts\": {\"name\": \"value\"}, \"preferences\": [], \"instructions\": [], \"state\": \"\", \"changes\": [], \
-\"worked\": [], \"failed\": [], \"outdated\": []}\n\
+{\"why\": \"\", \"chat\": {\"objective\": \"\", \"decisions\": [], \"corrections\": [], \"rejected\": [], \"todo\": [], \"done\": []}, \
+\"state\": \"\", \"objective\": \"\", \"instructions\": [], \"limits\": [], \"decisions\": [], \"corrections\": [], \"rejected\": [], \
+\"later\": [], \"errors\": [], \"good\": [], \"facts\": {\"name\": \"value\"}, \"how\": [], \"changes\": [], \"worked\": [], \
+\"outdated\": []}\n\
 ```\n\
-facts: goal, live links, main results, choices; the same name changes one. preferences: every lasting wish for the \
-project, also said in passing (\"at least 3 of each\"); none replaces asking for approval. state: where this chat's \
-work stands, two sentences at most. outdated: how lines begin that are no longer true.\n\
+chat: what matters only for this chat's task. todo and done: its open tasks, and how the lines begin that are finished. \
+Everything else is for the whole project. state: where this chat's work stands, two sentences at most. objective: only the \
+first one, or a new one. instructions: every lasting wish, also said in passing (\"at least 3 of each\"). limits: what is \
+forbidden or allowed; none replaces asking for approval. rejected: what and why. later: wanted, but not now. errors: what \
+went wrong and what fixed it, or \"not fixed\". good: what the user praised. facts: links, versions, exact values; the same \
+name changes one. how: how a part works now. outdated: how lines begin that are no longer true, always when a new line \
+replaces one.\n\
 When the user likes a result, add \"recipe\": {\"title\": \"\", \"goal\": \"\", \"sample\": [files used], \"settings\": \
 [exact final values], \"steps\": [], \"style\": [], \"rejected\": [what and why]}. A changed recipe keeps its title.";
 
 /// Added to a message that may hold a lasting wish, because agents tend to miss one that is said in passing.
-pub const WISH: &str = "\n\n[Vriksh: if the user's message states a lasting wish for the project, add it to preferences in the block.]";
+pub const WISH: &str = "\n\n[Vriksh: if the user's message states a lasting wish for the project, add it to instructions in the block.]";
+
+/// Added to the next message when the last turn left no notes that could be saved.
+pub const NOTES_AGAIN: &str = "\n\n[Vriksh: no notes of the last turn here could be saved, because it was cut off or its block was no valid JSON. If the user decided, \
+    corrected or wished something in it, or files were changed, put that into the block of this reply too.]";
+
+/// In `context.md` after a move, until an agent has put the rules of the moved text back into `project.md`.
+const UNSORTED: &str = "<!-- vriksh-unsorted -->";
+
+/// What to ask of an agent as long as rules may lie in a moved text, where no agent is sure to see them.
+pub fn unsorted(project: &Path) -> Option<String> {
+    chosen(project).ok()?;
+    let file = context_file(project);
+    legible(&file).ok().flatten().filter(|text| text.contains(UNSORTED))?;
+    Some(format!(
+        "\n\n[Vriksh: long text was moved from project.md to \"Earlier text\" in {}. Read that section first. Then, in the block of this reply, put each rule, \
+        decision and open task there that still holds and is not in project.md yet into limits, instructions, decisions or later, one short line each, \
+        and add \"sorted\": true. Leave out what is finished or out of date. Tell the user in one line, and do their request as usual.]",
+        name_in(project, &file)
+    ))
+}
+
+fn name_in(project: &Path, file: &Path) -> String {
+    file.strip_prefix(project).unwrap_or(file).display().to_string().replace('\\', "/")
+}
 
 /// Whether the user's words sound like a rule and not only like a task.
 pub fn may_be_wish(text: &str) -> bool {
@@ -194,22 +298,30 @@ pub fn may_be_wish(text: &str) -> bool {
     SIGNS.iter().any(|sign| text.match_indices(sign).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric) && !text[at + sign.len()..].starts_with(char::is_alphanumeric)))
 }
 
-/// The most that is handed over from `project.md`, in bytes: about 1,500 tokens.
-pub const MOST_HANDED: usize = 5200;
+/// More than this of `project.md` in one handover is worth a word to the user, in bytes: about 4,000 tokens.
+pub const MUCH: usize = 14_000;
+/// Text of the user's own in `project.md` goes along up to this length.
+const MOST_OWN: usize = 3_000;
 
-/// What an agent gets once, in front of the first message of a conversation: the project, and what it must know of
-/// `project.md`. The rest of that file is only named, so that nobody pays for reading it without a need.
-pub fn opening(name: &str, primary: &str, others: &[&str]) -> String {
+/// What an agent gets once, in front of the first message of a conversation: the project, and all of `project.md` but
+/// the parts of other chats. `context.md` is only named here.
+pub fn opening(name: &str, primary: &str, others: &[&str], chat: i64) -> String {
     let mut said = format!("<project>\n{}. Work in {primary}.", name.trim_end_matches('.'));
     if !others.is_empty() {
         said.push_str(&format!(" Other folders: {}. Open those only when the user asks.", others.join("; ")));
     }
     let primary = Path::new(primary);
-    let name = page_name(primary);
-    if let Ok(page) = fs::read_to_string(primary.join(&name)) {
-        said.push_str(&handed(&page).replace(FILE, &name));
+    let (pages, unread) = Pages::to_tell(primary);
+    for trouble in &unread {
+        said.push_str(&format!("\n{trouble} Its rules are missing here. Say so to the user before you change anything."));
     }
-    if name != FILE && primary.join(FILE).is_file() {
+    said.push_str(&handed(&pages, chat, &page_name(primary)));
+    let there: Vec<&str> = SECTIONS[FIRST_OF_CONTEXT..].iter().filter(|s| !body(&pages.context, s.key).is_empty()).map(|s| s.title).collect();
+    if !there.is_empty() {
+        let file = name_in(primary, &context_file(primary));
+        said.push_str(&format!("\nMore is in {file}, to open only when a task needs it: {}.", there.join(", ")));
+    }
+    if home(primary) != primary && primary.join(FILE).is_file() {
         said.push_str("\nThe project.md there is the user's own.");
     }
     said.push_str("\n</project>");
@@ -218,45 +330,74 @@ pub fn opening(name: &str, primary: &str, others: &[&str]) -> String {
 
 /// The user's rules and wishes for this project.
 pub(crate) fn rules(page: &str) -> String {
-    format!("{}\n{}", body(page, "instructions"), body(page, "preferences"))
+    ["instructions", "preferences", "limits"].map(|key| body(page, key)).join("\n")
 }
 
-fn handed(page: &str) -> String {
-    const CUT: &str = "(more in project.md)";
-    let [instructions, preferences, facts, state] = ["instructions", "preferences", "facts", "state"].map(|key| body(page, key));
-    let facts = fitting(&facts, MOST_FACTS + 100, false, CUT);
-    let state = state.lines().map(readable).collect::<Vec<_>>().join("\n");
-    // The state is short as a rule, and rules matter more than wishes when there is not room for all of them.
-    let state = fitting(&state, MOST_HANDED / 3, false, CUT);
-    let left = MOST_HANDED - state.len() - facts.len();
-    let instructions = fitting(&instructions, left - preferences.len().min(left / 3), true, CUT);
-    let preferences = fitting(&preferences, left - instructions.len(), true, CUT);
+/// All of the page, because an agent that knows only a part of it does the wrong thing.
+fn handed(pages: &Pages, chat: i64, name: &str) -> String {
+    let page = &pages.project;
     let mut said = String::new();
-    for (title, text) in [("Instructions", instructions), ("Preferences", preferences), ("Key facts", facts), ("Current state", state)] {
+    let own = own_text(page);
+    if own.len() > MOST_OWN {
+        said.push_str(&format!("\nNot sent, because it is long: {} line(s) in {name} that are not from Vriksh. Open it when a task may touch them.", lines_in(&own)));
+    } else if !own.is_empty() {
+        said.push_str(&format!("\nWritten by the user in {name}:\n{own}"));
+    }
+    for section in SECTIONS[..FIRST_OF_CONTEXT].iter().filter(|s| s.key != "chats") {
+        let text = body(page, section.key);
         if !text.is_empty() {
-            said.push_str(&format!("\n{title}:\n{text}"));
+            said.push_str(&format!("\n{}:\n{text}", section.title));
         }
     }
-    let mut rest: Vec<String> = [("changes", "changes"), ("worked", "what worked"), ("failed", "what failed"), ("recipes", "recipes"), ("log", "log")]
-        .into_iter()
-        .filter(|(key, _)| !body(page, key).is_empty())
-        .map(|(key, title)| if key == "recipes" { recipe_titles(page) } else { title.to_owned() })
-        .collect();
-    let own = of_the_user(page);
-    if own > 0 {
-        rest.push(format!("{own} line(s) that the user wrote there"));
+    let lines = chat_lines(page, chat);
+    if !lines.is_empty() {
+        said.push_str(&format!("\nThis chat:\n{}", lines.join("\n")));
     }
-    if !rest.is_empty() {
-        said.push_str(&format!("\nMore is in project.md, to open only when a task needs it: {}.", rest.join(", ")));
+    let chats = body(page, "chats");
+    let others: Vec<&str> = chats.lines().filter_map(chat_head).filter(|(id, _)| *id != chat).map(|(_, title)| title).take(8).collect();
+    if !others.is_empty() {
+        said.push_str(&format!("\nOther chats have their own parts there: {}.", others.join("; ")));
     }
     said
 }
 
-/// The newest recipes by name, so that an agent opens the right one, and keeps its title when it changes it.
-fn recipe_titles(page: &str) -> String {
-    let all = body(page, "recipes");
-    let titles: Vec<String> = all.lines().filter_map(recipe_title).take(4).map(|title| first_line(title, 60)).collect();
-    if titles.is_empty() { "recipes".into() } else { format!("recipes ({})", titles.join("; ")) }
+/// Why the user should look at `project.md`: it costs much each time an agent begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TooLong {
+    /// So many lines that are not from Vriksh are not even sent.
+    Own(usize),
+    /// About so many tokens are sent.
+    Sent(usize),
+}
+
+pub fn too_long(project: &Path, chat: i64) -> Option<TooLong> {
+    let pages = Pages::to_tell(project).0;
+    let own = own_text(&pages.project);
+    if own.len() > MOST_OWN {
+        return Some(TooLong::Own(lines_in(&own)));
+    }
+    let sent = handed(&pages, chat, FILE).len();
+    (sent > MUCH).then_some(TooLong::Sent(sent * 2 / 7))
+}
+
+/// The parts of `context.md`, for choosing those that fit a task.
+pub fn context_pieces(project: &Path) -> Vec<Piece> {
+    let pages = Pages::to_tell(project).0;
+    // What no longer holds would only mislead, and the log repeats what the user asked. The newest stand first in a list, and the last of equals is chosen.
+    SECTIONS[FIRST_OF_CONTEXT..].iter().filter(|s| s.key != "log").flat_map(|section| {
+        let text = body(&pages.context, section.key);
+        let mut parts = if section.key == "old" { relevant::split(&text) } else { text.lines().filter(|l| !l.starts_with(OLDER) && !l.starts_with("- No longer: ")).map(str::to_owned).collect() };
+        if section.key != "old" {
+            parts.reverse();
+        }
+        parts.into_iter().map(|text| Piece { place: section.title.into(), text, weight: if section.key == "done" { 0.6 } else { 1.0 } }).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// The open tasks of a chat, to look for when a message says nearly nothing.
+pub fn open_tasks(project: &Path, chat: i64) -> String {
+    let page = Pages::to_tell(project).0.project;
+    chat_lines(&page, chat).into_iter().filter(|line| line.starts_with("- To do: ") || line.starts_with("- Now (")).collect::<Vec<_>>().join("\n")
 }
 
 fn recipe_title(line: &str) -> Option<&str> {
@@ -319,11 +460,219 @@ fn cut(page: &mut String, section: &Section) {
     }
 }
 
-/// How many lines of the page are not from Vriksh.
-fn of_the_user(page: &str) -> usize {
+/// What stands in an upgraded `project.md` outside the sections of Vriksh.
+fn own_text(page: &str) -> String {
     let mut page = page.to_owned();
     SECTIONS.iter().for_each(|section| cut(&mut page, section));
-    page.lines().filter(|line| !line.trim().is_empty() && line.trim() != "# Project memory").count()
+    let page = page.trim();
+    page.strip_prefix(HEAD.trim()).filter(|rest| rest.is_empty() || rest.starts_with(['\n', '\r'])).unwrap_or(page).trim().to_owned()
+}
+
+fn lines_in(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim().is_empty()).count()
+}
+
+/// Both files, as they are and as they will be.
+#[derive(Debug, Clone, Default)]
+struct Pages {
+    project: String,
+    context: String,
+}
+
+impl Pages {
+    fn read(project: &Path) -> Result<Self, Trouble> {
+        Ok(Self { project: text_of(&home(project).join(FILE))?.unwrap_or_default(), context: text_of(&context_file(project))?.unwrap_or_default() })
+    }
+
+    /// For telling an agent, never for writing back. One file that cannot be read does not hide the other.
+    fn to_tell(project: &Path) -> (Self, Vec<Trouble>) {
+        let mut unread = Vec::new();
+        let mut text = |file: &Path| legible(file).unwrap_or_else(|trouble| {
+            unread.push(trouble);
+            None
+        }).unwrap_or_default();
+        let pages = Self { project: text(&home(project).join(FILE)), context: text(&context_file(project)) }.upgraded();
+        (pages, unread)
+    }
+
+    fn of(&mut self, key: &str) -> &mut String {
+        if in_context(key) { &mut self.context } else { &mut self.project }
+    }
+
+    /// The same in the sections of today. Pages from before `context.md` give it what does not have to be told each time.
+    fn upgraded(mut self) -> Self {
+        let page = &self.project;
+        let old: Vec<(Section, String)> = BEFORE.iter().filter_map(|(key, title)| {
+            let gone = in_context(key) || matches!(*key, "preferences" | "state");
+            let was = section(key, title, "");
+            let there = beginning(page, &was)?;
+            (gone || page[there..].trim_start().starts_with(&format!("## {title}"))).then(|| (was, body(page, key)))
+        }).collect();
+        for (section, _) in &old {
+            cut(&mut self.project, section);
+        }
+        for (Section { key, .. }, text) in old {
+            // The way to older lines moves along with the lists that have some.
+            let to = match key {
+                "preferences" => "instructions",
+                "state" => {
+                    self.take_states(&text);
+                    continue;
+                }
+                key => key,
+            };
+            if text.is_empty() {
+                continue;
+            }
+            let page = self.of(to);
+            if page.is_empty() {
+                page.push_str(CONTEXT_HEAD);
+            }
+            ensure(page, to);
+            let now = body(page, to);
+            set(page, to, &if now.is_empty() { text } else { format!("{now}\n{text}") });
+        }
+        self
+    }
+
+    /// Each chat had one line about where its work stands.
+    fn take_states(&mut self, text: &str) {
+        for line in text.lines().rev().filter(|line| !line.trim().is_empty()) {
+            let of_chat = line.rsplit_once(" <!-- chat ").and_then(|(said, id)| {
+                let (title, rest) = said.strip_prefix("- **")?.split_once("** (")?;
+                Some((id.strip_suffix(" -->")?.parse::<i64>().ok()?, title, format!("- Now ({rest}")))
+            });
+            if let Some((id, title, now)) = of_chat {
+                set_chat(&mut self.project, id, title, &[now]);
+            } else {
+                if self.context.is_empty() {
+                    self.context.push_str(CONTEXT_HEAD);
+                }
+                let line = readable(line).trim_start_matches("- ").to_owned();
+                add_to(&mut self.context, "done", &[line], End::Top);
+            }
+        }
+    }
+}
+
+/// Every line with words of the old page is in one of the new ones. If not, nothing is written.
+fn nothing_lost(old: &str, new: &Pages) -> bool {
+    let all: std::collections::HashSet<&str> = new.project.lines().chain(new.context.lines()).map(str::trim).collect();
+    old.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("<!--")).all(|line| {
+        let head = |title: &str| line == format!("## {title}");
+        let about = line.starts_with('_') && line.ends_with('_');
+        let said = readable(line).trim_start_matches("- ");
+        let said = said.strip_prefix("**").and_then(|s| s.split_once("** (")).map_or(said, |(_, rest)| rest);
+        all.contains(line) || about || BEFORE.iter().any(|(_, title)| head(title)) || new.project.contains(said) || new.context.contains(said)
+    })
+}
+
+fn text_of(path: &Path) -> Result<Option<String>, Trouble> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Trouble::reading(path, error)),
+    }
+}
+
+/// A text as well as it can be read, also when some letters are not UTF-8. Only for reading: written back, it would
+/// change what the user has.
+pub(crate) fn legible(path: &Path) -> Result<Option<String>, Trouble> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(decoded(&bytes))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Trouble::reading(path, error)),
+    }
+}
+
+fn decoded(bytes: &[u8]) -> String {
+    let wide = |to: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].as_chunks::<2>().0.iter().map(|two| to(*two)).collect::<Vec<_>>());
+    match bytes {
+        // Notepad calls these "UTF-16 LE" and "UTF-16 BE".
+        [0xff, 0xfe, ..] => return wide(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => return wide(u16::from_be_bytes),
+        _ => {}
+    }
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        // What Notepad calls "ANSI".
+        text.extend(chunk.invalid().iter().map(|byte| match byte {
+            0x80 => '\u{20ac}',
+            0x85 => '\u{2026}',
+            0x91 | 0x92 => '\'',
+            0x93 | 0x94 => '"',
+            0x96 | 0x97 => '-',
+            0x81..=0x9f => char::REPLACEMENT_CHARACTER,
+            byte => char::from(*byte),
+        }));
+    }
+    text
+}
+
+/// Why the rules of this project cannot be read at all, so that no agent begins without them unnoticed.
+pub fn unreadable(project: &Path) -> Option<String> {
+    chosen(project).ok()?;
+    let unread = Pages::to_tell(project).1;
+    (!unread.is_empty()).then(|| unread.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n\n"))
+}
+
+/// Where `context.md` is: beside `project.md`, or in the app's own folder if the user has a file of that name.
+pub fn context_file(project: &Path) -> PathBuf {
+    let beside = home(project).join(CONTEXT);
+    let theirs = legible(&beside).ok().flatten().is_some_and(|text| !text.trim().is_empty() && !text.contains("<!-- vriksh:"));
+    if theirs { project.join(folder_name(project)).join(CONTEXT) } else { beside }
+}
+
+/// Moves what stands outside the sections of Vriksh to `context.md`, word for word. A copy of both stays, and
+/// [`undo`] brings them back. Returns how many lines moved.
+pub fn move_own_text(project: &Path) -> Result<usize, Trouble> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    chosen(project)?;
+    let old = Pages::read(project)?;
+    let mut new = old.clone().upgraded();
+    let own = own_text(&new.project);
+    if own.is_empty() {
+        return Ok(0);
+    }
+    let mut page = HEAD.to_owned();
+    for section in &SECTIONS[..FIRST_OF_CONTEXT] {
+        let text = body(&new.project, section.key);
+        if !text.is_empty() {
+            ensure(&mut page, section.key);
+            set(&mut page, section.key, &text);
+        }
+    }
+    new.project = page;
+    if new.context.is_empty() {
+        new.context.push_str(CONTEXT_HEAD);
+    }
+    ensure(&mut new.context, "old");
+    let before = body(&new.context, "old");
+    set(&mut new.context, "old", &if before.is_empty() { own.clone() } else { format!("{own}\n\n{before}") });
+    // Text that speaks about the markers themselves could end a section too early.
+    if !nothing_lost(&old.project, &new) || !body(&new.context, "old").starts_with(&own) {
+        return Err(lost(project));
+    }
+    if !new.context.contains(UNSORTED) {
+        new.context.push_str(&format!("\n{UNSORTED}\n"));
+    }
+    keep_copy(project, &old)?;
+    write_context(project, &new.context)?;
+    replace(&home(project).join(FILE), &new.project)?;
+    Ok(lines_in(&own))
+}
+
+fn lost(project: &Path) -> Trouble {
+    Trouble::new("rearrange", &home(project).join(FILE), io::Error::new(io::ErrorKind::InvalidData, "a line would have been lost, so nothing was changed"))
+}
+
+fn write_context(project: &Path, text: &str) -> Result<(), Trouble> {
+    let file = context_file(project);
+    if file.parent() != Some(project) {
+        private_folder(project)?;
+    }
+    replace(&file, text)
 }
 
 /// How the notes begin. An agent that goes on with an old conversation may still write the old name.
@@ -347,8 +696,8 @@ fn page_name(project: &Path) -> String {
 
 /// Whether this folder has a `project.md` that Vriksh did not make and has not added to.
 pub fn is_the_users(project: &Path) -> bool {
-    let part = |page: &str| SECTIONS.iter().any(|section| find(page, section.key).is_some());
-    home(project) == project && fs::read_to_string(project.join(FILE)).is_ok_and(|page| !page.trim().is_empty() && !part(&page))
+    let part = |page: &str| SECTIONS.iter().map(|s| s.key).chain(BEFORE.map(|(key, _)| key)).any(|key| find(page, key).is_some());
+    home(project) == project && legible(&project.join(FILE)).ok().flatten().is_some_and(|page| !page.trim().is_empty() && !part(&page))
 }
 
 /// From now on the page is in the app's own folder, and the user's `project.md` is left alone.
@@ -358,8 +707,10 @@ pub fn keep_apart(project: &Path) -> Result<(), Trouble> {
 }
 
 const HEAD: &str = "# Project memory\n";
+const CONTEXT_HEAD: &str = "# Project context\n";
 
-/// Splits a reply into what the user should see and the notes for `project.md`.
+/// Splits a reply into what the user should see and the notes for `project.md`. A block that is no proper JSON is
+/// hidden too, see [`broken_notes`].
 pub fn split_notes(reply: &str) -> (String, Option<Notes>) {
     let last = FENCES.iter().filter_map(|fence| Some((reply.rfind(fence)?, fence.len()))).max();
     let Some((start, fence)) = last else { return (reply.to_owned(), None) };
@@ -367,31 +718,55 @@ pub fn split_notes(reply: &str) -> (String, Option<Notes>) {
     let body = &reply[start + fence..];
     // While the reply is still arriving, the block has no end yet: hide it, and save nothing.
     let Some(end) = body.rfind("```") else { return (shown, None) };
-    let Ok(value) = serde_json::from_str::<Value>(body[..end].trim()) else {
-        return (reply.to_owned(), None);
-    };
-    let list = |key: &str| {
+    let after = body[end + 3..].trim();
+    let shown = if after.is_empty() { shown } else { format!("{shown}\n\n{after}") };
+    let Ok(value) = serde_json::from_str::<Value>(body[..end].trim()) else { return (shown, None) };
+    let list_in = |value: &Value, key: &str| -> Vec<String> {
         let items = value[key].as_array().into_iter().flatten();
         items.filter_map(Value::as_str).map(one_line).filter(|item| !item.is_empty()).collect()
     };
+    let list = |key: &str| list_in(&value, key);
+    let word = |value: &Value| one_line(value.as_str().unwrap_or_default());
+    let chat = &value["chat"];
     let notes = Notes {
         why: one_line(value["why"].as_str().unwrap_or_default()).to_lowercase(),
+        chat: ChatNotes {
+            objective: word(&chat["objective"]),
+            decisions: list_in(chat, "decisions"),
+            corrections: list_in(chat, "corrections"),
+            rejected: list_in(chat, "rejected"),
+            todo: list_in(chat, "todo"),
+            done: list_in(chat, "done"),
+        },
+        objective: word(&value["objective"]),
+        limits: list("limits"),
+        decisions: list("decisions"),
+        corrections: list("corrections"),
+        rejected: list("rejected"),
+        later: list("later"),
+        good: list("good"),
+        how: list("how"),
         instructions: list("instructions"),
         preferences: list("preferences"),
         facts: read_facts(&value["facts"]),
         state: one_line(value["state"].as_str().unwrap_or_default()),
         changes: list("changes"),
         worked: list("worked"),
-        failed: list("failed"),
+        // An old conversation still says it with the old word.
+        failed: [list("errors"), list("failed")].concat(),
         outdated: list("outdated"),
+        sorted: value["sorted"] == true,
         recipe: read_recipe(&value["recipe"]),
         summary: one_line(value["summary"].as_str().unwrap_or_default()),
         elsewhere: list("elsewhere"),
         about_me: list("about_me"),
     };
-    let after = body[end + 3..].trim();
-    let shown = if after.is_empty() { shown } else { format!("{shown}\n\n{after}") };
     (shown, Some(notes))
+}
+
+/// Whether a whole reply has a notes block that cannot be read, so that nothing of it was saved.
+pub fn broken_notes(reply: &str) -> bool {
+    FENCES.iter().any(|fence| reply.contains(fence)) && split_notes(reply).1.is_none()
 }
 
 /// Names and values, also when an agent writes a list of "name: value".
@@ -489,12 +864,12 @@ pub fn record(project: &Path, task: &Task, notes: &Notes) -> Result<Saved, Troub
 /// At most this many lines of one kind from one task, and this long.
 const MOST_LINES: usize = 3;
 const LONGEST: usize = 220;
-const LONGEST_FACT: usize = 160;
+/// The same in `project.md`. A longer line stands there shortened, and whole in `context.md`.
+const LONGEST_RULE: usize = 300;
+const LONGEST_FACT: usize = 200;
 const LONGEST_STATE: usize = 320;
-/// All key facts together, in bytes: about 300 tokens.
-const MOST_FACTS: usize = 1050;
-/// How many chats have a line about where their work stands.
-const MOST_STATES: usize = 4;
+/// All key facts together, in bytes: about 1,000 tokens.
+const MOST_FACTS: usize = 3500;
 
 /// Whole words only, without a secret and without what would end a section.
 fn tidy(text: &str, most: usize) -> String {
@@ -516,7 +891,7 @@ fn tidy(text: &str, most: usize) -> String {
 }
 
 /// The words of a line, for telling whether two say the same. The day in brackets does not count.
-fn plain(line: &str) -> String {
+pub(crate) fn plain(line: &str) -> String {
     let line = readable(line).trim();
     let line = line.rsplit_once(" (").filter(|(_, day)| day.len() == 11 && day.starts_with("20") && day.ends_with(')')).map_or(line, |(text, _)| text);
     let words = line.to_lowercase();
@@ -555,35 +930,102 @@ fn put_facts(page: &mut String, facts: &[(String, String)]) -> (Vec<String>, Vec
     (added, gone, left)
 }
 
-/// The line of this chat about where its work stands, above those of the others. Returns it, what it took the place of,
-/// and the lines that there is no more room for.
-fn put_state(page: &mut String, task: &Task, day: &str, state: &str) -> Option<(String, Vec<String>, Vec<String>)> {
-    const EARLIER: &str = "<!-- chat earlier -->";
-    let state = tidy(state, LONGEST_STATE);
-    let mark = format!("<!-- chat {} -->", task.chat);
-    let title = tidy(&task.title.replace('*', ""), 48);
-    let title = if title.is_empty() { "Work".to_owned() } else { title };
-    let now = body(page, "state");
-    let old = now.lines().find(|line| line.ends_with(&mark));
+/// The number and the title of a chat, in the line where its part begins.
+fn chat_head(line: &str) -> Option<(i64, &str)> {
+    let (title, id) = line.strip_prefix("### ")?.rsplit_once(" <!-- chat ")?;
+    Some((id.trim_end().strip_suffix(" -->")?.parse().ok()?, title))
+}
+
+fn chat_lines(page: &str, chat: i64) -> Vec<String> {
+    let all = body(page, "chats");
+    let own = all.lines().skip_while(|line| chat_head(line).is_none_or(|(id, _)| id != chat)).skip(1).take_while(|line| chat_head(line).is_none());
+    own.filter(|line| !line.trim().is_empty()).map(str::to_owned).collect()
+}
+
+/// Writes the part of one chat, which then stands first. Without a line it goes.
+fn set_chat(page: &mut String, chat: i64, title: &str, lines: &[String]) {
+    let all = body(page, "chats");
+    let mut mine = false;
+    let others: Vec<&str> = all.lines().filter(|line| {
+        mine = chat_head(line).map_or(mine, |(id, _)| id == chat);
+        !mine && !line.trim().is_empty()
+    }).collect();
+    let title = tidy(&title.replace('*', ""), 48);
+    let title = if title.is_empty() { "Work" } else { &title };
+    let mut now: Vec<String> = Vec::new();
+    if !lines.is_empty() {
+        now.push(format!("### {title} <!-- chat {chat} -->"));
+        now.extend(lines.iter().cloned());
+    }
+    now.extend(others.iter().map(|line| (*line).to_owned()));
+    ensure(page, "chats");
+    set(page, "chats", &now.join("\n"));
+}
+
+/// What a line of a chat's part is, in the order in which they stand there.
+const LABELS: [&str; 7] = ["Objective: ", "Objective now: ", "Decision: ", "Correction: ", "Rejected: ", "To do: ", "Now ("];
+
+/// The words of such a line without what it is.
+fn unlabelled(line: &str) -> &str {
+    let line = line.trim_start_matches("- ");
+    LABELS[..6].iter().find_map(|label| line.strip_prefix(label)).unwrap_or(line)
+}
+
+/// Brings the part of this chat up to date. Returns what came and went there, and what is finished.
+fn put_chat(page: &mut String, task: &Task, day: &str, notes: &Notes) -> (Part, Vec<String>) {
+    let ChatNotes { objective, decisions, corrections, rejected, todo, done } = &notes.chat;
+    let before = chat_lines(page, task.chat);
+    let mut lines = before.clone();
+    let mut finished = Vec::new();
+    let one = |lines: &[String], start: &str, label: &str, both: bool| -> Option<usize> {
+        let start = plain(start);
+        let fits = |line: &String| {
+            let words = plain(unlabelled(line));
+            line.starts_with(&format!("- {label}")) && (words.starts_with(&start) || both && start.starts_with(&words))
+        };
+        let mut found = lines.iter().enumerate().filter(|(_, line)| fits(line)).map(|(at, _)| at);
+        found.next().filter(|_| start.contains(' ') && found.next().is_none())
+    };
+    for start in done {
+        let known = one(&lines, start, "To do: ", true).map(|at| lines.remove(at));
+        finished.push(format!("Done: {}", known.as_deref().map_or(start.as_str(), unlabelled)));
+    }
+    for start in &notes.outdated {
+        if let Some(at) = one(&lines, start, "", false).filter(|at| !lines[*at].starts_with("- Objective: ")) {
+            finished.push(format!("No longer: {}", lines.remove(at).trim_start_matches("- ")));
+        }
+    }
+    if !objective.is_empty() {
+        let words = tidy(objective, LONGEST_RULE);
+        let first = lines.iter().any(|line| line.starts_with("- Objective: "));
+        if !first {
+            lines.push(format!("- Objective: {words}"));
+        } else if !lines.iter().any(|line| line.starts_with("- Objective") && plain(unlabelled(line)) == plain(&words)) {
+            lines.push(format!("- Objective now: {words}"));
+        }
+    }
+    for (label, items) in [("Decision", decisions), ("Correction", corrections), ("Rejected", rejected), ("To do", todo)] {
+        for item in items.iter().map(|item| tidy(item, LONGEST_RULE)).filter(|item| !item.is_empty()) {
+            if !lines.iter().any(|line| plain(unlabelled(line)) == plain(&item)) {
+                lines.push(format!("- {label}: {item}"));
+            }
+        }
+    }
+    let state = tidy(&notes.state, LONGEST_STATE);
     // The same words again are nothing new, also on another day.
-    if state.is_empty() || old.is_some_and(|line| readable(line).split_once("): ").is_some_and(|(_, known)| known == state)) {
-        return None;
+    let same = lines.iter().any(|line| line.starts_with("- Now (") && line.split_once("): ").is_some_and(|(_, known)| known == state));
+    if !state.is_empty() && !same {
+        lines.retain(|line| !line.starts_with("- Now ("));
+        lines.push(format!("- Now ({day}): {state}"));
     }
-    let line = format!("- **{title}** ({day}): {state} {mark}");
-    // From the time when there was one for all chats. Nobody knows which chat it is from, so it goes after a while.
-    let free: Vec<&str> = now.lines().filter(|line| !line.contains("<!-- chat ") && !line.trim().is_empty()).collect();
-    let earlier = if free.is_empty() { now.lines().find(|line| line.ends_with(EARLIER)).map(str::to_owned) } else { Some(format!("- **Earlier**: {} {EARLIER}", tidy(&free.join(" "), LONGEST_STATE))) };
-    let mut lines = vec![line.clone()];
-    lines.extend(now.lines().filter(|l| l.contains("<!-- chat ") && !l.ends_with(EARLIER) && Some(*l) != old).map(str::to_owned));
-    let mut away = lines.split_off(lines.len().min(MOST_STATES));
-    match earlier {
-        Some(earlier) if lines.len() < 3 => lines.push(earlier),
-        Some(earlier) => away.push(earlier),
-        None => {}
+    let place = |line: &String| LABELS.iter().position(|label| line[2.min(line.len())..].starts_with(label)).unwrap_or(LABELS.len());
+    lines.sort_by_key(place);
+    let new = |all: &[String], other: &[String]| all.iter().filter(|line| !other.contains(line)).cloned().collect::<Vec<_>>();
+    let part = Part { key: "chats".into(), chat: Some(task.chat), made: find(page, "chats").is_none(), added: new(&lines, &before), gone: new(&before, &lines) };
+    if !part.added.is_empty() || !part.gone.is_empty() {
+        set_chat(page, task.chat, task.title, &lines);
     }
-    ensure(page, "state");
-    set(page, "state", &lines.join("\n"));
-    Some((line, old.map(str::to_owned).into_iter().collect(), away))
+    (part, finished)
 }
 
 /// Takes out the one line of a section that begins with these words.
@@ -600,43 +1042,94 @@ fn take_line(page: &mut String, key: &str, start: &str) -> Option<String> {
 fn write_page(project: &Path, task: &Task, notes: &Notes, recipe_file: &mut Option<String>) -> Result<Saved, Trouble> {
     chosen(project)?;
     let path = home(project).join(FILE);
-    let old = match fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(Trouble::reading(&path, error)),
-    };
-    let mut page = old.clone().unwrap_or_else(|| HEAD.to_owned());
-    let mut saved = Saved { why: notes.why.clone(), made: old.is_none(), ..Saved::default() };
-    // A recipe can always be undone, also when it is the first thing in the file.
-    let old = old.or_else(|| notes.recipe.is_some().then(|| page.clone()));
+    let there = text_of(&path)?;
+    let old = Pages { project: there.clone().unwrap_or_default(), context: text_of(&context_file(project))?.unwrap_or_default() };
+    let mut pages = old.clone().upgraded();
+    if !nothing_lost(&old.project, &pages) {
+        return Err(lost(project));
+    }
+    let mut saved = Saved { why: notes.why.clone(), made: there.is_none(), made_context: old.context.is_empty(), ..Saved::default() };
+    if pages.project.is_empty() {
+        pages.project.push_str(HEAD);
+    }
+    if pages.context.is_empty() {
+        pages.context.push_str(CONTEXT_HEAD);
+    }
+    if notes.sorted {
+        pages.context = pages.context.replace(UNSORTED, "");
+    }
     let day = task.when.split(' ').next().unwrap_or_default();
-    let tidied = |items: &[String], most: usize| items.iter().map(|item| tidy(item, LONGEST)).filter(|item| !item.is_empty()).take(most).collect::<Vec<_>>();
+    // What leaves project.md, and what is too long for it.
+    let mut aside: Vec<String> = Vec::new();
     let mut away: Vec<(&str, Vec<String>)> = Vec::new();
-    let (came, went, mut no_room) = put_facts(&mut page, &notes.facts);
-    let had = |key: &str| old.as_deref().is_some_and(|page| find(page, key).is_some());
+
+    let (chat, finished) = put_chat(&mut pages.project, task, day, notes);
+    aside.extend(finished);
+    if !chat.added.is_empty() || !chat.gone.is_empty() {
+        saved.parts.push(chat);
+    }
+    let made = find(&pages.project, "facts").is_none();
+    let (came, went, mut no_room) = put_facts(&mut pages.project, &notes.facts);
     if !came.is_empty() {
-        saved.parts.push(Part { key: "facts".into(), made: !had("facts"), added: came, gone: went });
+        aside.extend(went.iter().map(|line| format!("No longer: {}", line.trim_start_matches("- "))));
+        saved.parts.push(Part { key: "facts".into(), chat: None, made, added: came, gone: went });
     }
     // A choice that has no place among the facts is still kept.
     no_room.extend(notes.changes.iter().cloned());
-    let lists = [
-        ("instructions", tidied(&notes.instructions, usize::MAX), End::Bottom),
-        ("preferences", tidied(&notes.preferences, usize::MAX), End::Bottom),
-        ("changes", tidied(&no_room, MOST_LINES + no_room.len() - notes.changes.len()), End::Top),
-        ("worked", tidied(&notes.worked, MOST_LINES), End::Top),
-        ("failed", tidied(&notes.failed, MOST_LINES), End::Top),
+    let first = body(&pages.project, "goal").is_empty();
+    let objective = [notes.objective.clone()];
+    let (goal, turn): (&[String], &[String]) = if first { (&objective, &[]) } else { (&[], &objective) };
+    let same_goal = plain(&body(&pages.project, "goal")) == plain(&tidy(&notes.objective, LONGEST_RULE));
+    let wishes = [notes.instructions.clone(), notes.preferences.clone()].concat();
+    let lists: [(&str, &[String], usize, End); 14] = [
+        ("goal", goal, usize::MAX, End::Bottom),
+        ("turns", if same_goal { &[] } else { turn }, usize::MAX, End::Bottom),
+        ("instructions", &wishes, usize::MAX, End::Bottom),
+        ("limits", &notes.limits, usize::MAX, End::Bottom),
+        ("decisions", &notes.decisions, usize::MAX, End::Bottom),
+        ("corrections", &notes.corrections, usize::MAX, End::Bottom),
+        ("rejected", &notes.rejected, usize::MAX, End::Bottom),
+        ("later", &notes.later, usize::MAX, End::Bottom),
+        ("failed", &notes.failed, usize::MAX, End::Top),
+        ("recipes", &notes.good, usize::MAX, End::Top),
+        ("how", &notes.how, usize::MAX, End::Top),
+        ("changes", &no_room, MOST_LINES + no_room.len() - notes.changes.len(), End::Top),
+        ("worked", &notes.worked, MOST_LINES, End::Top),
+        ("done", &[], 0, End::Top),
     ];
-    for (key, items, end) in lists {
-        let known: Vec<String> = body(&page, key).lines().map(plain).collect();
-        let items: Vec<String> = items.into_iter().filter(|item| !known.contains(&plain(item))).collect();
-        // The user's own rules and wishes only make room for newer ones.
-        let theirs = matches!(key, "instructions" | "preferences");
-        let gone: Vec<String> = if theirs && items.is_empty() { Vec::new() } else { notes.outdated.iter().filter_map(|start| take_line(&mut page, key, start)).collect() };
-        let items = if theirs { items } else { items.iter().map(|item| format!("{item} ({day})")).collect() };
-        let added = add_to(&mut page, key, &items, end);
+    // The user's own words only make room for newer ones.
+    let theirs = |key: &str| matches!(key, "turns" | "instructions" | "limits" | "decisions" | "corrections" | "rejected");
+    let newer = lists.iter().any(|(key, items, ..)| theirs(key) && !items.is_empty()) || !notes.chat.corrections.is_empty() || !notes.chat.decisions.is_empty();
+    for (key, items, most, end) in lists.into_iter().filter(|list| list.0 != "done") {
+        let longest = if in_context(key) { LONGEST } else { LONGEST_RULE };
+        let known: Vec<String> = body(pages.of(key), key).lines().map(plain).collect();
+        let mut new: Vec<String> = Vec::new();
+        for item in items.iter().filter(|item| !item.trim().is_empty()).take(most) {
+            let short = tidy(item, longest);
+            if known.contains(&plain(&short)) {
+                continue;
+            }
+            let whole = tidy(item, 4000);
+            if whole != short && !in_context(key) {
+                aside.push(format!("In full: {whole}"));
+            }
+            new.push(short);
+        }
+        let may_go = key != "goal" && (!theirs(key) || newer);
+        let page = pages.of(key);
+        let made = find(page, key).is_none();
+        let starts = notes.outdated.iter().chain(notes.chat.done.iter().filter(|_| key == "later"));
+        let gone: Vec<String> = if may_go { starts.filter_map(|start| take_line(page, key, start)).collect() } else { Vec::new() };
+        let dated = in_context(key) || matches!(key, "failed" | "recipes" | "turns");
+        let new: Vec<String> = if dated { new.iter().map(|item| format!("{item} ({day})")).collect() } else { new };
+        let added = add_to(page, key, &new, end);
         if !added.is_empty() || !gone.is_empty() {
-            away.push((key, gone.clone()));
-            saved.parts.push(Part { key: key.to_owned(), made: !had(key), added, gone });
+            if in_context(key) {
+                away.push((key, gone.clone()));
+            } else {
+                aside.extend(gone.iter().map(|line| format!("No longer: {}", line.trim_start_matches("- "))));
+            }
+            saved.parts.push(Part { key: key.to_owned(), chat: None, made, added, gone });
         }
     }
     let mut earlier_recipe = None;
@@ -648,44 +1141,56 @@ fn write_page(project: &Path, task: &Task, notes: &Notes, recipe_file: &mut Opti
         let title = first_line(title, 80).replace(['[', ']'], "");
         let line = format!("[{title}]({RECIPES}/{name}): {} ({day})", first_line(&recipe.goal, 120));
         // The one with the same title is the one that was changed.
-        let now = body(&page, "recipes");
+        let page = &mut pages.project;
+        let made = find(page, "recipes").is_none();
+        let now = body(page, "recipes");
         let before = now.lines().find(|line| recipe_title(line).is_some_and(|known| plain(known) == plain(&title)));
         earlier_recipe = before.and_then(self::recipe_file).map(str::to_owned);
         if let Some(before) = before {
-            set(&mut page, "recipes", &now.lines().filter(|l| *l != before).collect::<Vec<_>>().join("\n"));
+            set(page, "recipes", &now.lines().filter(|l| *l != before).collect::<Vec<_>>().join("\n"));
         }
-        let added = add_to(&mut page, "recipes", &[line], End::Top);
-        saved.parts.push(Part { key: "recipes".into(), made: !had("recipes"), added, gone: before.map(str::to_owned).into_iter().collect() });
-    }
-    if let Some((line, gone, old)) = put_state(&mut page, task, day, &notes.state) {
-        away.push(("state", old));
-        saved.parts.insert(0, Part { key: "state".into(), made: !had("state"), added: vec![line], gone });
+        let added = add_to(page, "recipes", &[line], End::Top);
+        saved.parts.push(Part { key: "recipes".into(), chat: None, made, added, gone: before.map(str::to_owned).into_iter().collect() });
     }
     let entry = format!("{} \u{b7} {} \u{b7} {} \u{b7} {}", task.when, task.agent, first_line(&tidy(&one_line(task.asked), 400), 120), task.outcome);
-    let made = !had("log");
-    let added = add_to(&mut page, "log", &[entry], End::Top);
-    if !added.is_empty() {
-        saved.parts.push(Part { key: "log".into(), made, added, gone: Vec::new() });
+    let aside: Vec<String> = aside.iter().map(|line| format!("{} ({day})", tidy(line, 4100))).collect();
+    for (key, items) in [("done", aside), ("log", vec![entry])] {
+        let made = find(&pages.context, key).is_none();
+        let added = add_to(&mut pages.context, key, &items, End::Top);
+        if !added.is_empty() {
+            saved.parts.push(Part { key: key.into(), chat: None, made, added, gone: Vec::new() });
+        }
     }
     saved.recipe.clone_from(recipe_file);
     for (key, lines) in away {
         archive(project, key, &lines)?;
     }
     for (key, most) in KEPT {
-        move_old(project, &mut page, key, most)?;
+        move_old(project, pages.of(key), key, most)?;
+    }
+    if there.is_none() && pages.project == HEAD {
+        // Only something for context.md came.
+        pages.project.clear();
+        saved.made = false;
+    }
+    if old.project == pages.project && old.context == pages.context {
+        return Ok(saved);
     }
     let mut copy = None;
-    if let Some(old) = old {
-        if old == page {
-            return Ok(saved);
-        }
-        let copy = copy.insert(keep_copy(project, &old)?);
+    if there.is_some() || !old.context.is_empty() || recipe_file.is_some() {
+        // A recipe can always be undone, also when it is the first thing in the file.
+        let copy = copy.insert(keep_copy(project, &if there.is_some() { old.clone() } else { Pages { project: HEAD.into(), ..old.clone() } })?);
         if let Some(name) = recipe_file {
             let note = copy.with_extension("recipe");
             at("write", &note, fs::write(&note, name))?;
         }
     }
-    replace(&path, &page)?;
+    if old.context != pages.context {
+        write_context(project, &pages.context)?;
+    }
+    if old.project != pages.project {
+        replace(&path, &pages.project)?;
+    }
     if let Some(before) = earlier_recipe {
         // If it cannot be moved it stays, but nothing leads to it any more.
         if let Ok(Some(moved)) = set_aside(project, &before, "replaced") {
@@ -703,30 +1208,38 @@ pub fn take_back(project: &Path, saved: &Saved) -> Result<bool, Trouble> {
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     chosen(project)?;
     let home = home(project);
-    let path = home.join(FILE);
-    let old = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(Trouble::reading(&path, error)),
-    };
-    let mut page = old.clone();
+    let old = Pages::read(project)?;
+    let mut pages = old.clone().upgraded();
     for part in &saved.parts {
-        let now = body(&page, &part.key);
+        // Saved by an earlier version.
+        let key = if part.key == "preferences" { "instructions" } else { &part.key };
+        let page = pages.of(key);
+        let now = part.chat.map_or_else(|| body(page, key).lines().map(str::to_owned).collect(), |chat| chat_lines(page, chat));
         let mut gone = part.gone.clone();
         let mut left: Vec<String> = Vec::new();
-        for line in now.lines() {
-            if part.added.iter().any(|added| added == line) {
+        for line in now {
+            if part.added.contains(&line) {
                 left.append(&mut gone);
             } else {
-                left.push(line.to_owned());
+                left.push(line);
             }
         }
-        set(&mut page, &part.key, &left.join("\n"));
-        if let Some(section) = SECTIONS.iter().find(|s| s.key == part.key).filter(|_| part.made && left.is_empty()) {
-            cut(&mut page, section);
+        if part.added.is_empty() {
+            // It only took lines away, such as a task that is done.
+            gone.retain(|line| !left.contains(line));
+            left.append(&mut gone);
+        }
+        if let Some(chat) = part.chat {
+            let title = body(page, "chats").lines().filter_map(chat_head).find(|(id, _)| *id == chat).map(|(_, title)| title.to_owned());
+            set_chat(page, chat, &title.unwrap_or_default(), &left);
+        } else {
+            set(page, key, &left.join("\n"));
+        }
+        if let Some(section) = SECTIONS.iter().find(|s| s.key == key).filter(|_| part.made && body(page, key).is_empty()) {
+            cut(page, section);
         }
     }
-    if page == old {
+    if pages.project == old.project && pages.context == old.context {
         return Ok(false);
     }
     if let Some(name) = &saved.recipe {
@@ -735,11 +1248,18 @@ pub fn take_back(project: &Path, saved: &Saved) -> Result<bool, Trouble> {
     if let Some((name, moved)) = &saved.replaced {
         put_back(project, name, moved)?;
     }
-    if saved.made && home == project && page.trim() == HEAD.trim() {
-        at("remove", &path, fs::remove_file(&path))?;
-    } else {
-        keep_copy(project, &old)?;
-        replace(&path, &format!("{}\n", page.trim_end()))?;
+    keep_copy(project, &old)?;
+    for (path, before, text, made, head) in [
+        (home.join(FILE), &old.project, &pages.project, saved.made && home == project, HEAD),
+        (context_file(project), &old.context, &pages.context, saved.made_context, CONTEXT_HEAD),
+    ] {
+        if made && text.trim() == head.trim() {
+            if path.is_file() {
+                at("remove", &path, fs::remove_file(&path))?;
+            }
+        } else if before != text {
+            replace(&path, &format!("{}\n", text.trim_end()))?;
+        }
     }
     Ok(true)
 }
@@ -773,6 +1293,17 @@ pub fn undo(project: &Path) -> Result<bool, Trouble> {
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     chosen(project)?;
     let Some(last) = copies(project)?.pop() else { return Ok(false) };
+    let before = last.with_extension("context");
+    // Copies of earlier versions have none, and then context.md stays as it is.
+    if let Some(text) = text_of(&before)? {
+        let file = context_file(project);
+        if !text.is_empty() {
+            replace(&file, &text)?;
+        } else if file.is_file() {
+            at("remove", &file, fs::remove_file(&file))?;
+        }
+        at("remove", &before, fs::remove_file(&before))?;
+    }
     replace(&home(project).join(FILE), &fs::read_to_string(&last).map_err(|error| Trouble::reading(&last, error))?)?;
     let note = last.with_extension("recipe");
     if let Ok(names) = fs::read_to_string(&note) {
@@ -813,7 +1344,7 @@ pub fn carry_over(old: &Path, new: &Path) -> Result<(), Trouble> {
     }
     // The page links to its older entries by the name that this folder has here.
     let own = folder_name(old);
-    for name in SECTIONS.map(|section| format!("{}-archive.md", section.key)) {
+    for name in SECTIONS.iter().map(|s| s.key).chain(["preferences", "state"]).map(|key| format!("{key}-archive.md")) {
         let file = old.join(own).join(&name);
         if file.is_file() {
             let folder = new.join(own);
@@ -821,6 +1352,11 @@ pub fn carry_over(old: &Path, new: &Path) -> Result<(), Trouble> {
             private_folder(new)?;
             copy(&file, &folder.join(name))?;
         }
+    }
+    let context = context_file(old);
+    if context.is_file() {
+        let to = if context.parent() == Some(old) { context_file(new) } else { private_folder(new)?.join(CONTEXT) };
+        copy(&context, &to)?;
     }
     copy(&page, &to.join(FILE))
 }
@@ -906,13 +1442,17 @@ fn add(page: &mut String, key: &str, items: &[String], end: End) -> Vec<String> 
 }
 
 /// How many lines stay in a section that grows with every task.
-const KEPT: [(&str, usize); 4] = [("log", 30), ("changes", 15), ("worked", 10), ("failed", 10)];
+const KEPT: [(&str, usize); 6] = [("log", 30), ("changes", 30), ("worked", 30), ("failed", 30), ("how", 30), ("done", 60)];
+
+/// How the line begins that leads to the older ones.
+const OLDER: &str = "Older entries: [";
 
 /// Keeps the file short to read: older lines go to a file of their own, linked from here.
 fn move_old(project: &Path, page: &mut String, key: &str, most: usize) -> Result<(), Trouble> {
-    let link = format!("Older entries: [{key}]({}{key}-archive.md)", if home(project) == project { format!("{}/", folder_name(project)) } else { String::new() });
+    let inside = in_context(key) && context_file(project).parent() != Some(project) || home(project) != project;
+    let link = format!("{OLDER}{key}]({}{key}-archive.md)", if inside { String::new() } else { format!("{}/", folder_name(project)) });
     let all = body(page, key);
-    let lines: Vec<&str> = all.lines().filter(|line| *line != link).collect();
+    let lines: Vec<&str> = all.lines().filter(|line| !line.starts_with(OLDER)).collect();
     if lines.len() <= most {
         return Ok(());
     }
@@ -975,22 +1515,26 @@ pub fn private_folder(project: &Path) -> Result<PathBuf, Trouble> {
     Ok(folder)
 }
 
-fn keep_copy(project: &Path, text: &str) -> Result<PathBuf, Trouble> {
+fn keep_copy(project: &Path, pages: &Pages) -> Result<PathBuf, Trouble> {
     let old = copies(project)?;
+    let is = |path: &Path, text: &str| fs::read_to_string(path).is_ok_and(|kept| kept == text);
     // The last try got this far.
-    if let Some(last) = old.last().filter(|last| fs::read_to_string(last).is_ok_and(|kept| kept == text)) {
+    if let Some(last) = old.last().filter(|last| is(last, &pages.project) && is(&last.with_extension("context"), &pages.context)) {
         return Ok(last.clone());
     }
     let last = old.last().and_then(|path| path.file_stem()?.to_str()?.parse::<u64>().ok());
     let folder = private_folder(project)?.join("copies");
     at("make the folder", &folder, fs::create_dir_all(&folder))?;
     let copy = folder.join(format!("{:010}.md", last.unwrap_or(0) + 1));
-    at("make", &copy, fs::write(&copy, text))?;
+    let context = copy.with_extension("context");
+    at("make", &context, fs::write(&context, &pages.context))?;
+    at("make", &copy, fs::write(&copy, &pages.project))?;
     for path in old.iter().take((old.len() + 1).saturating_sub(KEPT_COPIES)) {
         at("remove", path, fs::remove_file(path))?;
-        let note = path.with_extension("recipe");
-        if note.is_file() {
-            at("remove", &note, fs::remove_file(&note))?;
+        for note in ["recipe", "context"].map(|end| path.with_extension(end)) {
+            if note.is_file() {
+                at("remove", &note, fs::remove_file(&note))?;
+            }
         }
     }
     Ok(copy)

@@ -203,6 +203,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS memory_saves (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, changes TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS page_saves (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, saved TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS failed_steps (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS step_outputs (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, text TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS about_me_lines (id INTEGER PRIMARY KEY, chat INTEGER NOT NULL, line TEXT NOT NULL UNIQUE, answered INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS waiting_notes (id INTEGER PRIMARY KEY, project TEXT NOT NULL, entry TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS agents (
@@ -315,15 +316,21 @@ impl Store {
 
     /// Saves a new chat and returns its id. The `id` in `chat` is not used.
     pub fn add_chat(&self, chat: &Chat) -> Result<i64> {
-        self.db.execute(
-            "INSERT INTO chats (title, project, agent, account, model, effort, mode, conversation, open)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        let write = self.db.unchecked_transaction()?;
+        // Standalone working folders and notes are keyed by this ID, even after deletion.
+        let id = write.query_row(
+            "INSERT INTO chats (id, title, project, agent, account, model, effort, mode, conversation, open)
+             VALUES (MAX(COALESCE((SELECT MAX(id) FROM chats), 0),
+                         COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE name = 'last chat id'), 0)) + 1,
+                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
             params![
                 chat.title, chat.project, self.kind_of(chat), chat.account, chat.model, chat.effort,
                 chat.mode, chat.conversation, chat.open
-            ],
+            ], |row| row.get::<_, i64>(0),
         )?;
-        Ok(self.db.last_insert_rowid())
+        write.execute("INSERT OR REPLACE INTO settings VALUES ('last chat id', ?1)", [id.to_string()])?;
+        write.commit()?;
+        Ok(id)
     }
 
     pub fn save_chat(&self, chat: &Chat) -> Result<()> {
@@ -485,6 +492,11 @@ impl Store {
         rows.collect()
     }
 
+    /// The end of what a command said, for an agent that looks it up later. The caller has hidden what is secret.
+    pub fn set_output(&self, message: i64, text: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO step_outputs VALUES (?1, ?2)", params![message, text]).map(drop)
+    }
+
     /// Asks the user about a line for `about-me.md`. After a no it is only asked `again` when they bring it up themselves.
     pub fn propose(&self, chat: i64, line: &str, again: bool) -> Result<()> {
         if again {
@@ -507,7 +519,8 @@ impl Store {
 
     /// Everything about the memory that is not in its folder, other than which projects are kept out.
     pub fn clear_memory(&self) -> Result<()> {
-        self.db.execute_batch("DELETE FROM waiting_memory; DELETE FROM memory_saves; DELETE FROM about_me_lines; DELETE FROM settings WHERE name LIKE 'taken out %';")
+        self.db.execute_batch("DELETE FROM waiting_memory; DELETE FROM memory_saves; DELETE FROM about_me_lines;
+            DELETE FROM waiting_notes WHERE project LIKE 'standalone:%'; DELETE FROM settings WHERE name LIKE 'taken out %';")
     }
 
     /// Whether agents may search this project's documents and code. Kept here and not in the
@@ -518,6 +531,11 @@ impl Store {
 
     pub fn set_setting(&self, name: &str, value: &str) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO settings VALUES (?1, ?2)", [name, value]).map(drop)
+    }
+
+    /// As if it had never been set.
+    pub fn drop_setting(&self, name: &str) -> Result<()> {
+        self.db.execute("DELETE FROM settings WHERE name = ?1", [name]).map(drop)
     }
 
     pub fn searched(&self, project: &str) -> Result<bool> {
@@ -539,8 +557,11 @@ impl Store {
 
     /// Only after the user said yes.
     pub fn delete_chat(&self, id: i64) -> Result<()> {
-        self.db.execute("DELETE FROM chats WHERE id = ?1", [id])?;
-        Ok(())
+        let write = self.db.unchecked_transaction()?;
+        write.execute("DELETE FROM waiting_notes WHERE project = ?1", [format!("{}{id}", crate::everywhere::STANDALONE_QUEUE)])?;
+        write.execute("DELETE FROM settings WHERE name = ?1", [format!("turn {id}")])?;
+        write.execute("DELETE FROM chats WHERE id = ?1", [id])?;
+        write.commit()
     }
 
     pub fn add_message(&self, chat: i64, role: Role, text: &str, images: &[String]) -> Result<i64> {
@@ -571,6 +592,18 @@ impl Store {
 
     pub fn set_like_told(&self, message: i64) -> Result<()> {
         self.db.execute("UPDATE likes SET told = 1 WHERE message = ?1", [message]).map(drop)
+    }
+
+    pub fn count_before(&self, chat: i64, message: i64) -> Result<usize> {
+        let count: i64 = self.db.query_row("SELECT count(*) FROM messages WHERE chat = ?1 AND id < ?2", [chat, message], |row| row.get(0))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// The oldest messages of a chat, up to `before`.
+    pub fn first_messages(&self, chat: i64, before: i64, limit: i64) -> Result<Vec<Message>> {
+        let sql = "SELECT max(id) FROM (SELECT id FROM messages WHERE chat = ?1 AND id < ?2 ORDER BY id LIMIT ?3)";
+        let last: Option<i64> = self.db.query_row(sql, [chat, before, limit], |row| row.get(0))?;
+        last.map_or(Ok(Vec::new()), |last| self.messages(chat, Some(last + 1), usize::MAX))
     }
 
     /// Up to `limit` messages before `before` (or the newest), oldest first.

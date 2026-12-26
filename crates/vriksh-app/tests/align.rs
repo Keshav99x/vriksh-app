@@ -398,3 +398,19 @@ fn every_reply_starts_in_one_line_inside_the_message_box() {
         assert!(asked.iter().all(|x| (x - asked[0]).abs() < 0.1), "{asked:?}");
     }
 }
+
+#[test]
+fn every_section_of_the_settings_is_in_the_middle_too() {
+    use vriksh_app::app::settings::Section;
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for size in [vec2(640.0, 480.0), vec2(1180.0, 780.0)] {
+            let (mut h, _data) = open(scale, size);
+            click(&mut h, "Settings");
+            for section in Section::ALL.into_iter().filter(|s| *s != Section::Memory) {
+                let name = section.words().0;
+                click(&mut h, name);
+                measure(&mut h, name);
+            }
+        }
+    }
+}

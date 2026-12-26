@@ -250,6 +250,8 @@ pub enum Event {
     /// The whole message `item`, replacing the pieces that came before.
     Message { item: String, text: String },
     Tool { item: String, title: String, detail: String, status: ToolStatus },
+    /// The end of what the command `item` said, when it worked. What a failed one said is in its detail.
+    Output { item: String, text: String },
     Ask { id: String, ask: Ask },
     /// The question no longer needs an answer.
     AskWithdrawn { id: String },
@@ -346,6 +348,16 @@ pub trait Adapter: Send {
     fn stop(&mut self);
     /// Lines waiting to be written to the program.
     fn outgoing(&mut self) -> Vec<String>;
+}
+
+/// The end of a command's output is kept, because the result stands there.
+const MOST_OUTPUT: usize = 3000;
+
+/// What to keep of a command's output, if it said anything.
+pub(crate) fn output(item: &str, said: &str) -> Option<Event> {
+    let said = said.trim();
+    let from = said.ceil_char_boundary(said.len().saturating_sub(MOST_OUTPUT));
+    (!said.is_empty()).then(|| Event::Output { item: item.to_owned(), text: said[from..].to_owned() })
 }
 
 pub fn first_line(text: &str, limit: usize) -> String {

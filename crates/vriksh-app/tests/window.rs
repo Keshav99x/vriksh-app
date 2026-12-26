@@ -148,7 +148,7 @@ fn a_manual_switch_preserves_the_draft_and_history_until_the_next_reply() {
 fn tabs_open_and_close() {
     let folder = tempfile::tempdir().unwrap();
     let mut h = open(folder.path());
-    h.get_by_label("Choose a project folder to start");
+    h.get_by_label("What should we work on?");
     h.get_by_label("New tab").click();
     h.run_steps(3);
     assert_eq!(app(&mut h).tabs.len(), 2);

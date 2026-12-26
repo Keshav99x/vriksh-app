@@ -11,17 +11,19 @@ use std::path::{Path, PathBuf};
 pub const EARLIER: &str = "earlier_messages";
 /// The most that one look brings, in bytes: about 1,000 tokens.
 pub const MOST: usize = 3600;
+/// How much of one long message comes at a time.
+const PART: usize = 2400;
 
 pub fn tool(chats: PathBuf) -> Extra {
     Extra {
         name: EARLIER,
         description: "Reads older messages of this chat, which the handover left out or shortened.",
-        takes: &[("words", "What to look for"), ("from", "Or the number of the message to read on from")],
+        takes: &[("words", "What to look for"), ("from", "Or the number of the message to read on from"), ("part", "With from: which part of a long message, 1 is its beginning")],
         kind: Kind::Earlier,
         run: Box::new(move |access, said| {
-            let from = said["from"].as_u64().or(said["from"].as_str().and_then(|n| n.trim().trim_start_matches('#').parse().ok()));
+            let number = |name: &str| said[name].as_u64().or(said[name].as_str().and_then(|n| n.trim().trim_start_matches('#').parse().ok())).map(|n| usize::try_from(n).unwrap_or(usize::MAX));
             let messages = read(&chats, access.chat).map_err(|error| format!("The chat could not be read: {error}"))?;
-            Ok(look(&messages, said["words"].as_str().unwrap_or_default(), from.map(|n| usize::try_from(n).unwrap_or(usize::MAX))))
+            Ok(look(&messages, said["words"].as_str().unwrap_or_default(), number("from"), number("part").unwrap_or(1)))
         }),
     }
 }
@@ -29,24 +31,28 @@ pub fn tool(chats: PathBuf) -> Extra {
 /// Who said it, and what.
 fn read(chats: &Path, chat: i64) -> rusqlite::Result<Vec<(String, String)>> {
     let db = Connection::open_with_flags(chats, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut query = db.prepare("SELECT role, text FROM messages WHERE chat = ?1 ORDER BY id")?;
-    let rows = query.query_map([chat], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+    let mut query = db.prepare("SELECT role, messages.text, coalesce(step_outputs.text, '') FROM messages LEFT JOIN step_outputs ON message = id WHERE chat = ?1 ORDER BY id")?;
+    let rows = query.query_map([chat], |row| {
+        let (text, output): (String, String) = (row.get(1)?, row.get(2)?);
+        Ok((row.get::<_, String>(0)?, if output.is_empty() { text } else { format!("{text}\n\n{output}") }))
+    })?;
     rows.collect()
 }
 
-fn look(messages: &[(String, String)], words: &str, from: Option<usize>) -> String {
+fn look(messages: &[(String, String)], words: &str, from: Option<usize>, part: usize) -> String {
     let said: Vec<(usize, String)> = messages.iter().enumerate().filter_map(|(at, (role, text))| {
         let (who, text) = match role.as_str() {
             "user" => ("User", text.clone()),
             "agent" => ("Agent", split_notes(text).0),
-            // What a step brought is long, and can be had again.
+            // The result of a command may be gone. What another step brought is long, and can be had again.
+            "tool" if text.starts_with("Run a command\n") => ("Step", text.replacen('\n', ": ", 1)),
             "tool" => ("Step", text.split_once('\n').map_or(text.clone(), |(title, about)| format!("{title}: {}", first_line(about, 160)))),
             _ => return None,
         };
         (!text.trim().is_empty()).then(|| (at + 1, format!("{who}: {}", hide(text.trim()))))
     }).collect();
     let low = words.to_lowercase();
-    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2).collect();
+    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || w.chars().all(|c| c.is_ascii_digit())).collect();
     let mut found: Vec<&(usize, String)> = said.iter().collect();
     let longest = if from.is_none() && !words.is_empty() {
         let score = |text: &str| {
@@ -59,7 +65,7 @@ fn look(messages: &[(String, String)], words: &str, from: Option<usize>) -> Stri
         900
     } else {
         found.retain(|m| m.0 >= from.unwrap_or(1));
-        2400
+        PART
     };
     if found.is_empty() {
         return format!("Nothing found. This chat has {} messages.", messages.len());
@@ -67,7 +73,11 @@ fn look(messages: &[(String, String)], words: &str, from: Option<usize>) -> Stri
     let mut chosen = Vec::new();
     let mut size = 0;
     for (at, text) in &found {
-        let text = if text.len() > longest { around(text, &words, longest) } else { text.clone() };
+        let text = match from {
+            Some(from) if text.len() > PART => piece(text, *at, if *at == from { part } else { 1 }),
+            None if text.len() > longest => format!("{}\n(Shortened. All of it: from {at}.)", around(text, &words, longest)),
+            _ => text.clone(),
+        };
         size += text.len() + 8;
         if size > MOST - 100 && !chosen.is_empty() {
             break;
@@ -84,12 +94,34 @@ fn look(messages: &[(String, String)], words: &str, from: Option<usize>) -> Stri
     out
 }
 
-/// The part of a long message where the words are, or its beginning.
+/// One part of a long message, and how to get the next one.
+fn piece(text: &str, at: usize, part: usize) -> String {
+    let start = text.floor_char_boundary(part.saturating_sub(1).saturating_mul(PART));
+    let end = text.floor_char_boundary(start.saturating_add(PART));
+    let more = if end < text.len() { format!("\n(#{at} goes on: from {at}, part {}.)", part.max(1) + 1) } else { String::new() };
+    if start == text.len() { format!("(#{at} has no part {part}.)") } else { format!("{}{more}", &text[start..end]) }
+}
+
+/// The part of a long message where the most of the words are together, or its beginning.
 fn around(text: &str, words: &[&str], most: usize) -> String {
     let low = text.to_lowercase();
+    let mut places: Vec<(usize, usize)> = words.iter().enumerate().flat_map(|(n, word)| low.match_indices(word).map(move |(at, _)| (at, n))).collect();
+    places.sort_unstable();
+    // The end of the stretch moves along with its beginning.
+    let (mut inside, mut end, mut best) = (vec![0usize; words.len()], 0, (0, 0));
+    for start in 0..places.len() {
+        while end < places.len() && places[end].0 < places[start].0 + most * 2 / 3 {
+            inside[places[end].1] += 1;
+            end += 1;
+        }
+        let different = inside.iter().filter(|n| **n > 0).count();
+        if different > best.0 {
+            best = (different, places[start].0);
+        }
+        inside[places[start].1] -= 1;
+    }
     // Some letters change their length in small letters. Then the place is only about right.
-    let place = words.iter().filter_map(|w| low.find(w)).min().unwrap_or(0).saturating_sub(most / 3);
-    let start = text.floor_char_boundary(if place < most / 3 { 0 } else { place });
+    let start = text.floor_char_boundary(if best.1 < most / 3 { 0 } else { best.1 - most / 6 });
     let end = text.floor_char_boundary((start + most).min(text.len()));
     format!("{}{}{}", if start > 0 { "\u{2026}" } else { "" }, &text[start..end], if end < text.len() { "\u{2026}" } else { "" })
 }
@@ -104,14 +136,36 @@ mod tests {
         all.insert(3, ("user".into(), "Use a two-hour timer, password: hunter22".into()));
         all.insert(4, ("tool".into(), "Run a command\nnode test.js\nlong output".into()));
         all.insert(5, ("note".into(), "Stopped".into()));
-        let said = look(&all, "timer", None);
+        let said = look(&all, "timer", None, 1);
         assert_eq!(said, "#4 User: Use a two-hour timer, password: [hidden: 8 characters]");
-        let said = look(&all, "", Some(4));
+        let said = look(&all, "", Some(4), 1);
         assert!(said.starts_with("#4 User: ") && said.contains("#5 Step: Run a command: node test.js\n") && !said.contains("Stopped") && said.len() <= MOST, "{said}");
         let next: usize = said.rsplit_once("from ").unwrap().1.trim_end_matches(".)").parse().unwrap();
-        assert!(look(&all, "", Some(next)).starts_with(&format!("#{next} ")));
-        assert!(look(&all, "words answer", None).len() <= MOST);
-        assert!(look(&all, "zebra", None).starts_with("Nothing found"));
-        assert_eq!(look(&[("user".into(), "ä".repeat(5000))], "", None).chars().next(), Some('#'));
+        assert!(look(&all, "", Some(next), 1).starts_with(&format!("#{next} ")));
+        assert!(look(&all, "words answer", None, 1).len() <= MOST);
+        assert!(look(&all, "zebra", None, 1).starts_with("Nothing found"));
+        assert_eq!(look(&[("user".into(), "ä".repeat(5000))], "", None, 1).chars().next(), Some('#'));
+    }
+
+    /// In a real chat the three layers stood at the end of a long answer, and nobody could read them.
+    #[test]
+    fn a_long_message_is_found_at_the_right_place_and_read_to_its_end() {
+        let long = format!("Layer cake is nice. {}### Layer 1\nAlways.\n### Layer 2\nBy relevance.\n### Layer 3\nThe whole history.", "Other w\u{f6}rds here. ".repeat(500));
+        let all = vec![("agent".to_owned(), long.clone()), ("tool".to_owned(), "Run a command\ncargo test\n\n212 passed".to_owned())];
+        let said = look(&all, "Layer 1, 2 and 3", None, 1);
+        assert!(said.contains("The whole history.") && said.contains("from 1.)"), "{said}");
+        let mut read = String::new();
+        for part in 1.. {
+            let said = look(&all, "", Some(1), part);
+            assert!(said.len() <= MOST);
+            let text = said.split("\n\n#2 ").next().unwrap().trim_start_matches("#1 ").to_owned();
+            let (piece, more) = text.split_once("\n(#1 goes on: ").map_or((text.as_str(), false), |(piece, _)| (piece, true));
+            read.push_str(piece);
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(read, format!("Agent: {long}"));
+        assert!(look(&all, "212 passed", None, 1).contains("#2 Step: Run a command: cargo test"));
     }
 }

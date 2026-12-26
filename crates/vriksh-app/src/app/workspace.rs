@@ -1,6 +1,7 @@
 //! Chrome, navigation, and independent sidebar widths.
+use super::settings::Section;
 use super::*;
-use crate::controls::{caption, choice, context_menu, hint, icon, icon_at, popup, under, HEIGHT, PAD, ROW, TEXT_AT};
+use crate::controls::{caption, context_menu, hint, icon, icon_at, popup, under, HEIGHT, PAD, ROW, TEXT_AT};
 use egui::{pos2, Rect, RectAlign, Stroke, ViewportCommand as Window};
 use std::collections::HashSet;
 
@@ -143,7 +144,7 @@ pub(super) fn logo(kind: AgentKind) -> egui::Image<'static> {
     egui::Image::new(logo_file(kind))
     .fit_to_exact_size(vec2(19., 19.))
 }
-fn region(ui: &mut Ui, id: &str, rect: Rect, draw: impl FnOnce(&mut Ui)) {
+pub(super) fn region(ui: &mut Ui, id: &str, rect: Rect, draw: impl FnOnce(&mut Ui)) {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
     child.set_clip_rect(rect);
     draw(&mut child);
@@ -169,11 +170,19 @@ impl VrikshApp {
             }
         }
     }
+    pub(super) fn choose_dictation(&mut self, small: bool) {
+        self.layout.prefs.small = small;
+        self.persist();
+    }
     pub(super) fn workspace(&mut self, ui: &mut Ui) {
         self.voice.poll(&mut self.tabs, ui.ctx());
         let all = ui.ctx().content_rect();
         ui.set_clip_rect(all);
         ui.painter().rect_filled(all, 0., look::pane_fill(self.glass.now(), true));
+        if let Some(section) = self.settings {
+            self.settings_page(ui, section);
+            return self.title_and_edges(ui, all, settings::list_width(all.width()));
+        }
         let mut main = all;
         let mut widths = self.layout.prefs.widths;
         for (i, w) in widths.iter_mut().enumerate() {
@@ -233,8 +242,12 @@ impl VrikshApp {
             }
         }
         region(ui, "chat", main, |ui| self.chat(ui));
+        self.title_and_edges(ui, all, main.left() - all.left());
+    }
+
+    fn title_and_edges(&mut self, ui: &mut Ui, all: Rect, beside: f32) {
         let mut title = all;
-        title.min.x = main.left();
+        title.min.x += beside;
         title.max.y = title.min.y + 46.;
         region(ui, "title", title, |ui| self.title(ui));
         if !ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
@@ -248,6 +261,8 @@ impl VrikshApp {
         ui.painter().rect_filled(rect, 0., Color32::from_rgba_unmultiplied(26, 26, 26, alpha));
         ui.painter().hline(rect.x_range(), rect.bottom() - 1., Stroke::new(1., Color32::from_white_alpha(21)));
         let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        // Above the settings it is only there to move and close the window.
+        let plain = self.settings.is_some();
         let drag = ui.interact(rect, ui.scope_id().with("drag"), Sense::click_and_drag());
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(Window::StartDrag)
@@ -258,12 +273,13 @@ impl VrikshApp {
         ui.spacing_mut().item_spacing.x = 4.;
         ui.allocate_ui_with_layout(rect.size(), Layout::left_to_right(Align::Center), |ui| {
             ui.add_space(4.);
-            if icon(ui, Icon::PanelLeft, if self.layout.prefs.visible[0] { "Hide chat list" } else { "Show chat list" }).clicked() {
+            if !plain && icon(ui, Icon::PanelLeft, if self.layout.prefs.visible[0] { "Hide chat list" } else { "Show chat list" }).clicked() {
                 self.layout.prefs.visible[0] ^= true;
                 self.persist()
             }
-            if let Some(tab) = self.tabs.get(self.active) {
+            if let Some(tab) = self.tabs.get(self.active).filter(|_| !plain) {
                 let folder = match &tab.project {
+                    _ if tab.chat.project.is_empty() && tab.started() => "No project".to_string(),
                     _ if tab.chat.project.is_empty() => "Choose folder".to_string(),
                     Some(project) => project.name.clone(),
                     None => folder_name(&tab.chat.project),
@@ -280,9 +296,11 @@ impl VrikshApp {
                 let menu = icon(ui, Icon::Dots, "Memory");
                 popup(&menu, RectAlign::BOTTOM_START, 230., false, |ui| {
                     caption(ui, "Memory");
-                    for (label, act) in
-                        [("Open project.md", Act::OpenMemory), ("Open recipes", Act::OpenRecipes), ("Undo the last change", Act::UndoMemory)]
-                    {
+                    let standalone = tab.chat.project.is_empty();
+                    let label = if standalone { "Open chat notes" } else { "Open project.md" };
+                    let actions = [Some((label, Act::OpenMemory)), (!standalone).then_some(("Open recipes", Act::OpenRecipes)),
+                        (!standalone).then_some(("Undo the last change", Act::UndoMemory))];
+                    for (label, act) in actions.into_iter().flatten() {
                         if Row::new(label).show(ui).clicked() {
                             acts.push(act);
                             ui.close();
@@ -315,17 +333,8 @@ impl VrikshApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.);
-                if icon(ui, Icon::Close, "Close window").clicked() {
-                    ui.ctx().send_viewport_cmd(Window::Close)
-                }
-                let (size, label) = if max { (Icon::Restore, "Restore") } else { (Icon::Maximise, "Maximise") };
-                if icon(ui, size, label).clicked() {
-                    ui.ctx().send_viewport_cmd(Window::Maximized(!max))
-                }
-                if icon(ui, Icon::Minimise, "Minimise").clicked() {
-                    ui.ctx().send_viewport_cmd(Window::Minimized(true))
-                }
-                if icon(ui, Icon::PanelRight, if self.layout.prefs.visible[1] { "Hide active chats" } else { "Show active chats" }).clicked() {
+                Self::window_buttons(ui, max);
+                if !plain && icon(ui, Icon::PanelRight, if self.layout.prefs.visible[1] { "Hide active chats" } else { "Show active chats" }).clicked() {
                     self.layout.prefs.visible[1] ^= true;
                     self.persist()
                 }
@@ -460,33 +469,9 @@ impl VrikshApp {
         let ui = &mut foot;
         self.accounts_menu(ui, compact);
         let r = Row::new("Settings").icon(Icon::Gear).fill().only_icon(compact).show(ui);
-        popup(&r, RectAlign::TOP_START, 210., false, |ui| {
-            caption(ui, "Glass strength");
-            for (strength, label) in Strength::ALL {
-                if choice(ui, label, self.glass.strength == strength).clicked() {
-                    self.acts.push(Act::Strength(strength));
-                }
-            }
-            ui.separator();
-            if Row::new("Tools").show(ui).clicked() {
-                self.acts.push(Act::ShowTools);
-                ui.close();
-            }
-            if self.memory.is_some() {
-                if Row::new("Memory").show(ui).clicked() {
-                    self.acts.push(Act::ShowMemory);
-                    ui.close();
-                }
-                ui.separator();
-            }
-            caption(ui, "Local dictation");
-            for (small, label) in [(false, "Whisper Turbo"), (true, "Whisper Small")] {
-                if choice(ui, label, self.layout.prefs.small == small).clicked() {
-                    self.layout.prefs.small = small;
-                    dirty = true;
-                }
-            }
-        });
+        if r.clicked() {
+            self.acts.push(Act::Settings(Section::Look));
+        }
         if dirty {
             self.persist()
         }

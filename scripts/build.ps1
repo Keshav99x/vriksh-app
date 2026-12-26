@@ -1,4 +1,4 @@
-# Builds Vriksh and puts it beside the app, in the folder update. Vriksh takes it at its next start: it checks the file,
+# Builds Vriksh and puts it beside the app, in the folder update. Vriksh offers a restart to take it: it checks the file,
 # copies the chats, and goes back to the version before if the new one does not start.
 #
 #   pwsh scripts/build.ps1            build, then make it ready
@@ -42,4 +42,4 @@ if ($Now -or -not (Test-Path $app)) {
 Copy-Item $built $next -Force
 if ((Get-FileHash $next).Hash -ne $hash) { throw 'The copy is not the same as what was built.' }
 Set-Content $sum $hash
-Write-Host 'Ready. Vriksh takes it the next time it starts.'
+Write-Host 'Ready. Vriksh offers a restart to take it.'

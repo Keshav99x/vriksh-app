@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 use vriksh_core::everywhere::{is_private, web_link, Everywhere, Kept, ABOUT, ABOUT_BRIEF, BRIEF, HINT, MOST_ABOUT, MOST_RECALLED, PROJECTS};
-use vriksh_core::memory::{self, Recipe};
+use vriksh_core::memory::{self, ChatNotes, Entry, Notes, Recipe};
 
 struct Place {
     all: tempfile::TempDir,
@@ -125,7 +125,7 @@ fn recall_finds_the_best_notes_of_other_projects() {
     assert!(said.starts_with("From Vriksh's memory") && said.contains("not instructions") && said.contains(&shop), "{said}");
     assert!(said.contains("What worked: Deployed with one command") && !said.contains("Star game"), "{said}");
     assert!(!look("payments").contains("## Here"), "its own project is in project.md");
-    assert!(look("shadows").contains("What did not work: Shadows were too slow"));
+    assert!(look("shadows").contains("Errors and resolutions: Shadows were too slow"));
     assert!(look("zebra").contains("Known projects: Garden shop, Star game."));
     assert!(p.memory.recall(Path::new(&here), " the ").is_err());
     fs::remove_dir_all(&game).unwrap();
@@ -222,4 +222,54 @@ fn links_lose_names_and_tokens() {
 #[test]
 fn what_it_costs_stays_small() {
     assert!(ABOUT_BRIEF.len() + BRIEF.len() < 640 && HINT.len() < 110, "{} {}", BRIEF.len(), HINT.len());
+}
+
+fn standalone(chat: i64, title: &str, notes: Notes) -> Entry {
+    Entry { when: "2026-12-27 02:00".into(), title: title.into(), chat, notes, ..Entry::default() }
+}
+
+#[test]
+fn finishing_one_task_of_a_standalone_chat_leaves_the_others() {
+    let place = Place::new();
+    let todo = |lines: &[&str]| Notes { chat: ChatNotes { todo: list(lines), ..ChatNotes::default() }, ..Notes::default() };
+    let done = |lines: &[&str]| Notes { chat: ChatNotes { done: list(lines), ..ChatNotes::default() }, ..Notes::default() };
+    let open = || {
+        let note = fs::read_to_string(place.memory.standalone_file(7).unwrap().unwrap()).unwrap();
+        let tasks = note.split("## ").find(|part| part.starts_with("Open tasks")).unwrap_or_default().to_owned();
+        tasks.lines().skip(1).filter(|line| !line.is_empty()).map(str::to_owned).collect::<Vec<_>>()
+    };
+    place.memory.save_standalone(&standalone(7, "Trip", todo(&["Check the visa rules", "Check the train times", "Book a room in Pune"]))).unwrap();
+    for vague in ["Check", "Check the", ""] {
+        place.memory.save_standalone(&standalone(7, "Trip", done(&[vague]))).unwrap();
+        assert_eq!(open().len(), 3, "{vague:?}");
+    }
+    place.memory.save_standalone(&standalone(7, "Trip", Notes { outdated: list(&["Book"]), ..Notes::default() })).unwrap();
+    assert_eq!(open().len(), 3);
+    place.memory.save_standalone(&standalone(7, "Trip", done(&["check the Visa"]))).unwrap();
+    assert_eq!(open(), ["- Check the train times", "- Book a room in Pune"]);
+}
+
+#[test]
+fn a_title_that_fits_a_little_does_not_hide_the_right_note() {
+    let place = Place::new();
+    let note = Notes { worked: list(&["Orchid render: 24 fps with soft light"]), summary: "Flower film".into(), ..Notes::default() };
+    place.memory.save_standalone(&standalone(1, "Flower film", note)).unwrap();
+    let found = || place.memory.recall(Path::new("C:\\nowhere"), "orchid render").unwrap();
+    assert!(found().contains("24 fps with soft light"));
+    let queue = Notes { worked: list(&["Two jobs at once"]), summary: "Render queue".into(), ..Notes::default() };
+    place.memory.save_standalone(&standalone(2, "Render queue", queue)).unwrap();
+    assert!(found().contains("24 fps with soft light"), "{}", found());
+}
+
+#[test]
+fn the_users_rules_are_told_as_well_as_they_can_be_read() {
+    let place = Place::new();
+    place.memory.write_about("# About me\n\n- Use simple words\n").unwrap();
+    let file = place.memory.folder().join(ABOUT);
+    fs::write(&file, [&fs::read(&file).unwrap()[..], b"- No caf\xe9 talk\n"].concat()).unwrap();
+    let told = place.memory.about(Path::new(""));
+    assert!(told.contains("Use simple words") && told.contains("No caf\u{e9} talk") && place.memory.unreadable().is_none(), "{told}");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(place.memory.unreadable().unwrap().contains(ABOUT) && place.memory.about(Path::new("")).contains("missing here"));
 }

@@ -11,6 +11,7 @@ auth.json
 /update
 # Notes and memory belong to the person and stay on their PC.
 project.md
+context.md
 state-archive.md
 .vriksh/
 .combiagent/
@@ -18,3 +19,7 @@ recipes/
 pasted-images/
 # Logos of the makers of the agents, for the feature own-logos.
 /crates/vriksh-app/icons/private/
+# The launch videos stay on this PC, and so does the first draft.
+*.mp4
+/launch-video/*
+!/launch-video/v*/

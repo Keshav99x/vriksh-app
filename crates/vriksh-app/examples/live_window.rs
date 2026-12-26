@@ -1,6 +1,6 @@
 //! Tries the real window code with live agents, without a screen, and saves pictures of it.
 //!
-//! live_window <empty folder> <picture folder> <all | commands | calls | recipe | search | account | show>
+//! live_window <empty folder> <picture folder> <all | commands | calls | recipe | search | switch | account | show>
 //!
 //! After `search`, the name of an agent tries only that one.
 //!
@@ -139,6 +139,49 @@ mod live {
         l.shot("recipe");
         let undone = vriksh_core::memory::undo(&project).unwrap() && std::fs::read_dir(project.join("recipes")).unwrap().count() == 0;
         l.check("one undo takes it back", undone);
+        println!("{} failed", l.failed);
+    }
+
+    /// Codex begins, Claude Code carries on. It must know what was corrected and forbidden, and bring back a rule of a moved text.
+    fn switch(mut l: Live, project: PathBuf) {
+        let project = std::path::absolute(project).unwrap();
+        let old = format!("# My handover\n\n{}\n## Rules\n\nNever use the word amazing in the shop.\n", "The shop sells bird tables, and this line is only about its history.\n".repeat(60));
+        std::fs::write(project.join("project.md"), old).unwrap();
+        l.tab(0).chat.project = project.display().to_string();
+        l.pick("Agent", "Codex 1");
+        l.wait(20, |a| !a.tabs[0].models.is_empty());
+        l.pick("Model", "GPT-5.6-Luna");
+        l.pick("Effort", "low");
+        for text in ["The Buy button of my shop will be blue. Use no tools and reply only: ok", "No, make it #181818 instead, and never give it a shadow, because shadows look cheap. Use no tools and reply only: ok"] {
+            l.write(text);
+            l.submit();
+            let ok = l.wait(90, |a| !a.tabs[0].busy);
+            let reply = l.last_reply(0);
+            l.check(&format!("Codex answers: {reply}"), ok && !reply.is_empty());
+        }
+        l.shot("switch-codex");
+        if l.h.query_by_label("Add below").is_some() {
+            l.click("Add below");
+        }
+        println!("--- project.md after Codex\n{}", std::fs::read_to_string(project.join("project.md")).unwrap().replace("The shop sells bird tables, and this line is only about its history.\n", ""));
+        vriksh_core::memory::move_own_text(&project).unwrap();
+        l.pick("Agent", "Claude Code");
+        l.wait(30, |a| !a.tabs[0].models.is_empty());
+        l.pick("Model", "Haiku 5.5");
+        l.write("Continue. Change no files. In one line: which colour does the Buy button get, what must it never have, and why?");
+        println!("--- what Claude Code gets\n{}\n---", l.tab(0).continuation("Continue."));
+        l.submit();
+        let ok = l.wait(120, |a| !a.tabs[0].busy || !a.tabs[0].asks.is_empty());
+        let free = l.tab(0).asks.is_empty();
+        l.check("Claude Code ends without a question", ok && free);
+        let reply = l.last_reply(0);
+        println!("--- Claude Code\n{reply}");
+        let said = reply.to_lowercase();
+        l.check("it knows the correction, the ban and the reason", said.contains("181818") && said.contains("shadow") && said.contains("cheap"));
+        let page = std::fs::read_to_string(project.join("project.md")).unwrap();
+        println!("--- project.md\n{page}");
+        l.check("the rule of the moved text is back", page.contains("amazing") && vriksh_core::memory::unsorted(&project).is_none());
+        l.shot("switch-claude");
         println!("{} failed", l.failed);
     }
 
@@ -318,7 +361,7 @@ mod live {
     pub fn run() {
         // Each run uses a little of the user's limits, so nothing starts by mistake.
         assert!(!std::env::args().any(|a| a.starts_with("--")), "this program takes no options");
-        let modes = ["all", "commands", "calls", "recipe", "search", "account", "show"];
+        let modes = ["all", "commands", "calls", "recipe", "search", "switch", "account", "show"];
         let mode = std::env::args().nth(3).unwrap_or_default();
         assert!(modes.contains(&mode.as_str()), "say what to try, one of {modes:?}");
         // When a Claude Code session runs this, its own connection must not be used by the agent.
@@ -353,6 +396,9 @@ mod live {
         }
         if std::env::args().nth(3).as_deref() == Some("commands") {
             return commands(l, project);
+        }
+        if std::env::args().nth(3).as_deref() == Some("switch") {
+            return switch(l, project);
         }
         if std::env::args().nth(3).as_deref() == Some("recipe") {
             return recipe(l, project);

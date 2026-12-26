@@ -114,7 +114,7 @@ pub(super) fn saved(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) 
             acts.push(Act::Open(at, false));
         }
         let undo = ui.add(controls::quiet(RichText::new("Undo").color(DIM).underline()));
-        let about = if shown.page.is_some() { "Takes this out of project.md again. What came later stays." } else { "Takes this out of the memory of all projects. project.md stays as it is." };
+        let about = if shown.page.is_some() { "Takes this out of project.md and context.md again. What came later stays." } else { "Takes this out of the memory of all projects. project.md stays as it is." };
         if hint(undo, about).clicked() {
             acts.push(Act::UndoSaved(at));
         }
@@ -152,7 +152,7 @@ pub(super) fn saved(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) 
             ui.label(RichText::new(title).small().color(DIM));
             for (lines, sign, colour) in [(gone, "\u{2212}", DIM), (added, "+", TEXT)] {
                 for text in lines {
-                    let text = vriksh_core::memory::readable(text).trim_start_matches("- ").trim_start_matches("## ").replace("**", "");
+                    let text = vriksh_core::memory::readable(text).trim_start_matches("- ").trim_start_matches("### ").trim_start_matches("## ").replace("**", "");
                     ui.add(Label::new(RichText::new(format!("{sign} {text}")).color(colour)).wrap());
                 }
             }

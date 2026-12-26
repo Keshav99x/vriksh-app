@@ -136,6 +136,10 @@ where
         )
         .map_err(|e| e.to_string())
 }
+/// Why this model cannot be used on this PC.
+pub fn ready(small: bool) -> Result<(), String> {
+    paths(small).map(drop)
+}
 fn paths(small: bool) -> Result<(PathBuf, PathBuf), String> {
     let cli = programs::own_tool("whisper/Release/whisper-cli.exe");
     let model = programs::own_tool(if small { "whisper/small.bin" } else { "whisper/turbo.bin" });

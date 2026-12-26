@@ -1,5 +1,5 @@
-//! A new version waits in the folder `update` beside the app, and is taken at the next start. The app never closes
-//! itself for it.
+//! A new version waits in the folder `update` beside the app, and is taken at the next start. The app
+//! starts again for it only when the user clicks Restart.
 //!
 //! The old version does the work: it checks the new one, copies the chats, puts it in place and starts it. It ends only
 //! when the new one has drawn its window. Otherwise it puts everything back and goes on itself.

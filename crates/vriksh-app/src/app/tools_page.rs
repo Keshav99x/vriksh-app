@@ -50,7 +50,7 @@ impl Switches {
 }
 
 impl VrikshApp {
-    pub(super) fn tools_dialog(&mut self, ctx: &egui::Context) {
+    pub(super) fn tools_part(&mut self, ui: &mut Ui) {
         let Some(mut page) = self.added.page.take() else { return };
         let mut wish = None;
         let tab = self.tabs.get(self.active);
@@ -61,58 +61,34 @@ impl VrikshApp {
             enabled: !project.is_empty(),
         };
         let mut acts = Vec::new();
-        let size = ctx.content_rect().size();
-        let shown = egui::Modal::new(egui::Id::unique("tools")).frame(Frame::popup(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
-            ui.set_width((size.x - 80.).min(640.));
-            ui.spacing_mut().item_spacing.y = 6.;
-            ui.label(RichText::new("Tools for all agents").heading());
-            ui.horizontal(|ui| {
-                for (part, name) in [(Part::Servers, "MCP servers"), (Part::Skills, "Skills"), (Part::Plugins, "Plugins")] {
-                    if ui.add(Button::new(name).selected(page.part == part)).clicked() {
-                        wish = Some(Wish::Show(part));
-                    }
-                }
-            });
+        if let Some(part) = settings::pick(ui, page.part, &[(Part::Servers, "MCP servers"), (Part::Skills, "Skills"), (Part::Plugins, "Plugins")]) {
+            wish = Some(Wish::Show(part));
+        }
+        ui.add_space(8.);
+        let open = page.open.and_then(|id| self.added.server(id));
+        if open.is_some() && page.form.is_none() && ui.button("Back to all").clicked() {
+            wish = Some(Wish::Open(None));
+        }
+        match (page.part, &mut page.form, open) {
+            (Part::Servers, Some(form), _) => Self::server_form(ui, form, &mut wish),
+            (Part::Servers, None, Some(server)) => self.server_part(ui, server, &switches, &mut acts, &mut wish),
+            (Part::Servers, None, None) => self.servers_part(ui, &switches, &mut acts, &mut wish),
+            (Part::Skills, ..) => self.skills_part(ui, &switches, &mut acts, &mut wish),
+            (Part::Plugins, ..) => self.plugins_part(ui),
+        }
+        if let Some(problem) = &page.problem {
+            words(ui, problem, AMBER);
+        }
+        if page.form.is_some() {
             ui.add_space(4.);
-            let place = (page.part as u8, page.open, page.form.is_some());
-            ScrollArea::vertical().id_salt(("tools", place)).max_height((size.y - 210.).max(120.)).overlay_beside(ui, 20., |ui| {
-                let open = page.open.and_then(|id| self.added.server(id));
-                match (page.part, &mut page.form, open) {
-                    (Part::Servers, Some(form), _) => Self::server_form(ui, form, &mut wish),
-                    (Part::Servers, None, Some(server)) => self.server_part(ui, server, &switches, &mut acts, &mut wish),
-                    (Part::Servers, None, None) => self.servers_part(ui, &switches, &mut acts, &mut wish),
-                    (Part::Skills, ..) => self.skills_part(ui, &switches, &mut acts, &mut wish),
-                    (Part::Plugins, ..) => self.plugins_part(ui),
+            ui.horizontal(|ui| {
+                if ui.add(look::primary("Save")).clicked() {
+                    wish = Some(Wish::Save);
+                }
+                if ui.button("Cancel").clicked() {
+                    wish = Some(Wish::NoForm);
                 }
             });
-            if let Some(problem) = &page.problem {
-                words(ui, problem, AMBER);
-            }
-            ui.separator();
-            ui.horizontal(|ui| match (&page.form, page.open) {
-                (Some(_), _) => {
-                    if ui.add(look::primary("Save")).clicked() {
-                        wish = Some(Wish::Save);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        wish = Some(Wish::NoForm);
-                    }
-                }
-                (None, open) => {
-                    if open.is_some() && ui.button("Back to all").clicked() {
-                        wish = Some(Wish::Open(None));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
-                            wish = Some(Wish::Close);
-                        }
-                    });
-                }
-            });
-        });
-        // A click beside it must not throw away what was typed.
-        if wish.is_none() && self.modal.is_none() && shown.should_close() && page.form.is_none() {
-            wish = Some(Wish::Close);
         }
         self.added.page = Some(page);
         self.acts.extend(acts);
@@ -391,7 +367,7 @@ impl VrikshApp {
             });
         }
         if Row::new("All tools").show(ui).clicked() {
-            acts.push(Act::ShowTools);
+            acts.push(Act::Settings(settings::Section::Tools));
             ui.close();
         }
     }

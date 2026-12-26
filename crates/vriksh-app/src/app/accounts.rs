@@ -38,7 +38,7 @@ impl VrikshApp {
     }
 
     /// Asks each agent whose account it uses. This uses none of the limits.
-    fn look_up_accounts(&mut self) {
+    pub(super) fn look_up_accounts(&mut self) {
         for account in self.store.accounts.all() {
             self.look_up(&account);
         }
@@ -192,7 +192,7 @@ impl VrikshApp {
             let high = (ui.ctx().content_rect().height() - 200.).max(120.);
             egui::ScrollArea::vertical().max_height(high).overlay(ui, |ui| {
                 for account in self.store.accounts.all() {
-                    self.account_line(ui, &account);
+                    self.account_line(ui, &account, WIDTH, true);
                 }
             });
             if !self.store.accounts.is_empty() {
@@ -205,7 +205,8 @@ impl VrikshApp {
         });
     }
 
-    fn account_line(&mut self, ui: &mut Ui, account: &Account) {
+    /// `menu`: it stands in the Accounts menu, which closes when it has done its work.
+    pub(super) fn account_line(&mut self, ui: &mut Ui, account: &Account, wide: f32, menu: bool) {
         let (id, kind, label) = (account.id.as_str(), account.kind, account.name.as_str());
         if let Some(desk) = self.desks.get_mut(id) {
             desk.needed = Instant::now();
@@ -227,13 +228,13 @@ impl VrikshApp {
         let signed_in = self.known.get(id).is_some_and(|a| a.0);
         let act = if signed_in { "Sign out" } else { "Sign in" };
         let mut clicked = false;
-        ui.allocate_ui_with_layout(vec2(WIDTH, 48.), Layout::left_to_right(Align::Center), |ui| {
-            ui.set_min_size(vec2(WIDTH, 48.));
+        ui.allocate_ui_with_layout(vec2(wide, 48.), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(vec2(wide, 48.));
             ui.spacing_mut().item_spacing.x = 0.;
             ui.add_space(PAD);
             ui.add(workspace::logo(kind).fit_to_exact_size(vec2(18., 18.)));
             ui.add_space(10.);
-            let end = ui.painter().layout_no_wrap("Sign out".into(), egui::TextStyle::Button.resolve(ui.style()), TEXT).size().x + 2. * PAD;
+            let end = ui.painter().layout_no_wrap("Sign out".into(), egui::TextStyle::Button.resolve(ui.style()), TEXT).size().x + 2. * PAD + 3.;
             let room = ui.available_width() - end - HEIGHT - 16.;
             ui.allocate_ui_with_layout(vec2(room, 40.), Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
@@ -248,7 +249,11 @@ impl VrikshApp {
             clicked = r.clicked();
             ui.add_space(2.);
             let more = ui.add_enabled_ui(!going, |ui| controls::icon(ui, Icon::Dots, &format!("Options for {label}"))).inner;
-            controls::options(ui, &more, |ui| self.account_options(ui, account));
+            if menu {
+                controls::options(ui, &more, |ui| self.account_options(ui, account));
+            } else {
+                popup(&more, RectAlign::BOTTOM_END, 210., false, |ui| self.account_options(ui, account));
+            }
         });
         let waits = self.desks.get(id).map(|d| &d.tab);
         if let Some(twin) = twin {
@@ -278,10 +283,12 @@ impl VrikshApp {
         if clicked {
             if signed_in {
                 self.acts.push(Act::SignOut(id.into()));
-                ui.close();
+                if menu {
+                    ui.close();
+                }
             } else {
                 self.acts.push(Act::SignInTo(id.into()));
-                if self.open_chat_uses(id) || kind != AgentKind::Codex {
+                if menu && (self.open_chat_uses(id) || kind != AgentKind::Codex) {
                     ui.close();
                 }
             }

@@ -174,7 +174,7 @@ fn a_server_is_added_agreed_to_and_used() {
     assert!(app(&mut h).tabs[0].kit.tools.is_empty(), "off until it is switched on");
     click(&mut h, "fake: this chat");
     assert_eq!(app(&mut h).tabs[0].kit.tools.len(), 8);
-    click(&mut h, "Close");
+    click(&mut h, "Back to chats");
 
     begin(&mut h, r#"browse fake_execute_code {"code":"print(1)\nprint(2)"}"#);
     let (title, detail, reason) = asked(&mut h);
@@ -278,6 +278,7 @@ fn a_second_chat_learns_who_has_the_only_one() {
     reply(&mut h);
     let title = app(&mut h).tabs[0].chat.title.clone();
     click(&mut h, "New chat");
+    app(&mut h).choose_folder(&all.path().join("shop"));
     assert_eq!(app(&mut h).tabs.len(), 2);
     begin(&mut h, r#"browse fake_say {"text":"two"}"#);
     let said = reply(&mut h);
@@ -298,7 +299,7 @@ fn a_skill_reaches_the_agent_where_it_is_on() {
     click(&mut h, "Tools");
     click(&mut h, "Skills");
     click(&mut h, "small-reports: on in this project");
-    click(&mut h, "Close");
+    click(&mut h, "Back to chats");
     begin(&mut h, "args");
     let said = reply(&mut h);
     let place = all.path().join("data").join("tools").join("skills").join("small-reports");

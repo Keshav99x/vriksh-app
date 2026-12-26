@@ -64,6 +64,7 @@ pub struct Codex {
     stop_soon: bool,
     /// Only the account is looked at. No conversation is opened.
     only_account: bool,
+    defer_thread: bool,
     /// Codex's name for the sign-in that waits for the user's browser.
     login: Option<String>,
     /// Counts the sign-ins, so that only the latest one counts.
@@ -99,6 +100,7 @@ impl Codex {
             limit_told: false,
             stop_soon: false,
             only_account: false,
+            defer_thread: false,
             login: None,
             logins: 0,
             usual: None,
@@ -138,6 +140,11 @@ impl Codex {
     /// For looking at the account and signing in, without a project.
     pub fn only_account(mut self) -> Self {
         self.only_account = true;
+        self
+    }
+
+    pub fn defer_thread(mut self) -> Self {
+        self.defer_thread = true;
         self
     }
 
@@ -232,7 +239,9 @@ impl Codex {
                 }
                 let skills = json!({ "cwds": [self.launch.project] });
                 self.request("skills/list", skills, Request::Skills);
-                self.open_thread();
+                if !self.defer_thread || !self.waiting.is_empty() {
+                    self.open_thread();
+                }
                 Vec::new()
             }
             Request::Account => {
@@ -716,7 +725,13 @@ fn show(item: &Value, done: bool) -> Vec<Event> {
         Some("agentMessage") if done => {
             vec![Event::Message { item: id.clone(), text: text(item, "text") }]
         }
-        Some("commandExecution") => tool("Run a command", text(item, "command")),
+        Some("commandExecution") => {
+            let mut events = tool("Run a command", text(item, "command"));
+            if done && !matches!(item["status"].as_str(), Some("failed" | "declined")) {
+                events.extend(output(&id, &text(item, "aggregatedOutput")));
+            }
+            events
+        }
         Some("fileChange") => {
             let changes: Vec<_> = array(&item["changes"])
                 .iter()

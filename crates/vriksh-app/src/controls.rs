@@ -46,6 +46,12 @@ pub enum Icon {
     ThumbDown,
     NewChat,
     Pin,
+    Back,
+    Contrast,
+    Book,
+    Blocks,
+    Globe,
+    About,
 }
 
 impl Icon {
@@ -111,6 +117,18 @@ impl Icon {
                 })
                 .collect(),
             Self::Microphone => vec![boxed(0.0, -2.5, 6.0, 10.0, 3.0), arc(at(0.0, -0.5), vec2(5.5, 5.5), 0.0, 0.5), line(&[(0.0, 5.0), (0.0, 7.5)])],
+            Self::Back => vec![line(&[(5.5, 0.0), (-5.5, 0.0)]), line(&[(-1.0, -4.5), (-5.5, 0.0), (-1.0, 4.5)])],
+            Self::Contrast => {
+                let half = (0..=12).map(|n| at(0.0, 0.0) + Vec2::angled((n as f32 / 12.0 - 0.5) * std::f32::consts::PI) * 6.2).collect();
+                vec![Shape::circle_stroke(c, 6.2, pen), Shape::convex_polygon(half, colour, Stroke::NONE)]
+            }
+            Self::Book => vec![boxed(0.0, 0.0, 11.0, 13.0, 2.0), line(&[(-2.6, -6.5), (-2.6, 6.5)]), line(&[(0.3, -2.8), (2.7, -2.8)])],
+            Self::Blocks => vec![
+                boxed(-3.4, -3.4, 5.0, 5.0, 1.3), boxed(3.4, -3.4, 5.0, 5.0, 1.3), boxed(-3.4, 3.4, 5.0, 5.0, 1.3),
+                line(&[(3.4, 0.9), (3.4, 5.9)]), line(&[(0.9, 3.4), (5.9, 3.4)]),
+            ],
+            Self::Globe => vec![Shape::circle_stroke(c, 6.2, pen), arc(c, vec2(2.7, 6.2), 0.0, 1.0), line(&[(-6.2, 0.0), (6.2, 0.0)])],
+            Self::About => vec![Shape::circle_stroke(c, 6.2, pen), line(&[(0.0, -0.4), (0.0, 3.2)]), Shape::circle_filled(at(0.0, -3.0), 0.9, colour)],
             Self::Check => vec![line(&[(-5.0, 0.0), (-1.7, 3.6), (5.0, -3.6)])],
             // It turns down while the list below it opens.
             Self::Right => {

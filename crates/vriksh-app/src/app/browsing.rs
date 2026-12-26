@@ -142,7 +142,7 @@ impl VrikshApp {
             tab.problem = Some(missing.words().into());
             return wish.reply.send(Err(missing.words().into()));
         }
-        let (agent, level, project) = (tab.agent_name(), level(tab), PathBuf::from(&tab.chat.project));
+        let (agent, level, project) = (tab.agent_name(), level(tab), tab.working_folder(&self.programs).unwrap_or_default());
         let browser = match self.browser() {
             Ok(browser) => browser,
             Err(error) => return wish.reply.send(Err(error)),
@@ -319,7 +319,8 @@ impl VrikshApp {
             Err(error) => return self.tell_problem(error),
         };
         let tab = &self.tabs[self.active];
-        browser.set_up(chat, level(tab), Path::new(&tab.chat.project), self.usual_folder(chat));
+        let folder = tab.working_folder(&self.programs).unwrap_or_default();
+        browser.set_up(chat, level(tab), &folder, self.usual_folder(chat));
         self.browsing.big = Some(chat);
         self.browsing.fit = None;
         if self.browsing.pages.get(&chat).is_none_or(|p| p.tabs.is_empty()) {

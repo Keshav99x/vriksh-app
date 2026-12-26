@@ -140,8 +140,8 @@ fn an_approval_says_that_something_is_hidden_and_can_show_it() {
 }
 
 #[test]
-fn a_new_version_is_one_line_that_can_be_closed() {
-    const LINE: &str = "A new version is ready. It opens the next time you start Vriksh.";
+fn a_new_version_offers_a_restart_and_can_be_closed() {
+    const LINE: &str = "There is an update. Click Restart to update the app.";
     let data = tempfile::tempdir().unwrap();
     let mut h = open(data.path());
     assert!(h.query_by_label(LINE).is_none());
@@ -150,4 +150,55 @@ fn a_new_version_is_one_line_that_can_be_closed() {
     h.get_by_label(LINE);
     click(&mut h, "Close this message");
     assert!(h.query_by_label(LINE).is_none() && app(&mut h).new_version.is_none());
+
+    // What was typed and not sent is not lost without a question.
+    let folder = data.path().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    let own = folder.join("Vriksh.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &own).unwrap();
+    let a = app(&mut h);
+    a.own = Some(own.clone());
+    a.held = Some(vriksh_app::update::hold(data.path()).unwrap());
+    a.new_version = Some(true);
+    a.tabs[0].draft = "Not sent".into();
+    h.run_steps(3);
+    click(&mut h, "Restart");
+    h.get_by_label("Restart now?");
+    click(&mut h, "Cancel");
+    eframe::App::on_exit(app(&mut h), None);
+    assert!(app(&mut h).held.is_some(), "a usual end starts nothing");
+    app(&mut h).tabs[0].draft.clear();
+    click(&mut h, "Restart");
+    assert!(h.query_by_label("Restart now?").is_none());
+    eframe::App::on_exit(app(&mut h), None);
+    vriksh_app::update::hold(data.path()).expect("the next start can take the new version");
+    let since = std::time::Instant::now();
+    while !own.with_extension("again").exists() {
+        assert!(since.elapsed().as_secs() < 20, "it did not start again");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn moving_the_long_text_ends_the_warning_in_all_chats() {
+    let data = tempfile::tempdir().unwrap();
+    let mut h = open(data.path());
+    let project = data.path().join("project");
+    let a = app(&mut h);
+    let mut chat = a.tabs[0].chat.clone();
+    chat.id = a.store.add_chat(&chat).unwrap();
+    let second = vriksh_app::tab::Tab::open(&a.store, chat);
+    a.tabs.push(second);
+    let notes = vriksh_core::memory::Notes { state: "Begun".into(), ..Default::default() };
+    let task = vriksh_core::memory::Task { when: "2026-12-26 21:00", agent: "Codex", asked: "Begin", outcome: "Begun", chat: 1, title: "A chat" };
+    vriksh_core::memory::record(&project, &task, &notes).unwrap();
+    let page = std::fs::read_to_string(project.join("project.md")).unwrap();
+    std::fs::write(project.join("project.md"), format!("{}\n{page}", "A long line about the wood and the tools.\n".repeat(90))).unwrap();
+    a.tabs.iter_mut().for_each(|t| t.look_at_length());
+    h.run_steps(3);
+    click(&mut h, "Move old text to context.md");
+    assert!(h.query_by_label("project.md is long").is_none());
+    app(&mut h).active = 1;
+    h.run_steps(3);
+    assert!(h.query_by_label("project.md is long").is_none());
 }

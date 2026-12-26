@@ -44,14 +44,15 @@ Vriksh has no server and collects nothing. What you write goes to the agent that
 ## What it does
 
 - Find past chats on the left and active chats on the right. Drag either sidebar edge to resize, or use its title bar toggle to hide it. Right-click a chat to pin it.
-- Make projects with the plus beside **Projects**: a name, one or more folders, and a primary one where agents work. Point at a project to start a chat in it or to change it.
-- Each active chat has its own agent, model, effort, approval mode and project folder. Chats can work at the same time.
+- **New chat** and **New tab** start a standalone chat. To start a chat in a project, point at the project and click its new chat button.
+- Make projects with the plus beside **Projects**. Give each one a name and choose the primary folder where agents work. Each chat has its own agent, model, effort and approval mode.
 - Press **Shift+Enter** for a new line and **Enter** to send. The send button turns into Stop while an agent works.
 - The model and effort lists show real names. A new chat takes the ones you last chose for that agent.
 - The ring beside the model shows how much of the limits is used. Click it for each limit, when it starts again, and the tokens of this chat.
+- **Settings** at the bottom left opens a page with everything you can set, sorted into sections: look, agents, memory, tools, dictation, browser and about. **Esc** leads back to the chats.
 - Each account is kept apart, and shows who is signed in. The app never switches between accounts by itself.
 - The agent asks before it acts unless you choose another mode.
-- Use **+** for files or slash commands. Pictures are saved in the project's `pasted-images` folder. Other files are added to the draft by path.
+- Use **+** for files or slash commands. Pictures are saved in `pasted-images` in the chat's working folder. Other files are added to the draft by path.
 - The microphone transcribes locally with Whisper. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats discards unfinished dictation.
 - Press the middle mouse button in a chat and move the pointer up or down to scroll. The farther, the faster.
 - Point at a chat on the left for its full name and the day it was last used.
@@ -66,16 +67,20 @@ Vriksh has no server and collects nothing. What you write goes to the agent that
   look at any of its tabs, and press **Take over** to click and type yourself, for example to sign in. Sign-ins stay for the next time.
   When a file is downloaded, Vriksh asks where it goes. It asks before anything is bought, sent or deleted. The browser is the Edge or
   Chrome of this PC with a profile of its own, and needs Node.js 20 or newer. Vriksh asks before it gets Playwright (3.3 MB).
-- Private notes such as `project.md` stay out of the Git repository of a project by themselves.
+- Private notes such as `project.md` and `context.md` stay out of the Git repository of a project by themselves.
 - Add MCP servers and skills once for all agents in **Settings > Tools**, and switch them on for a chat or a project. Vriksh shows the whole
   command before a server runs for the first time, asks before each use, and keeps keys in the Credential Manager of Windows. **Add Blender** has the steps for Blender.
-- `project.md` in each project is kept up to date when something is worth saving, in labelled sections. Agents get only the part they need.
-- Change the agent in the middle of a chat, and the new one gets what matters: your messages, the answers, the changed files and what failed. It can look up the rest.
+- `project.md` in each project is kept up to date when something is worth saving, in labelled sections, and each new agent gets all
+  of it but the parts of other chats. `context.md` holds the rest, and an agent gets what fits your message.
+- Change the agent in the middle of a chat, and the new one gets your first and last messages, the newest answer, the open tasks,
+  the changed files and what failed. It can look up the rest.
 - What looks like a password or key in the steps of an agent is hidden. Not everything can be found, so still take care where you put keys.
 - Vriksh also has a memory of all projects, in the folder `.vriksh` of your Windows user. `about-me.md` holds your rules for every
   project, and each new conversation gets it. Nothing goes in without your click. The other projects are only looked up when an agent
   needs them. What a task saved can be taken back with **Undo**. Open, edit or clear it all in **Settings > Memory**, and keep a project
   out of it in its settings.
+- Standalone chats have their own short notes in `.vriksh/standalone`. `index.md` lists the chat names, dates and summaries.
+  Any chat can use `recall` to look up those notes when you refer to an earlier conversation.
 
 ![The limits and the tokens of a chat](docs/screenshots/usage-box.png)
 
@@ -110,7 +115,7 @@ Every version, back to the first one, is in the [changelog](CHANGELOG.md). It wa
 ## For developers
 
 - Build it on Windows with [Rust](https://rustup.rs): `powershell -ExecutionPolicy Bypass -File scripts/build.ps1`. It puts `Vriksh.exe` in this folder.
-  A later version waits in the folder `update` and goes in at the next start.
+  A later version waits in the folder `update`, and Vriksh offers a restart to take it.
 - `scripts/get-claude.ps1` and `scripts/get-codex.ps1` get a fixed version of these agents for this app only.
 - `cargo test --workspace` runs the tests. They use no agent limits. `vriksh-probe` and the `live_window` example talk to the real agents and use a little.
 - The `Vriksh.exe` of a release is built by [GitHub](.github/workflows/release.yml) from the code of its tag.

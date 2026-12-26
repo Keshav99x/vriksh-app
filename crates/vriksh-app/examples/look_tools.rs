@@ -129,7 +129,7 @@ fn main() {
         shot(&mut h, "skills");
         click(&mut h, "Plugins");
         shot(&mut h, "plugins");
-        click(&mut h, "Close");
+        click(&mut h, "Back to chats");
         click(&mut h, "Memory");
         shot(&mut h, "chat-menu");
         h.key_press(egui::Key::Escape);

@@ -5,9 +5,69 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
-## Unreleased
+## 0.19.0 - 2026-12-27
 
-Nothing yet.
+### Added
+- **Settings** opens a whole page instead of a small menu. Its sections stand at the left: Look, Agents, Memory, Tools, Dictation, Browser and
+  About. Memory and Tools are pages there now, not boxes. What you typed and did not save stays, and is marked **Not saved**.
+- The settings say when an agent waits for an answer. A click leads to its chat.
+- Vriksh warns before it sends a message when `project.md`, `context.md` or `about-me.md` cannot be read. The agent is told too.
+- When a turn is cut off, or its notes are damaged, the next message asks the agent for the notes once.
+
+### Fixed
+- One damaged letter or file no longer hides your other rules from the agents. Files that Notepad saved as ANSI or UTF-16 are read too, and
+  Vriksh never writes to them until they are saved as UTF-8.
+- In a standalone chat, finishing one task no longer removes other tasks that begin with the same words.
+- A search in the memory finds the right note, also when the title of another chat fits a little.
+- A reply is saved every two seconds while it arrives. After a crash or a power cut it is still there, marked as interrupted. Closing a chat
+  or Vriksh in the middle of a reply keeps the text too.
+- Notes that an agent wrote before you pressed Stop, or before it failed, are kept.
+- A damaged notes block is never shown in the chat.
+- A release is only made when all tests pass, and the tests never touch a real account folder.
+
+### Changed
+- Before a standalone chat is deleted, Vriksh says that the files and pictures in its own folder stay on this PC.
+
+## 0.18.3 - 2026-12-26
+
+### Fixed
+- **Move old text to context.md** also took rules out of `project.md`, where every agent sees them. With your next message, the agent now
+  puts the rules, decisions and open tasks of the moved text back as short lines. It is asked until it says that this is done.
+
+## 0.18.2 - 2026-12-26
+
+### Added
+- **New chat** and **New tab** start a standalone chat. Use the plus on a project to start a chat in that project.
+- Standalone chats keep short notes and an index in `.vriksh/standalone`. Any chat can look up those notes when you ask about an earlier conversation.
+
+## 0.18.1 - 2026-12-26
+
+### Added
+- The message about an update has a **Restart** button. Vriksh closes and opens again with the new version. It asks first when an agent is
+  working or when something you typed was not sent.
+
+### Fixed
+- After the long text of `project.md` was moved, the other open chats of the project still said that the page is long.
+
+## 0.18.0 - 2026-12-26
+
+### Added
+- **The next agent gets all of `project.md`.** It has new sections: objective, instructions, restrictions, decisions, corrections, rejected
+  approaches, tasks, errors, what you liked, and key facts. Each chat has a part of its own there, and an agent gets only that of its chat.
+- **`context.md`** holds what is not needed each time: how things work, changes, what worked, finished tasks and the log. An agent gets the
+  parts that fit your message. An old `project.md` is rearranged with the next note, and no line is lost.
+- When long text in `project.md` is not from Vriksh, one button moves it to `context.md`, word for word. It can be undone.
+- The end of what a command said is kept on this PC, so that the next agent can look up a test result.
+- Agents follow the rules of [Ponytail](https://github.com/DietrichGebert/ponytail) for small and complete changes, answer in few words, and sum up
+  a long answer in one line.
+
+### Changed
+- After a switch the agent gets the first two and the last two of your messages whole, the newest answer whole, and one line for each message
+  between. It was cut to about 1,500 tokens before.
+- Agents can read a long earlier message to its end, and the search finds the right place in it.
+
+### Fixed
+- A line of `project.md` that was too long was shortened for good. All of it is now in `context.md`.
 
 ## 0.17.1 - 2026-12-25
 

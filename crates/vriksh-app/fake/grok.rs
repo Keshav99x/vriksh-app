@@ -31,7 +31,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let beside = |what: &str| fs::read_to_string(std::env::current_exe().unwrap().with_extension(what)).ok();
-    let home = std::env::var_os("GROK_HOME").map(PathBuf::from);
+    // One that is not from a test is the real folder of whoever runs the tests. It is never touched.
+    let home = std::env::var_os("GROK_HOME").map(PathBuf::from).filter(|home| home.starts_with(std::env::temp_dir()));
     let account = || match &home {
         Some(home) => fs::read_to_string(home.join("account.txt")).ok(),
         None => beside("account").or(Some("usual@example.invalid".into())),
@@ -45,6 +46,8 @@ fn main() {
             return fs::rename(home.join("finish.txt"), home.join("account.txt")).unwrap();
         }
         (["logout"], Some(home)) => return fs::remove_file(home.join("account.txt")).unwrap(),
+        // Not the folder of a test, so there is nothing to sign out of.
+        (["logout"], None) => std::process::exit(2),
         (["agent", "--no-leader", "stdio"], _) => {}
         // The real one takes any other word as a prompt, which opens a browser or uses the limit.
         _ => {

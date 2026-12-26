@@ -23,6 +23,10 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($env:TAG -ne "v$version") { throw "The tag is $env:TAG, and the version is $version." }
+      - name: Test
+        run: |
+          cargo test --workspace --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build
         run: |
           # The program must not hold the folders of the machine that built it.

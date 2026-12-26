@@ -13,6 +13,10 @@ fn page(project: &Path) -> String {
     fs::read_to_string(project.join(memory::FILE)).unwrap()
 }
 
+fn context(project: &Path) -> String {
+    fs::read_to_string(project.join(memory::CONTEXT)).unwrap_or_default()
+}
+
 #[test]
 fn makes_a_labelled_page_and_adds_each_task() {
     let folder = tempfile::tempdir().unwrap();
@@ -24,13 +28,15 @@ fn makes_a_labelled_page_and_adds_each_task() {
     };
     record(folder.path(), &task("Make\na video"), &notes).unwrap();
     record(folder.path(), &task("Second"), &notes).unwrap();
-    let page = page(folder.path());
-    let there: Vec<&str> = page.lines().filter_map(|line| line.strip_prefix("## ")).collect();
-    assert_eq!(there, ["Preferences", "Current state", "What worked", "Log"], "in their order, and only those that have something");
+    let (page, context) = (page(folder.path()), context(folder.path()));
+    let there = |page: &str| page.lines().filter_map(|line| line.strip_prefix("## ").map(str::to_owned)).collect::<Vec<_>>();
+    assert_eq!(there(&page), ["Active instructions", "Chats"], "in their order, and only those that have something");
+    assert_eq!(there(&context), ["What worked", "Log"]);
     assert_eq!(page.matches("- Simple words").count(), 1);
-    assert_eq!(page.matches("- 24 fps (2026-12-24)").count(), 1);
-    assert!(page.contains("· Make a video · finished"));
-    assert!(page.find("Second").unwrap() < page.find("Make a video").unwrap());
+    assert!(page.contains("### Video <!-- chat 1 -->\n- Now (2026-12-24): Tabs work\n"), "{page}");
+    assert_eq!(context.matches("- 24 fps (2026-12-24)").count(), 1);
+    assert!(context.contains("· Make a video · finished"));
+    assert!(context.find("Second").unwrap() < context.find("Make a video").unwrap());
 }
 
 #[test]
@@ -38,10 +44,10 @@ fn keeps_what_the_user_wrote_and_can_undo() {
     let folder = tempfile::tempdir().unwrap();
     let own = "# My game\r\n\r\nNever touch the art folder.\r\n";
     fs::write(folder.path().join(memory::FILE), own).unwrap();
-    record(folder.path(), &task("One"), &Notes::default()).unwrap();
-    assert!(page(folder.path()).starts_with("# My game\r\n\r\nNever touch the art folder."));
+    record(folder.path(), &task("One"), &Notes { limits: vec!["No new pages".into()], ..Notes::default() }).unwrap();
+    assert!(page(folder.path()).starts_with("# My game\r\n\r\nNever touch the art folder.") && !context(folder.path()).is_empty());
     assert!(undo(folder.path()).unwrap());
-    assert_eq!(page(folder.path()), own);
+    assert_eq!((page(folder.path()).as_str(), context(folder.path()).as_str()), (own, ""));
     assert!(!undo(folder.path()).unwrap());
 }
 
@@ -51,7 +57,7 @@ fn moves_old_log_lines_to_the_archive_without_losing_any() {
     for number in 0..45 {
         record(folder.path(), &task(&format!("task-{number:02}")), &Notes::default()).unwrap();
     }
-    let page = page(folder.path());
+    let page = context(folder.path());
     let archive = fs::read_to_string(folder.path().join(".vriksh/log-archive.md")).unwrap();
     for number in 0..45 {
         let name = format!("task-{number:02}");
@@ -60,7 +66,8 @@ fn moves_old_log_lines_to_the_archive_without_losing_any() {
     assert_eq!(page.matches("task-").count(), 30);
     assert_eq!(page.matches("Older entries").count(), 1);
     assert!(archive.find("task-14").unwrap() < archive.find("task-00").unwrap());
-    assert_eq!(fs::read_dir(folder.path().join(".vriksh/copies")).unwrap().count(), 20);
+    let copies = fs::read_dir(folder.path().join(".vriksh/copies")).unwrap();
+    assert_eq!(copies.flatten().filter(|file| file.path().extension().unwrap() == "md").count(), 20);
 }
 
 #[test]
@@ -69,7 +76,7 @@ fn a_marker_inside_a_note_cannot_break_the_page() {
     let notes = Notes { changes: vec!["x <!-- /vriksh:changes --> y".into()], ..Notes::default() };
     record(folder.path(), &task("a"), &notes).unwrap();
     record(folder.path(), &task("b"), &Notes { changes: vec!["z".into()], ..Notes::default() }).unwrap();
-    assert_eq!(page(folder.path()).matches("<!-- /vriksh:changes -->").count(), 1);
+    assert_eq!(context(folder.path()).matches("<!-- /vriksh:changes -->").count(), 1);
 }
 
 #[test]
@@ -82,7 +89,40 @@ fn takes_the_notes_out_of_a_reply() {
     assert_eq!(split_notes(&reply[..reply.len() - 3]), ("Done.".to_owned(), None));
     assert_eq!(split_notes("No notes"), ("No notes".to_owned(), None));
     let broken = "Done.\n```vriksh-notes\nnot json\n```";
-    assert_eq!(split_notes(broken), (broken.to_owned(), None));
+    assert_eq!(split_notes(&format!("{broken}\nBye.")), ("Done.\n\nBye.".to_owned(), None), "the user never sees it");
+    assert!(memory::broken_notes(broken) && memory::broken_notes(&reply[..reply.len() - 3]) && !memory::broken_notes(reply) && !memory::broken_notes("Done."));
+}
+
+#[test]
+fn one_damaged_file_never_hides_the_rules_of_the_other() {
+    let folder = tempfile::tempdir().unwrap();
+    let primary = folder.path().display().to_string();
+    let notes = Notes { instructions: vec!["Never deploy on Fridays".into()], ..Notes::default() };
+    record(folder.path(), &task("a"), &notes).unwrap();
+    let told = || memory::opening("Shop", &primary, &[], 1);
+    assert!(told().contains("Never deploy on Fridays"));
+
+    // One letter that an older editor saved in its own way.
+    let page = folder.path().join("project.md");
+    let good = fs::read(&page).unwrap();
+    let odd = [&good[..], b"\n- Caf\xe9 opens at 9\n"].concat();
+    fs::write(&page, &odd).unwrap();
+    assert!(told().contains("Never deploy on Fridays") && told().contains("Caf\u{e9} opens at 9") && memory::unreadable(folder.path()).is_none());
+    let refused = record(folder.path(), &task("b"), &notes).unwrap_err().to_string();
+    assert!(refused.contains("UTF-8"), "{refused}");
+    assert_eq!(fs::read(&page).unwrap(), odd, "it is never written back changed");
+    let wide: Vec<u8> = [0xff, 0xfe].into_iter().chain(String::from_utf8(good.clone()).unwrap().encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    fs::write(&page, wide).unwrap();
+    assert!(told().contains("Never deploy on Fridays"));
+
+    // A folder of that name cannot be read at all, whatever the system.
+    fs::write(&page, good).unwrap();
+    let context = folder.path().join("context.md");
+    let _ = fs::remove_file(&context);
+    fs::create_dir(&context).unwrap();
+    assert!(told().contains("Never deploy on Fridays"));
+    let why = memory::unreadable(folder.path()).unwrap();
+    assert!(why.contains("context.md") && !why.contains("project.md") && told().contains("context.md"), "{why}");
 }
 
 #[test]
@@ -193,9 +233,8 @@ fn a_project_from_before_the_new_name_goes_on_as_it_was() {
     let notes = Notes { preferences: vec!["Short words".into(), "No teal".into()], ..Notes::default() };
     record(project, &task("One"), &notes).unwrap();
     let new = page(project);
-    assert_eq!((new.matches("## Preferences").count(), new.matches("- Short words").count()), (1, 1));
-    let inside = new.split("combiagent:preferences -->").nth(1).unwrap();
-    assert!(inside.contains("- No teal"));
+    assert_eq!((new.matches("## Active instructions").count(), new.matches("## Preferences").count(), new.matches("- Short words").count()), (1, 0, 1));
+    assert!(new.starts_with("# Mine\n") && new.contains("- Short words\n- No teal\n"), "{new}");
     assert!(project.join(".combiagent/copies").is_dir() && !project.join(".vriksh").exists());
     assert!(undo(project).unwrap());
     assert_eq!(page(project), old);
@@ -220,24 +259,24 @@ fn one_task_can_be_taken_back_and_the_rest_stays() {
     fs::write(project.join(memory::FILE), own).unwrap();
     assert!(memory::is_the_users(project));
     let notes = |state: &str, change: &str| Notes { why: "files".into(), state: state.into(), changes: vec![change.into()], ..Notes::default() };
-    let line = |state: &str| format!("- **Video** (2026-12-24): {state} <!-- chat 1 -->");
+    let line = |state: &str| format!("- Now (2026-12-24): {state}");
     let first = record(project, &task("One"), &notes("Half done", "The menu")).unwrap();
     assert!(!memory::is_the_users(project));
     let second = record(project, &task("Two"), &notes("Done", "The sound")).unwrap();
-    let state = second.parts.iter().find(|p| p.title() == "Current state").unwrap();
+    let state = second.parts.iter().find(|p| p.title() == "This chat").unwrap();
     assert_eq!((state.added.as_slice(), state.gone.as_slice()), ([line("Done")].as_slice(), [line("Half done")].as_slice()));
 
     assert!(memory::take_back(project, &second).unwrap());
-    let now = page(project);
+    let now = page(project) + &context(project);
     assert!(now.contains("Half done") && now.contains("The menu") && !now.contains("The sound") && !now.contains("Two"));
     assert!(!memory::take_back(project, &second).unwrap(), "only once");
     assert!(memory::take_back(project, &first).unwrap());
-    assert_eq!(page(project), own, "nothing of Vriksh is left");
+    assert_eq!((page(project).as_str(), project.join(memory::CONTEXT).exists()), (own, false), "nothing of Vriksh is left");
 
     // A page that Vriksh made goes with its last line.
     fs::remove_file(project.join(memory::FILE)).unwrap();
-    let only = record(project, &task("One"), &notes("", "The menu")).unwrap();
-    assert!(memory::take_back(project, &only).unwrap() && !project.join(memory::FILE).exists());
+    let only = record(project, &task("One"), &notes("Begun", "The menu")).unwrap();
+    assert!(memory::take_back(project, &only).unwrap() && !project.join(memory::FILE).exists() && !project.join(memory::CONTEXT).exists());
 }
 
 #[test]
@@ -254,8 +293,8 @@ fn a_separate_page_leaves_the_users_own_alone() {
     assert_eq!(page(&project), own);
     let apart = fs::read_to_string(project.join(".vriksh/project.md")).unwrap();
     assert!(apart.contains("- Short words") && project.join(".vriksh/recipes/recipe-calm.md").is_file());
-    let said = memory::opening("a", &project.display().to_string(), &[]);
-    assert!(said.contains("Short words") && said.contains("More is in .vriksh/project.md") && said.contains("user's own"), "{said}");
+    let said = memory::opening("a", &project.display().to_string(), &[], 1);
+    assert!(said.contains("Short words") && said.contains("More is in .vriksh/context.md") && said.contains("user's own"), "{said}");
 
     // It moves with the project, also to a folder with a page of the user.
     let new = folder.path().join("b");
@@ -266,7 +305,7 @@ fn a_separate_page_leaves_the_users_own_alone() {
 }
 
 fn started(project: &Path) -> String {
-    memory::opening("Test site", &project.display().to_string(), &[])
+    memory::opening("Test site", &project.display().to_string(), &[], 1)
 }
 
 #[test]
@@ -291,32 +330,113 @@ fn key_facts_stay_until_the_same_thing_gets_a_new_value() {
     let many = Notes { facts: (0..40).map(|n| (format!("Choice {n}"), format!("some words about {n} ").repeat(20))).collect(), ..Notes::default() };
     record(project, &task("d"), &many).unwrap();
     let said = started(project);
-    let list = said.split("Key facts:\n").nth(1).unwrap().split("Current state:").next().unwrap();
-    assert!(list.len() < 1200 && list.contains("Goal") && list.contains("180 minutes"), "{} {list}", list.len());
-    assert!(page(project).contains("- Choice 39: some words") || fs::read_to_string(project.join(".vriksh/changes-archive.md")).unwrap().contains("Choice 39"));
+    let list = said.split("Key facts:\n").nth(1).unwrap().split("This chat:").next().unwrap();
+    assert!(list.len() < 3700 && list.contains("Goal") && list.contains("180 minutes"), "{} {list}", list.len());
+    assert!((context(project) + &fs::read_to_string(project.join(".vriksh/changes-archive.md")).unwrap_or_default()).contains("Choice 39"));
 }
 
 #[test]
-fn each_chat_has_its_own_state() {
+fn an_agent_gets_the_part_of_its_own_chat_and_only_the_names_of_the_others() {
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path();
-    fs::write(project.join(memory::FILE), "# P\n\n## Current state\n\n<!-- vriksh:state -->\nThe papers are read.\nTwo are left.\n<!-- /vriksh:state -->\n").unwrap();
-    let write = |chat: i64, title: &str, state: &str| {
-        let task = Task { chat, title, ..task("x") };
-        record(project, &task, &Notes { state: state.into(), ..Notes::default() }).unwrap();
-        started(project).split("Current state:\n").nth(1).unwrap().split("\nMore is").next().unwrap().to_owned()
+    let write = |chat: i64, title: &str, notes: &str| {
+        let notes = split_notes(&format!("```vriksh-notes\n{notes}\n```")).1.unwrap();
+        record(project, &Task { chat, title, ..task("x") }, &notes).unwrap()
     };
-    assert_eq!(write(3, "Website", "The page works."), "- **Website** (2026-12-24): The page works.\n- **Earlier**: The papers are read. Two are left.");
-    assert_eq!(write(5, "Formulas", "Half done."), "- **Formulas** (2026-12-24): Half done.\n- **Website** (2026-12-24): The page works.\n- **Earlier**: The papers are read. Two are left.");
-    let now = write(3, "Website", "It is online.");
-    assert!(now.starts_with("- **Website** (2026-12-24): It is online.\n- **Formulas** (2026-12-24): Half done.\n") && !now.contains("The page works"), "{now}");
-    for chat in 10..14 {
-        write(chat, "New", &format!("Work {chat}"));
+    let told = |chat: i64| memory::opening("P", &project.display().to_string(), &[], chat);
+    write(3, "Website", r#"{"chat": {"objective": "A quiz page", "todo": ["Build the timer", "Put it online"], "decisions": ["Blue background"], "rejected": ["React: too heavy"]}, "state": "Begun."}"#);
+    write(5, "Film", r#"{"chat": {"objective": "A launch film", "todo": ["Render scene 2"]}, "limits": ["Never touch art/"]}"#);
+    let said = told(3);
+    assert!(said.contains("This chat:\n- Objective: A quiz page\n- Decision: Blue background\n- Rejected: React: too heavy\n- To do: Build the timer\n- To do: Put it online\n- Now (2026-12-24): Begun.\nOther chats have their own parts there: Film."), "{said}");
+    assert!(said.contains("Restrictions and permissions:\n- Never touch art/") && !said.contains("Render scene 2") && !said.contains("<!--"), "{said}");
+    assert!(told(5).contains("Render scene 2") && !told(5).contains("timer") && told(9).contains("Film; Website"));
+
+    // A finished task, a new objective and a choice that was changed.
+    let saved = write(3, "Website", r##"{"chat": {"objective": "A quiz app", "done": ["Build the timer"], "decisions": ["Background #181818"]}, "outdated": ["Blue background"]}"##);
+    let said = told(3);
+    assert!(said.contains("- Objective: A quiz page\n- Objective now: A quiz app\n- Decision: Background #181818\n") && !said.contains("Blue") && !said.contains("timer"), "{said}");
+    assert!(context(project).contains("- Done: Build the timer (2026-12-24)") && context(project).contains("- No longer: Decision: Blue background"), "{}", context(project));
+    assert!(memory::open_tasks(project, 3).contains("Put it online") && !memory::open_tasks(project, 3).contains("timer"));
+    assert!(memory::take_back(project, &saved).unwrap() && told(3).contains("Blue background") && told(3).contains("Build the timer") && !told(3).contains("quiz app"));
+}
+
+/// The shape of a page of version 0.17, with text of the user's own around it.
+#[test]
+fn a_page_of_an_earlier_version_is_rearranged_and_no_line_is_lost() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let part = |app: &str, key: &str, title: &str, text: &str| format!("## {title}\n\n_About it._\n\n<!-- {app}:{key} -->\n{text}\n<!-- /{app}:{key} -->\n\n");
+    let own = format!("# My handover\n\n{}## Rules\n\nNever commit keys.\n\n", "A long line of mine about how it is built.\n".repeat(90));
+    let old = [
+        own.clone(),
+        part("combiagent", "instructions", "Instructions", "- Rust only"),
+        part("combiagent", "preferences", "Preferences", "- Short words"),
+        part("vriksh", "facts", "Key facts", "- Goal: A film"),
+        part("combiagent", "state", "Current state", "- **Film** (2026-12-24): Scene 2 is next. <!-- chat 3 -->\n- **Earlier**: The papers are read. <!-- chat earlier -->"),
+        part("combiagent", "changes", "Changes", "- Cut scene 1 (2026-12-23)\n\nOlder entries: [changes](.vriksh/changes-archive.md)"),
+        part("combiagent", "worked", "What worked", "- Slow zoom"),
+        part("combiagent", "recipes", "Recipes", "- [Calm](recipes/recipe-calm.md): g"),
+        part("combiagent", "failed", "What did not work", "- Fast zoom"),
+        part("combiagent", "log", "Log", "- A task"),
+    ].concat();
+    fs::write(project.join(memory::FILE), &old).unwrap();
+    // It is told in the new way at once, and written with the next note.
+    let said = memory::opening("P", &project.display().to_string(), &[], 3);
+    assert_eq!(page(project), old);
+    assert!(said.contains("Active instructions:\n- Rust only\n- Short words\nErrors and resolutions:\n- Fast zoom\nWhat the user said is good:\n- [Calm]"), "{said}");
+    assert!(said.contains("This chat:\n- Now (2026-12-24): Scene 2 is next.") && !said.contains("Cut scene 1") && !said.contains("A long line of mine"), "{said}");
+    assert!(said.contains("93 line(s) in project.md that are not from Vriksh"), "{said}");
+    assert!(matches!(memory::too_long(project, 3), Some(memory::TooLong::Own(_))));
+
+    record(project, &task("One"), &Notes { decisions: vec!["Two scenes".into()], ..Notes::default() }).unwrap();
+    let both = page(project) + &context(project);
+    for line in ["Never commit keys.", "- Rust only", "- Short words", "- Goal: A film", "Scene 2 is next.", "The papers are read.", "- Cut scene 1", "- Slow zoom", "- [Calm]", "- Fast zoom", "- A task"] {
+        assert_eq!(both.matches(line).count(), 1, "{line}: {both}");
     }
-    let now = write(14, "Last", &"long words ".repeat(200));
-    assert!(now.lines().count() == 4 && now.len() < 700, "{now}");
-    let old = fs::read_to_string(project.join(".vriksh/state-archive.md")).unwrap();
-    assert!(["The papers are read", "Half done", "It is online"].iter().all(|line| old.contains(line)), "{old}");
+    assert!(!both.contains("combiagent") && !both.contains("## Current state") && page(project).starts_with(&own.trim_end()[..200]));
+
+    // The long text moves word for word, and one undo brings all of it back.
+    let before = (page(project), context(project));
+    assert!(memory::move_own_text(project).unwrap() > 90 && memory::too_long(project, 3).is_none());
+    assert!(context(project).contains(own.trim()) && !page(project).contains("mine") && page(project).contains("- Two scenes"));
+    assert!(memory::context_pieces(project).iter().any(|p| p.place == "Earlier text" && p.text.contains("Never commit keys.")));
+    assert_eq!(memory::move_own_text(project).unwrap(), 0);
+
+    // Its rules must come back, so agents are asked until one says that it is done.
+    assert!(memory::unsorted(project).unwrap().contains("in context.md"));
+    record(project, &task("Two"), &Notes { limits: vec!["No tabs".into()], ..Notes::default() }).unwrap();
+    assert!(memory::unsorted(project).is_some());
+    let (_, notes) = memory::split_notes("Ok.\n```vriksh-notes\n{\"limits\": [\"Never commit keys\"], \"sorted\": true}\n```");
+    record(project, &task("Three"), &notes.unwrap()).unwrap();
+    assert!(memory::unsorted(project).is_none() && page(project).contains("- Never commit keys") && context(project).contains(own.trim()));
+    assert!(undo(project).unwrap() && undo(project).unwrap());
+    assert!(undo(project).unwrap() && (page(project), context(project)) == before && memory::unsorted(project).is_none());
+    assert!(undo(project).unwrap() && page(project) == old && !project.join(memory::CONTEXT).exists());
+}
+
+#[test]
+fn a_context_file_of_the_user_is_left_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    fs::write(project.join(memory::CONTEXT), "My own context\n").unwrap();
+    record(project, &task("One"), &Notes { changes: vec!["The menu".into()], ..Notes::default() }).unwrap();
+    assert_eq!(context(project), "My own context\n");
+    assert!(fs::read_to_string(project.join(".vriksh/context.md")).unwrap().contains("- The menu"));
+}
+
+/// Nothing that every agent must know is cut, however much there is.
+#[test]
+fn all_of_the_page_is_told_and_a_long_line_is_whole_in_the_other_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let rules: Vec<String> = (0..200).map(|n| format!("Rule {n}: a wish of the user with a few more words in it")).collect();
+    let long = format!("Because {}the end of the reason", "of many words ".repeat(40));
+    record(project, &task("a"), &Notes { instructions: rules.clone(), decisions: vec![long.clone()], ..Notes::default() }).unwrap();
+    let said = started(project);
+    assert!(rules.iter().all(|rule| said.contains(&format!("- {rule}\n"))));
+    assert!(!said.contains("the end of the reason") && context(project).contains(&long));
+    record(project, &task("b"), &Notes { instructions: (0..60).map(|n| format!("More {n} {}", "words ".repeat(20))).collect(), ..Notes::default() }).unwrap();
+    assert!(matches!(memory::too_long(project, 1), Some(memory::TooLong::Sent(4000..))));
 }
 
 #[test]
@@ -327,14 +447,15 @@ fn an_outdated_line_makes_room_and_is_put_aside() {
     record(project, &task("a"), &first).unwrap();
     // Said on another day, it is still the same.
     record(project, &Task { when: "2026-12-25 10:00", ..task("b") }, &first).unwrap();
-    assert_eq!(page(project).matches("Timer runs in the page").count(), 1);
+    assert_eq!(context(project).matches("Timer runs in the page").count(), 1);
     // Without a newer wish, a wish of the user stays. Two lines that begin the same both stay.
     let gone = |outdated: &[&str], preferences: &[&str]| Notes { outdated: outdated.iter().map(|s| (*s).into()).collect(), preferences: preferences.iter().map(|s| (*s).into()).collect(), worked: vec!["Timer runs on the server".into()], ..Notes::default() };
     record(project, &task("c"), &gone(&["At least 3 questions", "Timer"], &[])).unwrap();
-    assert!(page(project).contains("At least 3") && page(project).contains("runs in the page"));
+    assert!(page(project).contains("At least 3") && context(project).contains("runs in the page"));
     let saved = record(project, &task("d"), &gone(&["at least 3 questions", "Timer runs in"], &["At least 5 questions per chapter"])).unwrap();
     let now = page(project);
-    assert!(now.contains("At least 5") && !now.contains("At least 3") && !now.contains("runs in the page"), "{now}");
+    assert!(now.contains("At least 5") && !now.contains("At least 3") && !context(project).contains("runs in the page"), "{now}");
+    assert!(context(project).contains("- No longer: At least 3 questions per chapter"));
     assert!(fs::read_to_string(project.join(".vriksh/worked-archive.md")).unwrap().contains("Timer runs in the page"));
     assert!(memory::take_back(project, &saved).unwrap() && page(project).contains("- At least 3 questions per chapter"));
 }
@@ -345,7 +466,7 @@ fn notes_stay_few_and_short_and_hold_no_key() {
     let project = folder.path();
     let notes = Notes { worked: (0..9).map(|n| format!("Way {n} {}", "of many words ".repeat(60))).collect(), changes: vec!["Set API_KEY=swordfish77 there".into()], ..Notes::default() };
     record(project, &task("password: hunter2"), &notes).unwrap();
-    let now = page(project);
+    let now = context(project);
     assert!(now.matches("- Way").count() == 3 && now.lines().all(|l| l.chars().count() < 260), "{now}");
     assert!(!now.contains("swordfish77") && !now.contains("hunter2"), "{now}");
     assert!(memory::may_be_wish("only real past questions, at least 3 per chapter") && memory::may_be_wish("and don\u{2019}t ask me for small things"));

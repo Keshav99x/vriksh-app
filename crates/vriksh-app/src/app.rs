@@ -47,6 +47,7 @@ pub mod message;
 pub mod browsing;
 pub mod downloads;
 pub mod added;
+pub mod settings;
 mod tools_page;
 pub mod memory_page;
 pub mod project_box;
@@ -86,11 +87,15 @@ pub enum News {
 #[derive(Clone, PartialEq)]
 enum Modal {
     Quit,
+    /// Quit and start again with the new version.
+    Restart,
     CloseTab(i64),
     DeleteChat(i64),
     UnsafeMode(&'static str),
     /// Whether the message is a changed one.
     SameFolder(bool),
+    /// Rules cannot be read, for the reason given, and the message is a changed one or not.
+    Unread(bool, String),
     SignOut(String),
     Remove(String),
     RemoveProject(i64),
@@ -132,6 +137,7 @@ enum Act {
     Mode(&'static str),
     Send,
     HideUpdate,
+    Restart,
     Stop,
     Again,
     Attach,
@@ -153,6 +159,8 @@ enum Act {
     OpenMemory,
     OpenRecipes,
     UndoMemory,
+    /// The user's long text in project.md goes to context.md.
+    MoveOwnText,
     UsualSandbox,
     AutoCalls(bool),
     Search(bool),
@@ -164,10 +172,8 @@ enum Act {
     LookAt(usize),
     Download(u64, downloads::Wish),
     AskClearBrowser,
-    /// The page about the memory of all projects.
-    ShowMemory,
-    /// The page about tools for all agents.
-    ShowTools,
+    /// Opens the settings at this section.
+    Settings(settings::Section),
     /// A server or a skill, on or off, and whether that is for the whole project.
     Item(String, bool, bool),
     /// The user's answer about a line for `about-me.md`.
@@ -225,7 +231,13 @@ pub struct VrikshApp {
     /// Whether Codex's sandbox works on this PC, once that is known.
     pub codex_sandbox: Option<bool>,
     glass: Glass,
+    /// The section of the settings that is open instead of the chats.
+    pub settings: Option<settings::Section>,
     quitting: bool,
+    /// Whether the app starts again once it has ended.
+    restart: bool,
+    /// The chat whose project.md was last looked at. Another chat may have changed the page since.
+    looked_in: Option<i64>,
     /// Whether the window was in front in the last frame.
     focused: bool,
     /// The file that tells the version before that this one has started.
@@ -328,7 +340,10 @@ impl VrikshApp {
             versions: Vec::new(),
             codex_sandbox: None,
             glass,
+            settings: None,
             quitting: false,
+            restart: false,
+            looked_in: None,
             focused: true,
             started: None,
             held: None,
@@ -360,7 +375,7 @@ impl VrikshApp {
         Ok(app)
     }
 
-    /// Looks now and then whether a new version waits. It is taken at the next start.
+    /// Looks now and then whether a new version waits. It is taken when the app starts.
     pub fn look_for_update(&mut self) {
         if self.new_version.is_some() && self.looked.is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(20)) {
             self.looked = Some(std::time::Instant::now());
@@ -381,17 +396,19 @@ impl VrikshApp {
         tab.memory = self.memory.clone();
         // What could not be written last time.
         tab.write_kept(&self.store);
+        if tab.chat.project.is_empty() {
+            tab.write_notes(&self.store);
+        }
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         &mut self.tabs[self.active]
     }
 
-    /// In the given project, or else in the one of the chat on screen.
+    /// Starts a standalone chat unless the caller chose a project.
     fn new_tab(&mut self, account: Option<&str>, project: Option<i64>) -> Result<(), Box<dyn Error + Send + Sync>> {
         let like = self.tabs.get(self.active).map(|t| &t.chat).or(self.saved.first());
-        let project = project.or_else(|| like.and_then(|c| self.chat_projects.get(&c.id).copied()));
         let project = project.and_then(|id| self.projects.iter().find(|p| p.id == id));
-        let folder = project.map(|p| &p.primary).or(like.map(|c| &c.project)).filter(|p| Path::new(p).is_dir()).cloned();
+        let folder = project.map(|p| &p.primary).filter(|p| Path::new(p).is_dir()).cloned();
         let project = project.filter(|_| folder.is_some()).map(|p| p.id);
         let accounts = &self.store.accounts;
         let account = account.or(like.map(|c| c.account.as_str())).and_then(|id| accounts.get(id));
@@ -570,6 +587,9 @@ impl VrikshApp {
         for tab in &mut self.tabs {
             tab.check_stop(&self.store);
             tab.check_own_asks();
+            if tab.check_writing(&self.store) {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
             if tab.check_call(&self.store) {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
@@ -610,20 +630,35 @@ impl VrikshApp {
         self.tabs.iter().filter(|t| t.busy).count()
     }
 
+    /// Whether something is typed, attached or recorded that was not sent. It is not saved anywhere.
+    fn unsent(&self) -> bool {
+        !self.voice.idle() || self.unsaved_settings() || self.tabs.iter().any(|t| !t.draft.trim().is_empty() || !t.images.is_empty() || t.editing.is_some())
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        self.tabs.iter_mut().for_each(Tab::disconnect);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// Another chat that is working in this chat's folder, where both may change files.
     fn same_folder(&self) -> Option<&str> {
-        let tab = self.tabs.get(self.active)?;
+        let tab = self.tabs.get(self.active).filter(|t| !t.chat.project.is_empty())?;
         let same = |a: &str, b: &str| a.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']));
         let other = |t: &&Tab| t.chat.id != tab.chat.id && t.busy && t.may_write() && same(&t.chat.project, &tab.chat.project);
         tab.may_write().then(|| self.tabs.iter().find(other)).flatten().map(|t| t.chat.title.as_str())
     }
 
+    /// Sends unless the agent would begin without rules that are there but cannot be read.
+    fn send_with_rules(&mut self, changed: bool) {
+        match self.tabs.get(self.active).and_then(Tab::missing_rules) {
+            Some(why) => self.modal = Some(Modal::Unread(changed, why)),
+            None => self.send(changed),
+        }
+    }
+
     fn send(&mut self, changed: bool) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        if tab.chat.project.is_empty() {
-            tab.problem = Some("Choose a project folder first.".into());
-            return;
-        }
         if changed {
             tab.send_edit(&self.store, &self.programs, &self.tell);
         } else {
@@ -644,8 +679,8 @@ impl VrikshApp {
         let Some(tab) = self.tabs.get_mut(at) else { return };
         tab.write_notes(&self.store);
         if tab.unsaved.is_none() {
-            let project = folder_key(&tab.chat.project);
-            self.tabs.iter_mut().filter(|t| folder_key(&t.chat.project) == project).for_each(|t| t.unsaved = None);
+            let key = tab.notes_key();
+            self.tabs.iter_mut().filter(|t| t.notes_key() == key).for_each(|t| t.unsaved = None);
         }
     }
 
@@ -678,7 +713,7 @@ impl VrikshApp {
         let Some(at) = self.tabs.iter().position(|t| t.chat.id == chat) else { return };
         // Dropping the tab ends its agent.
         let mut tab = self.tabs.remove(at);
-        tab.disconnect();
+        tab.end(&self.store);
         if tab.started() {
             tab.chat.open = false;
             tab.save(&self.store);
@@ -746,8 +781,6 @@ impl VrikshApp {
         self.update_browsing(&ctx);
         self.workspace(ui);
         self.close_desks(&ctx);
-        self.memory_dialog(&ctx);
-        self.tools_dialog(&ctx);
         self.dialog(&ctx);
         self.add_dialog(&ctx);
         self.rename_dialog(&ctx);
@@ -769,6 +802,9 @@ impl VrikshApp {
             return self.first_start(ui);
         }
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        if self.looked_in.replace(tab.chat.id) != Some(tab.chat.id) {
+            tab.look_at_length();
+        }
         let acts = &mut self.acts;
         if self.browsing.big == Some(tab.chat.id) {
             return self.browsing.large(ui, tab, self.programs.downloads.as_deref(), acts);
@@ -868,17 +904,9 @@ impl VrikshApp {
         let w = (area.width() - 48.).min(COLUMN);
         let rect = egui::Rect::from_min_max(egui::pos2(area.center().x - w / 2., y), egui::pos2(area.center().x + w / 2., bottom));
         if !tab.started() {
-            let greeting = if tab.chat.project.is_empty() { "Choose a project folder to start" } else { "What should we work on?" };
             let mut head = ui.new_child(egui::UiBuilder::new().max_rect(rect.translate(vec2(0., -52.))));
             head.vertical_centered(|ui| {
-                let text = RichText::new(greeting).font(egui::FontId::new(23., look::bold()));
-                if tab.chat.project.is_empty() {
-                    if ui.add(controls::quiet(text)).clicked() {
-                        acts.push(Act::Folder);
-                    }
-                } else {
-                    ui.label(text);
-                }
+                ui.label(RichText::new("What should we work on?").font(egui::FontId::new(23., look::bold())));
             });
         }
         let mut dock = ui.new_child(egui::UiBuilder::new().id_salt(("dock", id)).max_rect(rect));
@@ -940,11 +968,19 @@ impl eframe::App for VrikshApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.voice = Default::default();
-        self.tabs.iter_mut().for_each(Tab::disconnect);
+        self.tabs.iter_mut().for_each(|tab| tab.end(&self.store));
         self.added.runner.end();
         self.browsing.end();
         for tab in self.tabs.iter().filter(|t| !t.started()) {
             let _ = self.store.delete_if_empty(tab.chat.id);
+        }
+        if let Some(own) = self.own.as_deref().filter(|_| self.restart) {
+            // The next start takes the new version only when no window holds this.
+            self.held = None;
+            if let Err(error) = std::process::Command::new(own).spawn() {
+                let text = format!("Vriksh could not start again. Please open it yourself.\n\n{error}");
+                rfd::MessageDialog::new().set_title("Vriksh").set_level(rfd::MessageLevel::Error).set_description(text).show();
+            }
         }
     }
 }

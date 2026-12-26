@@ -24,7 +24,14 @@ fn main() {
         let beside = std::env::current_exe().unwrap().with_extension("version");
         return println!("{}", fs::read_to_string(beside).unwrap_or("0.0.0".into()));
     }
-    let home = std::env::var_os("CODEX_HOME").map_or_else(|| PathBuf::from("usual"), PathBuf::from);
+    let usual = || {
+        let cwd = std::env::current_dir().unwrap();
+        let standalone = cwd.parent().filter(|parent| parent.ends_with("standalone"));
+        standalone.and_then(|parent| parent.parent()).map_or_else(|| PathBuf::from("usual"), |data| data.join("sign-in/usual"))
+    };
+    // One that is not from a test is the real Codex folder of whoever runs the tests. It is never touched.
+    let given = std::env::var_os("CODEX_HOME").map(PathBuf::from).filter(|home| home.starts_with(std::env::temp_dir()));
+    let home = given.unwrap_or_else(usual);
     fs::create_dir_all(&home).unwrap();
     let account = home.join("account.txt");
     // The sign-in that counts, and the last one that was cancelled.

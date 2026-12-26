@@ -29,6 +29,10 @@ fn notes(project: &Path) -> Vec<&'static str> {
             all.push("recipes/");
         }
     }
+    // One of the user's own has no marks of Vriksh.
+    if std::fs::read_to_string(project.join(memory::CONTEXT)).is_ok_and(|text| text.contains("<!-- vriksh:")) {
+        all.push(memory::CONTEXT);
+    }
     if project.join(vriksh_core::images::FOLDER).is_dir() {
         all.push("pasted-images/");
     }
@@ -97,7 +101,7 @@ mod tests {
         std::fs::remove_file(project.join("project.md")).unwrap();
         let task = memory::Task { when: "2026-12-25 10:00", agent: "A", asked: "Blue", outcome: "Finished", chat: 1, title: "T" };
         memory::record(&project, &task, &memory::Notes { why: "decision".into(), preferences: vec!["Blue".into()], ..Default::default() }).unwrap();
-        assert_eq!(notes(&project), ["project.md", "pasted-images/"]);
+        assert_eq!(notes(&project), ["project.md", "context.md", "pasted-images/"]);
         for _ in 0..2 {
             assert_eq!(keep_out(&project, &notes(&project)), None);
         }
@@ -107,7 +111,7 @@ mod tests {
         // Once Git keeps it, the user decides.
         git(&["add", "-f", "."]);
         let words = keep_out(&project, &notes(&project)).unwrap();
-        assert!(words.contains("Git keeps project.md and pasted-images"), "{words}");
+        assert!(words.contains("Git keeps project.md and context.md and pasted-images"), "{words}");
         assert!(git(&["ls-files"]).contains("project.md"), "nothing is taken out");
         // No repository, no question.
         let other = tempfile::tempdir().unwrap();

@@ -84,7 +84,6 @@ pub enum Wish {
     PickSkill,
     RemoveSkill(String),
     OpenFolder(PathBuf),
-    Close,
 }
 
 impl Added {
@@ -229,8 +228,11 @@ impl VrikshApp {
         self.mark_tools();
     }
 
+    /// What was typed the last time and not saved is still there.
     pub(super) fn open_tools(&mut self) {
-        self.added.page = Some(Page::default());
+        if self.added.page.as_ref().is_none_or(|p| p.form.is_none()) {
+            self.added.page = Some(Page::default());
+        }
         self.added.skills = self.programs.skills().map(|f| skills::own(&f)).unwrap_or_default();
         let accounts = self.store.accounts.all();
         self.added.theirs = accounts.iter().map(|a| (a.name.clone(), a.kind, self.programs.theirs(a))).collect();
@@ -247,10 +249,6 @@ impl VrikshApp {
         let Some(page) = &mut self.added.page else { return };
         page.problem = None;
         match wish {
-            Wish::Close => {
-                self.added.page = None;
-                self.stop_test();
-            }
             Wish::Show(part) => *page = Page { part, ..Page::default() },
             Wish::Open(id) => page.open = id,
             Wish::NoForm => page.form = None,

@@ -108,6 +108,14 @@ fn main() {
     h.state_mut().as_mut().unwrap().new_version = Some(true);
     h.run_steps(30);
     shot(&mut h, "new-version");
+    h.state_mut().as_mut().unwrap().new_version = None;
+    let page = std::fs::read_to_string(project.join("project.md")).unwrap();
+    std::fs::write(project.join("project.md"), format!("{}\n{page}", "A long line about the wood and the tools.\n".repeat(90))).unwrap();
+    h.state_mut().as_mut().unwrap().tabs[0].look_at_length();
+    h.run_steps(30);
+    shot(&mut h, "page-long");
+    click(&mut h, "Move old text to context.md");
+    shot(&mut h, "page-moved");
     let a = h.state_mut().as_mut().unwrap();
     a.new_version = Some(false);
     a.tabs[0].sent(&a.store, "Remember that my workshop is only open on Saturdays".into());

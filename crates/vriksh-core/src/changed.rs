@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// What programs make for themselves, and what the app writes.
-const NOT_WORK: [&str; 24] = [
+const NOT_WORK: [&str; 26] = [
     ".git", ".vriksh", ".combiagent", ".claude", ".codex", ".opencode", ".grok", ".idea", ".vs", ".cache", ".next", ".venv", "venv", "node_modules",
-    "target", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", "pasted-images", "recipes", "project.md", "project.md.new",
+    "target", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle", "pasted-images", "recipes", "project.md", "project.md.new", "context.md", "context.md.new",
 ];
 /// Longer than this is not worth waiting for.
 const PATIENCE: Duration = Duration::from_millis(250);

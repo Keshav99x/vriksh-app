@@ -404,7 +404,8 @@ impl<M: Maker> Acp<M> {
         if status == ToolStatus::Running {
             self.tools.insert(item.clone(), (title.clone(), detail.clone()));
         }
-        vec![Event::Tool { item, title, detail, status }]
+        let said = if status == ToolStatus::Done && title == "Run a command" { output(&item, &output_of(update)) } else { None };
+        std::iter::once(Event::Tool { item, title, detail, status }).chain(said).collect()
     }
 
     fn asked(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Event> {
@@ -558,6 +559,13 @@ fn title_of(call: &Value) -> &'static str {
         Some("fetch") => "Go online",
         _ => "Use a tool",
     }
+}
+
+/// What a command said, as text blocks or as the agent's own raw answer.
+fn output_of(call: &Value) -> String {
+    let blocks: Vec<String> = array(&call["content"]).iter().filter(|part| part["type"] == "content").map(|part| text(&part["content"], "text")).collect();
+    let raw = &call["rawOutput"];
+    if blocks.iter().any(|block| !block.trim().is_empty()) { blocks.join("\n") } else { raw.as_str().map_or_else(|| text(raw, "output"), str::to_owned) }
 }
 
 fn detail_of(call: &Value) -> String {

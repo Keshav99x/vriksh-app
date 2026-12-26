@@ -14,6 +14,8 @@ pub enum Why {
     Missing,
     /// A file has the name that a folder needs.
     FileInTheWay,
+    /// Some of its letters are not UTF-8.
+    Letters,
     Other,
 }
 
@@ -47,7 +49,11 @@ impl Trouble {
 
     /// For a step that only reads, where "not found" means just that.
     pub fn reading(path: &Path, error: io::Error) -> Self {
-        let why = if error.kind() == io::ErrorKind::PermissionDenied { Why::Refused } else { Why::Other };
+        let why = match error.kind() {
+            io::ErrorKind::PermissionDenied => Why::Refused,
+            io::ErrorKind::InvalidData => Why::Letters,
+            _ => Why::Other,
+        };
         Self { step: "read", path: path.to_owned(), why, error }
     }
 }
@@ -72,6 +78,7 @@ impl fmt::Display for Trouble {
             ),
             Why::Missing => write!(f, "Vriksh could not {step} {path}, because its folder is not there. It may have been moved."),
             Why::FileInTheWay => write!(f, "Vriksh needs a folder at {path}, but a file with that name is there. Rename or move that file, then try again."),
+            Why::Letters => write!(f, "Vriksh does not write to {path}, because some of its letters are not saved as UTF-8 and could be damaged. Open it in Notepad, choose Save as, and pick UTF-8 as the encoding."),
             Why::Other => write!(f, "Vriksh could not {step} {path}: {error}"),
         }
     }

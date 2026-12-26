@@ -16,12 +16,12 @@ impl VrikshApp {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         for picture in pasted {
             match png(&picture) {
-                Some(bytes) => add_picture(tab, &bytes),
+                Some(bytes) => add_picture(tab, &self.programs, &bytes),
                 None => tab.problem = Some("The pasted picture could not be read.".into()),
             }
         }
         for path in dropped {
-            add_file(tab, &path);
+            add_file(tab, &self.programs, &path);
         }
     }
 }
@@ -35,22 +35,22 @@ pub(super) fn png(picture: &egui::ColorImage) -> Option<Vec<u8>> {
     Some(bytes.into_inner())
 }
 
-pub(super) fn add_picture(tab: &mut Tab, bytes: &[u8]) {
-    if tab.chat.project.is_empty() {
-        tab.problem = Some("Choose a project folder first, so the picture has a place.".into());
-        return;
-    }
-    match images::save(Path::new(&tab.chat.project), bytes) {
+fn add_picture(tab: &mut Tab, programs: &Programs, bytes: &[u8]) {
+    let folder = match tab.working_folder(programs) {
+        Ok(folder) => folder,
+        Err(error) => return tab.problem = Some(error),
+    };
+    match images::save(&folder, bytes) {
         Ok(path) => tab.images.push(path),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => tab.problem = Some(format!("The picture could not be added: {error}")),
         Err(error) => {
-            let folder = Path::new(&tab.chat.project).join("pasted-images");
+            let folder = folder.join("pasted-images");
             tab.problem = Some(format!("The picture could not be added. {}", Trouble::new("write in", &folder, error)));
         }
     }
 }
 
-pub(super) fn add_file(tab: &mut Tab, path: &Path) {
+pub(super) fn add_file(tab: &mut Tab, programs: &Programs, path: &Path) {
     if !path.is_file() {
         tab.problem = Some("Choose a file to attach.".into());
         return;
@@ -62,7 +62,7 @@ pub(super) fn add_file(tab: &mut Tab, path: &Path) {
         return;
     }
     match std::fs::read(path) {
-        Ok(bytes) => add_picture(tab, &bytes),
+        Ok(bytes) => add_picture(tab, programs, &bytes),
         Err(error) => tab.problem = Some(format!("The file could not be read: {error}")),
     }
 }

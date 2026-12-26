@@ -8,7 +8,7 @@ use crate::tab::{covered, first_mode, Agent, Asking, Tab, Tell};
 use vriksh_core::accounts::Account;
 use vriksh_core::agent::*;
 use vriksh_core::link::{Call, Reply};
-use vriksh_core::memory;
+use vriksh_core::{manners, memory};
 use vriksh_core::secrets::hide;
 use vriksh_core::session::{Jobs, Session};
 use vriksh_core::store::{Role, Store};
@@ -155,7 +155,7 @@ impl Tab {
     fn start_helper(&mut self, programs: &Programs, tell: &Tell, account: &str, settings: &Settings) -> Result<(Session<Agent>, u64), String> {
         // It may search the project, but not call anyone.
         let link = self.link(false).unwrap_or_default();
-        let agent = self.agent(programs, account, settings, None, BRIEF, link)?;
+        let agent = self.agent(programs, account, settings, None, &[BRIEF, "\n\n", manners::SHORT, manners::PONYTAIL].concat(), link)?;
         self.calls += 1;
         // Far from the numbers of the chat's own agent.
         let (tell, chat, run) = (tell.clone(), self.chat.id, u64::MAX / 2 + self.calls);
@@ -322,6 +322,8 @@ impl Tab {
             }
             Event::Tokens(used) => self.count(store, used),
             Event::Exited { stderr, .. } => self.end_call(store, Err(format!("{name} ended early. {stderr}"))),
+            // The step of the helper has its own row, and only its answer goes on.
+            Event::Output { .. } => {}
             Event::Conversation { .. }
             | Event::Skills(_)
             | Event::Account { .. }

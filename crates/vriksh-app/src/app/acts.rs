@@ -8,6 +8,10 @@ impl VrikshApp {
         let active = self.active;
         self.mark_search();
         self.mark_tools();
+        // These lead to a chat.
+        if matches!(act, Act::New | Act::NewIn(_) | Act::Show(_) | Act::Reopen(_) | Act::ShowBrowser(true) | Act::ShowAccounts) && self.settings.is_some() {
+            self.close_settings();
+        }
         match act {
             Act::Search(on) => {
                 if let Some(project) = self.tabs.get(active).map(|t| t.chat.project.clone()) {
@@ -27,8 +31,7 @@ impl VrikshApp {
             Act::Hand(hand) => self.hand(hand),
             Act::LookAt(tab) => self.look_at(tab),
             Act::Download(id, wish) => self.download_wish(id, wish),
-            Act::ShowMemory => self.open_memory(),
-            Act::ShowTools => self.open_tools(),
+            Act::Settings(section) => self.open_settings(section),
             Act::Item(item, on, project) => self.set_item(&item, on, project),
             Act::KeepOut(folder, out) => self.keep_out(&folder, out),
             Act::AskClearBrowser => self.modal = Some(Modal::ClearBrowser),
@@ -113,13 +116,18 @@ impl VrikshApp {
             Act::SignInTo(id) => self.sign_in_to(&id),
             Act::ShowAccounts => self.layout.show_accounts(),
             Act::HideUpdate => self.new_version = None,
+            Act::Restart if self.working() > 0 || self.unsent() => self.modal = Some(Modal::Restart),
+            Act::Restart => {
+                self.restart = true;
+                self.quit(ctx);
+            }
             Act::Hide(SAME, who) => self.same_hidden = Some(who),
             Act::Send | Act::SendEdit => {
                 let changed = matches!(act, Act::SendEdit);
                 if self.same_folder().is_some() {
                     self.modal = Some(Modal::SameFolder(changed));
                 } else {
-                    self.send(changed);
+                    self.send_with_rules(changed);
                 }
             }
             Act::Account(id) => self.switch_agent(active, &id),
@@ -158,7 +166,7 @@ impl VrikshApp {
                     Act::Attach => {
 
                         for path in rfd::FileDialog::new().set_title("Add photos and files").pick_files().unwrap_or_default() {
-                            add_file(tab, &path);
+                            add_file(tab, &self.programs, &path);
                         }
                     }
                     Act::DropImage(at) => {
@@ -210,6 +218,15 @@ impl VrikshApp {
                         tab.connect(&self.programs, &self.tell);
                     }
                     Act::OpenMemory => {
+                        if tab.chat.project.is_empty() {
+                            let file = self.memory.as_ref().map(|memory| memory.standalone_file(tab.chat.id)).transpose().map(Option::flatten);
+                            tab.problem = match file {
+                                Ok(Some(file)) if file.is_file() => programs::open(&file).err().map(|error| format!("The chat notes could not be opened: {error}")),
+                                Ok(_) => Some("There are no notes for this chat yet.".into()),
+                                Err(error) => Some(format!("The chat notes could not be opened: {error}")),
+                            };
+                            return;
+                        }
                         let file = memory::home(Path::new(&tab.chat.project)).join(memory::FILE);
                         if !file.is_file() {
                             tab.problem = Some("There is no project.md yet. It is made when there is something worth saving.".into());
@@ -217,12 +234,20 @@ impl VrikshApp {
                             tab.problem = Some(format!("project.md could not be opened: {error}"));
                         }
                     }
+                    Act::MoveOwnText => {
+                        tab.problem = Some(match memory::move_own_text(Path::new(&tab.chat.project)) {
+                            Ok(lines) => format!("{lines} line(s) moved to context.md, word for word. With your next message, the agent puts the rules, decisions and open tasks in them back as short lines. \u{201c}Undo the last change\u{201d} brings them back."),
+                            Err(error) => format!("project.md could not be changed: {error}"),
+                        });
+                        tab.look_at_length();
+                    }
                     Act::UndoMemory => {
                         tab.problem = Some(match memory::undo(Path::new(&tab.chat.project)) {
                             Ok(true) => "The last change to project.md was undone.".into(),
                             Ok(false) => "There is no earlier project.md to go back to.".into(),
                             Err(error) => format!("project.md could not be changed: {error}"),
                         });
+                        tab.look_at_length();
                     }
                     _ => {}
                 }

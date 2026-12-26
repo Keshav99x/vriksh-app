@@ -95,17 +95,20 @@ the same chat. A divider records the switch. The old agent disconnects and the n
 usual approval checks. Only the next send includes the handover and the start described under project.md.
 The app keeps the full saved chat locally.
 
-**The handover** (`tab/handover.rs`) follows fixed rules, without a model, in at most about 5,200 bytes (1,500 tokens):
+**The handover** (`tab/handover.rs`) follows fixed rules, without a model. An agent that knows only a part does the wrong thing, so it is complete rather than short:
 
-- The user's messages are kept word for word. When there is not room for all, the first and the newest stay, and those between are shortened.
-- Of each reply only the last message, which is the answer. The newest one gets the most room, older ones are shortened. Agents do not mark their
-  last message in the same way, so it is simply the last text before the user writes again.
+- The first two and the last two messages of the user are whole, with their pictures. Those between have one line each, the newest 40 of them.
+- The newest reply is whole. Of the others only the end is told, or the line `In short:` that agents write below a long answer.
+- One message has at most 16,000 bytes, and says so when it is shortened. Every message has its number, the same as in `earlier_messages`.
 - A reply that was stopped, failed or ended with a step keeps its last three messages, because they show where it stopped.
-- One line with the changed files and one with the commands that failed and did not work later. Both come from the steps, so files that
+- The changed files, and the commands that failed and did not work later, with the last line of what they said. Both come from the steps, so files that
   a command changed are not in it.
+- **What fits the request** (`relevant.rs`): parts of `context.md` and of the messages between, at most 3,500 bytes. Rare words of the request count
+  most, a number alone counts little, words of the user count more than those of an agent, and being new only decides between equals. A
+  request such as "continue" is looked up by the open tasks and the last real request. Lines that no longer hold are never given.
 - What the user asks now comes last, whole, and only once. Nothing is deleted.
-- `earlier_messages` (`earlier.rs`) reads the rest: only this chat, only reading, at most 3,600 bytes for each call. It is there only in a chat
-  that changed hands. Its description costs about 100 tokens.
+- `earlier_messages` (`earlier.rs`) reads the rest: only this chat, only reading, at most 3,600 bytes for each call, and a long message in parts.
+  It is there only in a chat that changed hands. The last 3,000 bytes of what a command said are kept for it (`step_outputs`), without what looks like a key.
 
 **Where it goes.** Codex gets Vriksh's part with `thread/inject_items`, just before the message, so the chat in the user's Codex account shows and
 is named after what they wrote. This was tried with the real Codex 0.180.0 against a stand-in for the model: it is sent once, and is still there
@@ -139,7 +142,19 @@ details have all of it. Another agent that was asked keeps a card of its own, be
 ## project.md
 
 Notes go into labelled sections between hidden markers, and only sections with something in them are made. Text outside
-them is the user's and is not changed. The Memory menu can undo the last change.
+them is the user's and is not changed. The Memory menu can undo the last change of both files.
+
+**Two files.** `project.md` is what every agent must know, and it is sent whole at the start of a conversation. The part of a chat stands below a hidden
+mark with its number. Vriksh takes out the right one, so no agent has to look for it, and of other chats only the names are told.
+`context.md` is everything else. A line that is replaced and a task that is done move there. Text of the user's own goes along up to 3,000 bytes. When there is
+more, or when more than about 4,000 tokens are sent, the chat says so. After such text was moved, agents are asked with each message to put its rules, decisions
+and open tasks back into `project.md`, until a block says `"sorted": true`. A `context.md` that Vriksh did not make is left alone, and `.vriksh/context.md` is used.
+
+**A page of an earlier version** is rearranged when the next note is written. Before that every line of it is looked for in the new
+files, and if one is missing nothing is written.
+
+**How agents work** (`manners.rs`): the rules of Ponytail at its level "full", from a fixed commit, and short answers. They cost about 900 tokens in a
+conversation. OpenCode and Grok Build are told once when a conversation begins, so chats from before go on without them.
 
 **Only what is worth it is saved.** A plain question leaves nothing behind. Something is saved when files of the project
 changed in that turn, or when the agent says why it matters: the user decided something, something was learned, or the user
@@ -147,7 +162,7 @@ asked for it. A liked result counts too. `changed.rs` compares the times of the 
 agent tells about that. It leaves out what tools make for themselves, and gives up after a quarter of a second. Then only
 the agent's own word about changed files counts. A file that another program changes in the meantime counts as well.
 
-**"Saved to project.md" opens** and shows the reason and the exact lines. Its Undo takes out only those lines.
+**"Saved to project.md", or to context.md, opens** and shows the reason and the exact lines. Its Undo takes out only those lines.
 
 **A project.md that Vriksh did not make** is asked about once: add below, use `.vriksh/project.md` instead, or save
 nothing. The notes wait until the answer, which is kept for the project.
@@ -198,8 +213,8 @@ the replies stay as they were written.
 
 ## New versions
 
-A new version waits in the folder `update` beside the app, with its checksum. It goes in at the next start, never while Vriksh runs, and the
-window says that it is there. The chats are copied first. The new version has a minute to show its window. If it does not, the version and the chats from before
+A new version waits in the folder `update` beside the app, with its checksum. It goes in at the next start, never while Vriksh runs. The
+window says that it is there and has a **Restart** button, which asks first when an agent works or something typed was not sent. The chats are copied first. The new version has a minute to show its window. If it does not, the version and the chats from before
 come back, and the new one is kept as `did-not-start.exe`. Nothing is loaded from the internet. `scripts/build.ps1` puts a version there.
 
 ## On other PCs
@@ -326,7 +341,7 @@ One browser on this PC for the agents of all chats, driven by Playwright 1.66.1.
 
 ## Notes and Git
 
-`project.md`, `recipes` and `pasted-images` are the user's own notes. In a Git repository Vriksh writes them into `.git/info/exclude`, a list
+`project.md`, `context.md`, `recipes` and `pasted-images` are the user's own notes. In a Git repository Vriksh writes them into `.git/info/exclude`, a list
 that Git keeps only on this PC, so no file of the project changes. A `project.md` that Vriksh did not make is left alone. What Git keeps
 already stays there, and the user is told once.
 
@@ -389,6 +404,25 @@ The colour goes along the colour wheel from blue at 0% over yellow at 70% to red
 - **Tokens** are input, output and cache together, with the re-read part named. Claude Code and Codex tell a running total, so only the difference is
   added. When a conversation goes on, the total from before is not counted. OpenCode tells only its last step, so the sentence says "at least".
 - An older chat has no numbers from before, so it says since which day it counts.
+
+## The settings page
+
+`settings.rs`. It takes the place of the sidebars and the chat, so there is room for more. A new kind of setting is one more `Section`: the
+compiler then asks for its words, its icon and its page. Settings that belong together stand in one `group`.
+
+- **Typed text is never thrown away.** Leaving the page or the section keeps it, and the list says **Not saved**. A restart asks first.
+- **Escape** closes what is in front, and then the page. A button that leads to a chat closes the page too.
+- **What the chat would say** is said here as well: problems at the top of the page, and the question of an agent below the list.
+
+## When memory or a reply is damaged
+
+- **Reading is generous, writing is strict.** `legible` reads a file with letters that are not UTF-8 as well as it can, and only agents get that
+  text. It is never written back: writing still needs a clean file, and the notes wait until then.
+- **One file at a time.** An unreadable `context.md` does not hide `project.md`. What cannot be read at all is said to the user before sending, and to the agent.
+- **Finished tasks** of standalone chats go by the rule of `project.md`: at least two words, and exactly one line that begins with them.
+- **A reply is written every two seconds.** The setting `turn <chat>` stands while an agent works, so a turn that ended with Vriksh is known
+  at the next start and marked. The next agent gets what was said until then.
+- **Notes that did not come** or were no JSON are asked for once, with the next message, and not by a message of their own.
 
 ## Scrolling with the middle button
 

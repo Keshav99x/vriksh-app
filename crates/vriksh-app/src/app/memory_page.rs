@@ -1,6 +1,7 @@
 //! The page about the memory of all projects, and the card that asks before something goes into `about-me.md`.
 
 use super::*;
+use super::settings::group;
 use crate::controls::{caption, cross_at, folder_line};
 use crate::remember::taken_out;
 use egui::{pos2, Rect};
@@ -16,17 +17,29 @@ pub struct Page {
 
 pub enum Wish {
     Save,
-    Close,
+    /// Back to what the file has.
+    Discard,
     Open(PathBuf),
     TakeOut(String),
     AddMine,
     Clear,
 }
 
+impl Page {
+    /// Something was typed and not saved.
+    pub fn changed(&self) -> bool {
+        self.about != self.file
+    }
+}
+
 impl VrikshApp {
+    /// Reads the memory again. What was typed the last time and not saved is still there.
     pub(super) fn open_memory(&mut self) {
-        self.page = Some(Page { about: String::new(), file: String::new(), known: Vec::new(), problem: None });
-        self.read_memory(true);
+        let typed = self.page.as_ref().is_some_and(Page::changed);
+        if !typed {
+            self.page = Some(Page { about: String::new(), file: String::new(), known: Vec::new(), problem: None });
+        }
+        self.read_memory(!typed);
     }
 
     /// Reads the files again. What is being typed stays unless `all` is wanted.
@@ -53,34 +66,13 @@ impl VrikshApp {
         self.projects.iter().filter(|p| !known.contains(&folder_key(&p.primary)) && !out(&p.primary)).map(|p| (p.name.clone(), p.primary.clone())).collect()
     }
 
-    pub(super) fn memory_dialog(&mut self, ctx: &egui::Context) {
-        if self.page.is_none() {
-            return;
-        }
+    pub(super) fn memory_part(&mut self, ui: &mut Ui) {
         let new = self.not_known();
         let (Some(memory), Some(mut page)) = (self.memory.clone(), self.page.take()) else { return };
-        let changed = page.about != page.file;
         let mut wish = None;
-        let size = ctx.content_rect().size();
-        let shown = egui::Modal::new(egui::Id::unique("memory")).frame(Frame::popup(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
-            ui.set_width((size.x - 80.).min(600.));
-            ui.spacing_mut().item_spacing.y = 6.;
-            ui.label(RichText::new("Memory of all projects").heading());
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(memory.folder().is_dir(), Button::new("Open folder")).clicked() {
-                        wish = Some(Wish::Open(memory.folder().to_owned()));
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| controls::cut(ui, RichText::new(memory.folder().display().to_string()).color(DIM)));
-                });
-            });
-            ui.add_space(4.);
-            // The title and the last buttons stay in view, however small the window is.
-            ScrollArea::vertical().id_salt("page").max_height((size.y - 210.).max(120.)).overlay_beside(ui, 20., |ui| {
-            ui.label(RichText::new("About me").strong());
-            ui.add(Label::new(RichText::new("Your rules and likes for every project. Each new conversation begins with this page.").color(DIM)).wrap());
-            Frame::new().fill(look::card()).stroke(look::edge()).corner_radius(look::CORNER).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-                let text = egui::TextEdit::multiline(&mut page.about).desired_width(f32::INFINITY).desired_rows(5).frame(Frame::new());
+        group(ui, "About me", "Your rules and likes for every project. Each new conversation begins with this page.", |ui| {
+            Frame::new().fill(Color32::from_black_alpha(90)).stroke(look::edge()).corner_radius(look::CORNER).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                let text = egui::TextEdit::multiline(&mut page.about).desired_width(f32::INFINITY).desired_rows(7).frame(Frame::new());
                 let r = ui.add(text);
                 ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("About me"));
             });
@@ -91,14 +83,19 @@ impl VrikshApp {
                 let (words, colour) = if own > MOST_ABOUT { ("Only the newest lines fit".to_owned(), AMBER) } else { (format!("About {used} of {most} tokens"), DIM) };
                 ui.label(RichText::new(words).small().color(colour));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(page.about != page.file, look::primary("Save")).clicked() {
+                    if ui.add_enabled(page.changed(), look::primary("Save")).clicked() {
                         wish = Some(Wish::Save);
+                    }
+                    if page.changed() && ui.button("Discard changes").clicked() {
+                        wish = Some(Wish::Discard);
                     }
                 });
             });
-            ui.separator();
-            ui.label(RichText::new("Projects").strong());
-            ui.add(Label::new(RichText::new("Agents look here only when a task needs it. Click a project to read its notes.").color(DIM)).wrap());
+            if let Some(problem) = &page.problem {
+                ui.add(Label::new(RichText::new(problem).color(AMBER)).wrap());
+            }
+        });
+        group(ui, "Projects", "Agents look here only when a task needs it. Click a project to read its notes.", |ui| {
             if page.known.is_empty() {
                 caption(ui, "None yet. A project is added after its next finished task.");
             }
@@ -123,26 +120,21 @@ impl VrikshApp {
                     wish = Some(Wish::AddMine);
                 }
             }
-            });
-            if let Some(problem) = &page.problem {
-                ui.add(Label::new(RichText::new(problem).color(AMBER)).wrap());
-            }
-            ui.separator();
+        });
+        group(ui, "Files", "The memory is plain text on this PC. Clearing it leaves your chats and each project's own notes as they are.", |ui| {
+            let there = memory.folder().is_dir();
             ui.horizontal(|ui| {
-                if ui.add_enabled(memory.folder().is_dir(), Button::new("Clear everything")).clicked() {
-                    wish = Some(Wish::Clear);
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(if changed { "Close without saving" } else { "Close" }).clicked() {
-                        wish = Some(Wish::Close);
+                    if ui.add_enabled(there, Button::new("Open folder")).clicked() {
+                        wish = Some(Wish::Open(memory.folder().to_owned()));
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| controls::cut(ui, RichText::new(memory.folder().display().to_string()).color(DIM)));
                 });
             });
+            if ui.add_enabled(there, Button::new("Clear everything")).clicked() {
+                wish = Some(Wish::Clear);
+            }
         });
-        // A click beside it must not throw away what was typed.
-        if wish.is_none() && self.modal.is_none() && shown.should_close() && !changed {
-            wish = Some(Wish::Close);
-        }
         self.page = Some(page);
         if let Some(wish) = wish {
             self.memory_wish(wish, &new);
@@ -154,7 +146,7 @@ impl VrikshApp {
         page.problem = None;
         let mut said = |problem: String| page.problem = Some(problem);
         match wish {
-            Wish::Close => self.page = None,
+            Wish::Discard => self.read_memory(true),
             Wish::Clear => self.modal = Some(Modal::ClearMemory),
             Wish::Open(path) => {
                 if let Err(error) = programs::open(&path) {

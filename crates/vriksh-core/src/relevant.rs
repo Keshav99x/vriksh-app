@@ -1,0 +1,148 @@
+//! Which parts of what was said and written before go with a new message. Fixed rules choose, no model is asked.
+
+use std::collections::{HashMap, HashSet};
+
+/// One part that may be handed over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Piece {
+    /// Where it is from, for the agent to read.
+    pub place: String,
+    pub text: String,
+    /// More than 1 for what the user wrote, less for what was replaced.
+    pub weight: f64,
+}
+
+/// About this long is one part of a long text, in bytes.
+const LONG: usize = 900;
+
+/// Words that say nothing about what a message is about.
+const EMPTY: &str = " the and for you your are was were this that these those with from have has had not but can could would should will shall \
+    our out all any its it's into about what when where which who why how then than them they there their here also just like \
+    please let lets let's talk make made does did done doing get got give want need now new use used using one some more \
+    continue carry going next yes okay sure thanks thank fix start proceed ahead work works working thing things ";
+
+/// The words that count, in small letters and without the s of a plural. The name of a file stays whole.
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase();
+    let mut all = Vec::new();
+    for word in text.split(|c: char| !(c.is_alphanumeric() || "._-/\\#'".contains(c))) {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '#');
+        let inside: Vec<&str> = word.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        if inside.len() > 1 {
+            all.push(word.to_owned());
+        }
+        for part in inside {
+            if (part.chars().count() > 2 || part.chars().all(|c| c.is_ascii_digit())) && !EMPTY.contains(&format!(" {part} ")) {
+                all.push(if part.len() > 3 { part.trim_end_matches('s') } else { part }.to_owned());
+            }
+        }
+    }
+    all
+}
+
+/// Whether a message says too little to look for anything, such as "continue".
+pub fn is_vague(text: &str) -> bool {
+    words(text).iter().collect::<HashSet<_>>().len() < 2
+}
+
+/// Cuts a long text where a heading begins, and at the end of a line where there is none. Each part says under which heading it stood.
+pub fn split(text: &str) -> Vec<String> {
+    let (mut parts, mut now, mut heading): (Vec<String>, String, String) = Default::default();
+    let mut code = false;
+    let mut close = |now: &mut String| {
+        if !now.trim().is_empty() {
+            parts.push(now.trim().to_owned());
+        }
+        now.clear();
+    };
+    for line in text.lines() {
+        let fence = line.trim_start().starts_with("```");
+        code ^= fence;
+        let title = !code && line.starts_with('#') && line.trim_start_matches('#').starts_with(' ');
+        if title || (now.len() + line.len() > if code || fence { 2 * LONG } else { LONG } && !now.is_empty()) {
+            close(&mut now);
+            if title {
+                heading = line.to_owned();
+            } else if !heading.is_empty() {
+                now = format!("{heading} (more)\n");
+            }
+        }
+        now.push_str(line);
+        now.push('\n');
+    }
+    close(&mut now);
+    parts
+}
+
+/// The places of the parts that fit the message best, in the order in which they stand. Together they are not longer than `most`.
+pub fn pick(pieces: &[Piece], message: &str, most: usize) -> Vec<usize> {
+    let asked: HashSet<String> = words(message).into_iter().collect();
+    let found: Vec<HashMap<String, usize>> = pieces.iter().map(|piece| {
+        let mut count = HashMap::new();
+        for word in words(&piece.text).into_iter().filter(|word| asked.contains(word)) {
+            *count.entry(word).or_default() += 1;
+        }
+        count
+    }).collect();
+    let all = pieces.len() as f64;
+    // A word that stands nearly everywhere tells nothing apart, and a number alone tells little.
+    let number = |word: &String| if word.chars().all(|c| c.is_ascii_digit()) { 0.4 } else { 1.0 };
+    let rare = |word: &String| number(word) * (1.0 + all / found.iter().filter(|f| f.contains_key(word)).count().max(1) as f64).ln();
+    let worth: HashMap<&String, f64> = asked.iter().map(|word| (word, rare(word))).collect();
+    let mut scored: Vec<(f64, usize)> = found.iter().enumerate().filter(|(_, f)| !f.is_empty()).map(|(at, f)| {
+        let sum: f64 = f.iter().map(|(word, times)| worth[word] * (1.0 + (*times as f64).ln().min(1.0) / 2.0)).sum();
+        let share = f.len() as f64 / asked.len() as f64;
+        // Being new only decides between equals.
+        (sum * (0.5 + share) * pieces[at].weight * (1.0 + 0.1 * at as f64 / all), at)
+    }).collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let least = scored.first().map_or(0.0, |best| (best.0 * 0.35).max(0.8));
+    let (mut chosen, mut size, mut known) = (Vec::new(), 0, HashSet::new());
+    for (score, at) in scored {
+        let piece = &pieces[at];
+        let long = piece.text.len() + piece.place.len() + 4;
+        if score < least || size + long > most || !known.insert(piece.text.trim()) {
+            continue;
+        }
+        size += long;
+        chosen.push(at);
+    }
+    chosen.sort_unstable();
+    chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(text: &str) -> Piece {
+        Piece { place: "#1".into(), text: text.into(), weight: 1.0 }
+    }
+
+    #[test]
+    fn the_parts_that_a_message_is_about_come_and_the_others_do_not() {
+        let answer = "# Checklist\nThe agent must know the goal.\n\n### Layer 1\nAlways sent.\n\n### Layer 2\nSent by relevance.\n\n### Layer 3\nThe whole history.\n\n# Marketing\nPost a video on YouTube and X in 3 weeks.";
+        let pieces: Vec<Piece> = split(answer).iter().map(|text| piece(text)).collect();
+        let said: Vec<&str> = pick(&pieces, "Say more about Layer 1, 2 and 3. How would each of them be built?", 3500).iter().map(|at| pieces[*at].text.as_str()).collect();
+        assert_eq!(said, ["### Layer 1\nAlways sent.", "### Layer 2\nSent by relevance.", "### Layer 3\nThe whole history."]);
+        assert!(pick(&pieces, "What is the weather", 3500).is_empty() && pick(&pieces, "", 3500).is_empty() && pick(&[], "Layer", 9).is_empty());
+    }
+
+    #[test]
+    fn a_rare_name_beats_common_words_and_the_room_is_kept() {
+        let mut pieces: Vec<Piece> = (0..30).map(|n| piece(&format!("The page number {n} has a button"))).collect();
+        pieces.push(piece("handover.rs cuts the page"));
+        assert_eq!(pick(&pieces, "why does handover.rs cut the page", 60), [30]);
+        assert!(pick(&pieces, "page button", 200).iter().map(|at| pieces[*at].text.len()).sum::<usize>() <= 200);
+        assert!(is_vague("continue") && is_vague("yes go ahead") && !is_vague("make the timer red"));
+    }
+
+    #[test]
+    fn nothing_is_lost_when_a_text_is_cut() {
+        let text = format!("# A\n{}\n```\n# no heading\n```\n## B\nend", "w\u{f6}rd here\n".repeat(400));
+        let parts = split(&text);
+        assert!(parts.iter().all(|p| p.len() < 2 * LONG) && parts.last().unwrap() == "## B\nend");
+        assert_eq!(parts.concat().matches("w\u{f6}rd here").count(), 400);
+        assert!(parts.iter().any(|p| p.contains("```\n# no heading\n```")));
+    }
+}

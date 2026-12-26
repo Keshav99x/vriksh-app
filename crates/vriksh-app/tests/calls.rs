@@ -280,7 +280,7 @@ fn a_command_right_after_a_switch_comes_first_and_the_next_message_brings_the_ch
     send(&mut h, "Finish it");
     let reply = last_reply(&mut h);
     assert!(reply.contains("The intro is half done") && reply.contains("Finish it"), "{reply}");
-    assert!(reply.contains("earlier_messages reads them"), "{reply}");
+    assert!(reply.contains("earlier_messages reads all of it"), "{reply}");
     send(&mut h, r#"browse earlier_messages {"words":"blue"}"#);
     assert!(last_reply(&mut h).contains("User: Build the blue intro"));
     send(&mut h, "Thanks");
@@ -304,6 +304,25 @@ fn a_codex_skill_right_after_a_switch_comes_first() {
 fn given(folder: &Path) -> Vec<String> {
     let all = std::fs::read_to_string(folder.join("given.txt")).unwrap();
     all.split("\n----\n").filter(|m| !m.is_empty()).map(str::to_owned).collect()
+}
+
+#[test]
+fn after_a_move_the_agent_is_asked_to_put_the_rules_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("given.txt"), "").unwrap();
+    std::fs::write(work.join("project.md"), format!("{}<!-- vriksh:instructions -->\n- Short words\n<!-- /vriksh:instructions -->\n", "Never commit keys.\n".repeat(200))).unwrap();
+    let mut h = open(dir.path());
+    app(&mut h).tabs[0].chat.project.clear();
+    app(&mut h).choose_folder(&work);
+    send(&mut h, "One");
+    last_reply(&mut h);
+    vriksh_core::memory::move_own_text(&work).unwrap();
+    send(&mut h, "Two");
+    last_reply(&mut h);
+    let said = given(&work);
+    assert!(!said[0].contains("\"sorted\"") && said[1].starts_with("Two") && said[1].contains("in context.md. Read that section first") && said[1].contains("\"sorted\": true"), "{said:?}");
 }
 
 #[test]

@@ -78,7 +78,7 @@ fn main() {
         shot(&mut h, "settings");
         click(&mut h, "Memory");
         shot(&mut h, "page-empty");
-        click(&mut h, "Close");
+        click(&mut h, "Back to chats");
         // A file where the folder should be: it cannot be written to.
         std::fs::write(&memory, "").unwrap();
         task(&mut h, r#"{"why": "learned", "changes": ["The page"], "summary": "A shop for seeds, with a page to pay on.", "elsewhere": ["Pay with test cards first"], "about_me": ["Explain in simple words, with the result first"]}"#);

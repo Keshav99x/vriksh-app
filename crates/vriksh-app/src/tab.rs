@@ -10,7 +10,8 @@ use vriksh_core::link::{self, Access, Call, Link, Links};
 use vriksh_core::secrets::{hide, hide_typed};
 use vriksh_core::servers::Offer;
 use vriksh_core::skills::Kept;
-use vriksh_core::memory::{self, Entry, Notes};
+use vriksh_core::manners;
+use vriksh_core::memory::{self, Entry, Notes, TooLong};
 use vriksh_core::projects::Project;
 use vriksh_core::session::{Jobs, Session};
 use vriksh_core::store::{folder_key, Chat, Role, Store};
@@ -165,6 +166,10 @@ pub struct Edit {
 
 /// What stands where a reply would have been.
 pub const STOPPED: &str = "Stopped";
+/// The same when Vriksh itself ended in the middle of it.
+pub const INTERRUPTED: &str = "Interrupted: Vriksh ended before this reply was complete";
+/// At most this much of a reply is lost when Vriksh or the PC ends in the middle of it.
+const WRITE_EVERY: Duration = Duration::from_secs(2);
 
 pub struct Asking {
     pub id: String,
@@ -267,12 +272,18 @@ pub struct Tab {
     pub links: Option<Arc<Links>>,
     /// What the user made of its folder, if it is in a project.
     pub project: Option<Project>,
+    /// project.md is too long to send all of it each time.
+    pub too_long: Option<TooLong>,
+    /// How many older messages of this chat are not in `messages`, and the first of those.
+    left_out: usize,
+    first: Vec<Shown>,
     /// Agents may search this project's documents and code.
     pub search: bool,
     /// The memory of all projects.
     pub memory: Option<Arc<Everywhere>>,
     /// The running agent was started with the tool that looks into it.
     pub(crate) recalls: bool,
+    session_project: String,
     /// Lines for `about-me.md` that the user has not decided on.
     pub proposals: Vec<(i64, String)>,
     /// The folder has a project.md of the user, who has not said yet whether Vriksh may add to it.
@@ -303,7 +314,6 @@ pub struct Tab {
     /// Counts the helpers.
     pub(crate) calls: u64,
     /// The agent runs only to look at its account, because there is no project yet.
-    only_account: bool,
     session: Option<Session<Agent>>,
     /// Counts sessions, so the last words of an ended one are not mistaken for the new one's.
     run: u64,
@@ -324,6 +334,11 @@ pub struct Tab {
     begun_at: SystemTime,
     /// The agent has to be started once more.
     again: bool,
+    /// The message with text that is not saved yet, and when the last was.
+    unwritten: Option<usize>,
+    written: Instant,
+    /// The last turn left no notes that could be saved, so the agent is asked for them with the next message.
+    owes_notes: bool,
 }
 
 impl Tab {
@@ -335,13 +350,18 @@ impl Tab {
         });
         // If it cannot be read, the user is asked, which is the careful choice.
         let auto_calls = matches!(store.calls(chat.id), Ok(Some(calls)) if calls == "auto");
-        let messages = messages.into_iter().map(|m| {
+        // A new agent also gets the first requests, however long the chat is.
+        let begin = messages.first().map_or(0, |m| m.id);
+        let left_out = store.count_before(chat.id, begin).unwrap_or(0);
+        let first = if left_out > 0 { store.first_messages(chat.id, begin, 400).unwrap_or_default() } else { Vec::new() };
+        let show = |m: vriksh_core::store::Message| {
             // Older chats were saved as they were. That stays so, and only the view leaves out what looks like a key.
             let text = if m.role == Role::Tool { covered(&m.text) } else { m.text };
             let mut shown = Shown::new(Some(m.id), m.role, text);
             (shown.images, shown.at, shown.liked, shown.told) = (m.images, m.at, m.liked, m.told);
             shown
-        });
+        };
+        let (messages, first) = (messages.into_iter().map(show), first.into_iter().map(show).collect());
         let chat_id = chat.id;
         let mut tab = Self {
             accounts: store.accounts.clone(),
@@ -377,9 +397,13 @@ impl Tab {
             usual_sandbox: false,
             links: None,
             project: None,
+            too_long: None,
+            left_out: 0,
+            first: Vec::new(),
             search: false,
             memory: None,
             recalls: false,
+            session_project: String::new(),
             proposals: Vec::new(),
             page_asked: false,
             steady: 0,
@@ -395,7 +419,6 @@ impl Tab {
             waiting: None,
             helper: None,
             calls: 0,
-            only_account: false,
             session: None,
             run: 0,
             begun: None,
@@ -408,7 +431,11 @@ impl Tab {
             turn_from: 0,
             begun_at: SystemTime::now(),
             again: false,
+            unwritten: None,
+            written: Instant::now(),
+            owes_notes: false,
         };
+        (tab.left_out, tab.first) = (left_out, first);
         tab.forgotten = tab.chat.conversation.is_none();
         tab.told = tab.keep(store.told_folders(tab.chat.id)).flatten().filter(|_| !tab.forgotten);
         if let Some(words) = tab.keep(store.setting(&git_setting(&tab.chat.project))).flatten() {
@@ -431,9 +458,20 @@ impl Tab {
                 shown.status = Some(ToolStatus::Failed);
             }
         }
+        if tab.unread.is_none() && tab.keep(store.setting(&turn_setting(chat_id))).flatten().is_some() {
+            tab.note(store, INTERRUPTED.into());
+            tab.keep(store.drop_setting(&turn_setting(chat_id)));
+        }
+        tab.owes_notes = tab.messages.last().is_some_and(|m| m.role == Role::Note && was_cut_off(&m.text));
         // Notes that could not be written last time.
         tab.write_notes(store);
         tab
+    }
+
+    /// Whether the user should make project.md shorter.
+    pub fn look_at_length(&mut self) {
+        let project = Path::new(&self.chat.project);
+        self.too_long = if self.chat.project.is_empty() || memory::is_the_users(project) { None } else { memory::too_long(project, self.chat.id) };
     }
 
     /// The user's name for the agent of this chat.
@@ -496,12 +534,10 @@ impl Tab {
         })?;
         let cli = programs.of(&entry)?;
         let kind = entry.kind;
-        let own = |inside: &Path| programs.data.as_ref().map(|data| data.join(inside)).ok_or("Vriksh has no data folder.");
-        // Without a project, Codex runs in an empty folder of the app, only for its account.
-        let only_account = self.chat.project.is_empty();
-        let project = if only_account { own(Path::new("sign-in"))? } else { PathBuf::from(&self.chat.project) };
-        if only_account {
-            std::fs::create_dir_all(&project).map_err(|error| format!("The folder for signing in could not be made: {error}"))?;
+        let desk = self.chat.id < 0 && self.chat.project.is_empty();
+        let project = self.working_folder(programs)?;
+        if self.chat.project.is_empty() {
+            std::fs::create_dir_all(&project).map_err(|error| format!("The working folder for this chat could not be made: {error}"))?;
         }
         let launch = Launch {
             program: cli.program,
@@ -518,7 +554,7 @@ impl Tab {
             AgentKind::Claude => Agent::Claude(claude::Claude::new(launch)),
             AgentKind::Codex => {
                 let codex = codex::Codex::new(launch);
-                let codex = if only_account { codex.only_account() } else { codex };
+                let codex = if desk { codex.only_account() } else if self.chat.project.is_empty() && !self.started() { codex.defer_thread() } else { codex };
                 // Only one can control Blender. The settings of the user stay as they are.
                 let own = if self.kit.blender { programs.own_blenders(&entry) } else { Vec::new() };
                 let codex = own.iter().fold(codex, |codex, name| codex.config(&format!("mcp_servers.{name}.enabled=false")));
@@ -527,6 +563,17 @@ impl Tab {
             AgentKind::OpenCode => Agent::OpenCode(opencode::OpenCode::new(launch)),
             AgentKind::Grok => Agent::Grok(grok::Grok::new(launch)),
         })
+    }
+
+    pub(crate) fn working_folder(&self, programs: &Programs) -> Result<PathBuf, String> {
+        if !self.chat.project.is_empty() {
+            return Ok(PathBuf::from(&self.chat.project));
+        }
+        let data = programs.data.as_ref().ok_or("Vriksh has no data folder for this chat.")?;
+        if self.chat.id < 0 {
+            return Ok(data.join("sign-in"));
+        }
+        Ok(data.join("standalone").join(self.chat.id.to_string()))
     }
 
     /// A way for an agent to use the app's tools, if there are any for it.
@@ -543,26 +590,25 @@ impl Tab {
 
     /// Starts the agent's program if it is not running. This uses none of the account's limits.
     pub fn connect(&mut self, programs: &Programs, tell: &Tell) {
-        let no_project = self.chat.project.is_empty();
-        if no_project && self.chat.agent != AgentKind::Codex {
+        if self.unread.is_some() {
             return;
         }
+        let no_project = self.chat.project.is_empty();
         if self.session.is_some() {
-            // It was started for its account only. A sign-in that waits must not be cut off.
-            if !self.only_account || no_project || self.signing_in {
+            if self.session_project == self.chat.project || self.signing_in {
                 return;
             }
             self.disconnect();
         }
-        self.only_account = no_project;
         if !no_project {
             crate::private::look_after(Path::new(&self.chat.project), &self.in_git);
         }
         self.offered = (self.search, self.kit.clone());
-        self.recalls = self.memory.as_ref().is_some_and(|m| !no_project && m.has_others(Path::new(&self.chat.project)));
+        self.recalls = self.memory.is_some();
         let about = if self.memory.is_some() { everywhere::ABOUT_BRIEF } else { "" };
-        let brief = [memory::BRIEF, about, if self.remembers().is_some() { everywhere::BRIEF } else { "" }].concat();
-        let link = if no_project { Ok(None) } else { self.link(true) }.unwrap_or_else(|error| {
+        let memory_brief = if no_project { everywhere::STANDALONE_BRIEF } else { memory::BRIEF };
+        let brief = [memory_brief, about, if self.remembers().is_some() { everywhere::BRIEF } else { "" }, "\n\n", manners::SHORT, manners::PONYTAIL].concat();
+        let link = self.link(true).unwrap_or_else(|error| {
             self.problem = Some(format!("This agent cannot use the tools of Vriksh: {error}"));
             None
         });
@@ -582,6 +628,7 @@ impl Tab {
             Ok(session) => self.session = Some(session),
             Err(error) => self.problem = Some(format!("{} could not be started: {error}", self.agent_name())),
         }
+        self.session_project.clone_from(&self.chat.project);
     }
 
     /// Its project works in another folder now. Claude Code and OpenCode look for a conversation only in the folder
@@ -614,10 +661,6 @@ impl Tab {
     pub fn send(&mut self, store: &Store, programs: &Programs, tell: &Tell) -> bool {
         let text = self.draft.trim().to_owned();
         if self.busy || (text.is_empty() && self.images.is_empty()) {
-            return false;
-        }
-        if self.chat.project.is_empty() {
-            self.problem = Some("Choose a project folder first.".into());
             return false;
         }
         if self.chat.agent == AgentKind::Codex && (self.signing_in || self.sign_in.is_some()) {
@@ -658,8 +701,16 @@ impl Tab {
             _ => said.push_str(words),
         };
         add(&likes);
-        if !command && memory::may_be_wish(&text) && self.page_choice(store).as_deref() != Some(NOT_HERE) {
-            add(memory::WISH);
+        if !command && self.page_choice(store).as_deref() != Some(NOT_HERE) {
+            if memory::may_be_wish(&text) {
+                add(memory::WISH);
+            }
+            if let Some(ask) = memory::unsorted(Path::new(&self.chat.project)) {
+                add(&ask);
+            }
+            if std::mem::take(&mut self.owes_notes) {
+                add(memory::NOTES_AGAIN);
+            }
         }
         let prompt = Prompt { before, text: said, images };
         session.with(|a| a.send(&prompt));
@@ -758,6 +809,7 @@ impl Tab {
         self.last_failed = false;
         self.busy = true;
         self.thinking = false;
+        self.keep(store.set_setting(&turn_setting(self.chat.id), "working"));
         self.listen();
     }
 
@@ -822,6 +874,48 @@ impl Tab {
     /// The last lines the agent's program wrote about itself.
     pub fn complaints(&self) -> String {
         self.session.as_ref().map(Session::complaints).unwrap_or_default()
+    }
+
+    /// Before the tab or the window closes. What the agent wrote so far is kept.
+    pub fn end(&mut self, store: &Store) {
+        self.finish(store, Outcome::Stopped, "");
+        self.disconnect();
+    }
+
+    /// Saves the text that came since the last time.
+    fn write_text(&mut self, store: &Store) {
+        if let Some(at) = self.unwritten.take().filter(|at| *at < self.messages.len()) {
+            self.save_message(store, at);
+            self.written = Instant::now();
+        }
+    }
+
+    /// Text goes on arriving, or has stopped for a while. Call it now and then.
+    /// Returns whether some text still waits.
+    pub fn check_writing(&mut self, store: &Store) -> bool {
+        if self.unwritten.is_some() && self.written.elapsed() >= WRITE_EVERY {
+            self.write_text(store);
+        }
+        self.unwritten.is_some()
+    }
+
+    /// Why the agent would begin its work here without rules that are there but cannot be read.
+    pub fn missing_rules(&self) -> Option<String> {
+        if self.told.is_some() {
+            return None;
+        }
+        let project = if self.chat.project.is_empty() { None } else { memory::unreadable(Path::new(&self.chat.project)) };
+        let why: Vec<String> = project.into_iter().chain(self.memory.as_ref().and_then(|memory| memory.unreadable())).collect();
+        (!why.is_empty()).then(|| why.join("\n\n"))
+    }
+
+    fn arrived(&mut self, store: &Store, at: usize) {
+        self.messages[at].drawn = None;
+        if self.unwritten.is_some_and(|before| before != at) {
+            self.write_text(store);
+        }
+        self.unwritten = Some(at);
+        self.check_writing(store);
     }
 
     pub fn stop(&mut self, store: &Store) {
@@ -958,13 +1052,9 @@ impl Tab {
             if self.chat.conversation.is_some() && is_forgotten(&event) {
                 return self.start_over(store, programs, tell);
             }
-            let account = matches!(event, Event::Account { signed_in: true, .. });
+            let signed_in = matches!(event, Event::Account { signed_in: true, .. });
             self.apply(store, event);
-            if std::mem::take(&mut self.again) {
-                self.connect(programs, tell);
-            }
-            if account && self.only_account {
-                // A project may have been chosen in the meantime.
+            if std::mem::take(&mut self.again) || signed_in && self.session_project != self.chat.project {
                 self.connect(programs, tell);
             }
         } else {
@@ -1045,12 +1135,12 @@ impl Tab {
                 self.thinking = false;
                 let at = self.message(store, item, Role::Agent);
                 self.messages[at].text.push_str(&delta);
-                self.messages[at].drawn = None;
+                self.arrived(store, at);
             }
             Event::Message { item, text } => {
                 let at = self.message(store, item, Role::Agent);
                 self.messages[at].text = text;
-                self.messages[at].drawn = None;
+                self.arrived(store, at);
             }
             Event::Thinking { .. } => self.thinking = true,
             // The helper has a row of its own, which says more.
@@ -1060,12 +1150,20 @@ impl Tab {
                 let (title, detail) = crate::find::readable(title, detail);
                 let at = self.message(store, item, Role::Tool);
                 self.steps_changed(at);
+                let new = self.messages[at].text.is_empty();
                 self.messages[at].text = covered(&format!("{title}\n{detail}"));
                 self.messages[at].status = Some(status);
                 self.step_since = (status == ToolStatus::Running).then(Instant::now);
                 self.messages[at].drawn = None;
-                if status != ToolStatus::Running {
+                if new || status != ToolStatus::Running {
                     self.save_message(store, at);
+                }
+            }
+            Event::Output { item, text } => {
+                let from = self.turn_from.min(self.messages.len());
+                let step = self.messages[from..].iter().rfind(|m| m.item == item && m.role == Role::Tool).and_then(|m| m.id);
+                if let Some(id) = step {
+                    self.keep(store.set_output(id, &hide(&text)));
                 }
             }
             Event::Ask { id, ask } => {
@@ -1113,16 +1211,18 @@ impl Tab {
             return;
         }
         self.last_failed = outcome == Outcome::Failed;
-        let mut notes = Notes::default();
+        let mut notes = None;
+        let mut broken = false;
         for at in self.turn_from.min(self.messages.len())..self.messages.len() {
             let shown = &mut self.messages[at];
             if shown.status == Some(ToolStatus::Running) {
                 shown.status = Some(ToolStatus::Failed);
             }
             if shown.role == Role::Agent {
+                broken |= memory::broken_notes(&shown.text);
                 let (text, found) = memory::split_notes(&shown.text);
                 shown.text = text;
-                notes = found.unwrap_or(notes);
+                notes = found.or(notes);
             }
             shown.drawn = None;
             // The next turn may use the same names again.
@@ -1132,16 +1232,12 @@ impl Tab {
             }
             self.save_message(store, at);
         }
+        self.unwritten = None;
+        self.keep(store.drop_setting(&turn_setting(self.chat.id)));
+        let cut_off = outcome != Outcome::Finished && self.this_turn().iter().any(|m| m.role == Role::Tool || m.role == Role::Agent && !m.is_nothing());
+        self.owes_notes = notes.is_none() && (broken || cut_off);
         match outcome {
-            Outcome::Finished => {
-                let asked = notes.why == "asked";
-                let worth = self.is_worth_it(&mut notes);
-                self.remember_everywhere(store, &mut notes, worth, asked);
-                if worth {
-                    self.remember(store, "Finished", notes);
-                }
-                self.write_kept(store);
-            }
+            Outcome::Finished => self.take_notes(store, "Finished", notes.take().unwrap_or_default()),
             Outcome::Stopped => {
                 self.note(store, STOPPED.into());
                 // The user may want to send it again in other words. What is there already stays.
@@ -1165,26 +1261,61 @@ impl Tab {
                 }
             }
         }
+        // They came before the turn was cut off, and hold as much as any other.
+        if let Some(notes) = notes {
+            self.take_notes(store, if outcome == Outcome::Stopped { "Stopped" } else { "Failed" }, notes);
+        }
+    }
+
+    fn take_notes(&mut self, store: &Store, outcome: &str, mut notes: Notes) {
+        let asked = notes.why == "asked";
+        let worth = self.is_worth_it(&mut notes);
+        self.remember_everywhere(store, &mut notes, worth, asked);
+        if worth || self.chat.project.is_empty() {
+            self.remember(store, outcome, notes);
+        }
+        self.write_kept(store);
     }
 
     fn remember(&mut self, store: &Store, outcome: &str, notes: Notes) {
-        // Without a project there is nowhere to keep them, and the user may not want them.
-        if self.chat.project.is_empty() || self.page_choice(store).as_deref() == Some(NOT_HERE) {
+        let standalone = self.chat.project.is_empty();
+        if (standalone && self.memory.is_none()) || (!standalone && self.page_choice(store).as_deref() == Some(NOT_HERE)) {
             return;
         }
         let agent = self.agent_name();
-        let entry = Entry { when: now(), agent, asked: self.asked.clone(), outcome: outcome.to_owned(), notes, chat: self.chat.id, title: self.chat.title.clone() };
-        // Kept first, so nothing is lost if the project's folder cannot be written to.
-        if self.keep(store.add_notes(&self.chat.project, &entry)).is_some() {
-            self.write_notes(store);
-        } else if let Err(error) = entry.write(Path::new(&self.chat.project)) {
-            self.problem = Some(format!("project.md could not be updated. {error}"));
+        let asked = if standalone { String::new() } else { self.asked.clone() };
+        let mut entry = Entry { when: now(), agent, asked, outcome: outcome.to_owned(), notes, chat: self.chat.id, title: self.chat.title.clone() };
+        if standalone {
+            everywhere::standalone_entry(&mut entry);
         }
+        if self.keep(store.add_notes(&self.notes_key(), &entry)).is_some() {
+            self.write_notes(store);
+        } else {
+            let saved = if standalone { self.memory.as_ref().unwrap().save_standalone(&entry) } else { entry.write(Path::new(&self.chat.project)).map(drop) };
+            if let Err(error) = saved {
+                self.problem = Some(format!("The chat notes could not be updated. {error}"));
+            }
+        }
+    }
+
+    pub(crate) fn notes_key(&self) -> String {
+        if self.chat.project.is_empty() { format!("{}{}", everywhere::STANDALONE_QUEUE, self.chat.id) } else { folder_key(&self.chat.project) }
     }
 
     /// Writes the notes that wait for this project to its project.md.
     pub fn write_notes(&mut self, store: &Store) {
         if self.chat.project.is_empty() {
+            let Some(memory) = self.memory.clone() else { return };
+            let Some(waiting) = self.keep(store.notes(&self.notes_key())) else { return };
+            self.unsaved = None;
+            for (id, entry) in waiting {
+                if let Err(error) = memory.save_standalone(&entry) {
+                    self.hidden.remove("notes");
+                    self.unsaved = Some(error.to_string());
+                    return;
+                }
+                self.keep(store.drop_notes(id));
+            }
             return;
         }
         let Some(waiting) = self.keep(store.notes(&self.chat.project)) else { return };
@@ -1208,12 +1339,13 @@ impl Tab {
                 }
             };
             self.keep(store.drop_notes(id));
+            self.look_at_length();
             if !self.started() || saved.parts.is_empty() {
                 continue;
             }
             crate::private::look_after(Path::new(&self.chat.project), &self.in_git);
             let recipe = entry.notes.recipe.map(|r| if r.title.is_empty() { r.goal } else { r.title });
-            self.note(store, recipe.map_or("Saved to project.md".into(), |title| format!("Saved as a recipe: {title}")));
+            self.note(store, recipe.map_or(format!("Saved to {}", saved.file()), |title| format!("Saved as a recipe: {title}")));
             if let Some(message) = self.messages.last().and_then(|m| m.id) {
                 if self.keep(store.set_page_saved(message, Some(&saved))).is_some() {
                     self.messages.last_mut().unwrap().page = Some(saved);
@@ -1227,7 +1359,7 @@ impl Tab {
     fn is_worth_it(&self, notes: &mut Notes) -> bool {
         const REASONS: [&str; 3] = ["decision", "learned", "asked"];
         // What the user wants for good is always kept, also when the agent forgets to say why.
-        if notes.why.is_empty() && !(notes.preferences.is_empty() && notes.instructions.is_empty() && notes.facts.is_empty()) {
+        if notes.why.is_empty() && notes.must_stay() {
             notes.why = "decision".into();
         }
         if self.changed_files() {
@@ -1305,6 +1437,9 @@ impl Tab {
 
     /// The folder it works in, and the others of its project.
     fn folders(&self) -> Vec<String> {
+        if self.chat.project.is_empty() {
+            return Vec::new();
+        }
         let others = self.project.iter().flat_map(|p| p.others().cloned());
         std::iter::once(self.chat.project.clone()).chain(others).collect()
     }
@@ -1312,13 +1447,13 @@ impl Tab {
     /// What the agent does not know about the project yet: all of it in a new conversation, and later only new folders.
     fn opening(&self) -> String {
         if self.chat.project.is_empty() {
-            return String::new();
+            return if self.told.is_none() { self.told_everywhere(String::new()) } else { String::new() };
         }
         let folders = self.folders();
         let others: Vec<&str> = folders[1..].iter().map(String::as_str).collect();
         match &self.told {
             None => {
-                self.told_everywhere(memory::opening(&self.project_name(), &self.chat.project, &others))
+                self.told_everywhere(memory::opening(&self.project_name(), &self.chat.project, &others, self.chat.id))
             }
             // Chats from before there were projects know only the folder they work in.
             Some(told) if *told == folders || (told.is_empty() && others.is_empty()) => String::new(),
@@ -1372,6 +1507,16 @@ const NOT_HERE: &str = "not";
 /// The warning about notes in Git that the user has closed in this project.
 pub(crate) fn git_setting(project: &str) -> String {
     format!("notes in git {}", folder_key(project))
+}
+
+/// There while an agent works on a message, so that a turn which ended with Vriksh is known at the next start.
+fn turn_setting(chat: i64) -> String {
+    format!("turn {chat}")
+}
+
+/// Whether a line of Vriksh says that the reply before it is not complete.
+fn was_cut_off(note: &str) -> bool {
+    note == STOPPED || note == INTERRUPTED || note.starts_with("The agent")
 }
 
 fn page_setting(project: &str) -> String {

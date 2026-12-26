@@ -1,5 +1,6 @@
 //! What the app has to tell or ask: the dialogs, the cards above the message bar and the questions of an agent.
 
+use vriksh_core::memory::TooLong;
 use super::*;
 
 impl VrikshApp {
@@ -8,8 +9,17 @@ impl VrikshApp {
         let working = self.working();
         let (title, text, yes): (_, String, _) = match &modal {
             Modal::Quit => ("Quit while an agent is working?", format!("{working} chat(s) will be stopped. Their work so far is kept."), "Stop and quit"),
+            Modal::Restart => {
+                let stops = if working > 0 { format!("{working} chat(s) will be stopped. Their work so far is kept. ") } else { String::new() };
+                let lost = if self.unsent() { "What you have typed, attached or recorded but not sent will be lost." } else { "" };
+                ("Restart now?", format!("{stops}{lost}").trim_end().to_owned(), "Restart")
+            }
             Modal::CloseTab(_) => ("Close this tab?", "Its agent is still working and will be stopped. The chat is kept.".into(), "Stop and close"),
-            Modal::DeleteChat(_) => ("Delete this chat?", "Its messages are removed for good. Files in the project stay.".into(), "Delete"),
+            Modal::DeleteChat(id) => {
+                let standalone = self.saved.iter().any(|chat| chat.id == *id && chat.project.is_empty());
+                let text = if standalone { "Its messages and chat notes are removed for good. Files and pictures in its own folder stay on this PC." } else { "Its messages are removed for good. Files in the project stay." };
+                ("Delete this chat?", text.into(), "Delete")
+            }
             Modal::UnsafeMode(_) => (
                 "Turn off all checks?",
                 "The agent will change and delete files, run commands and go online without asking, also outside this folder.".into(),
@@ -35,8 +45,8 @@ impl VrikshApp {
                 "Forget them",
             ),
             Modal::ClearMemory => (
-                "Clear the memory of all projects?",
-                "about-me.md, projects.md and the notes of all projects are deleted for good. The project.md in each project stays.".into(),
+                "Clear shared memory?",
+                "This deletes about-me.md, the shared project notes and the notes of standalone chats. Your chat history and each project's project.md stay.".into(),
                 "Clear",
             ),
             Modal::RunServer(id) => ("Run this for the first time?", self.run_question(*id), "Run it"),
@@ -48,6 +58,7 @@ impl VrikshApp {
                 format!("“{}” may be changing files in the same folder. The two could overwrite each other's work.", self.same_folder().unwrap_or("Another chat")),
                 "Send anyway",
             ),
+            Modal::Unread(_, why) => ("Some of your rules cannot be read", format!("{why}\n\nThe agent would start without them."), "Send anyway"),
         };
         let mut answer = None;
         let shown = egui::Modal::new(egui::Id::unique("dialog")).frame(Frame::popup(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
@@ -77,13 +88,18 @@ impl VrikshApp {
             return;
         }
         match modal {
-            Modal::Quit => {
-                self.quitting = true;
-                self.tabs.iter_mut().for_each(Tab::disconnect);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            Modal::Quit => self.quit(ctx),
+            Modal::Restart => {
+                self.restart = true;
+                self.quit(ctx);
             }
             Modal::CloseTab(id) => self.close_tab(id),
             Modal::DeleteChat(id) => {
+                if let Some(memory) = &self.memory {
+                    if let Err(error) = memory.forget_standalone(id) {
+                        return self.tell_problem(format!("The chat notes could not be deleted: {error}"));
+                    }
+                }
                 self.layout.unpin(id, &self.store);
                 self.close_tab(id);
                 if let Err(error) = self.store.delete_chat(id) {
@@ -100,7 +116,8 @@ impl VrikshApp {
                 }
                 self.connect();
             }
-            Modal::SameFolder(changed) => self.send(changed),
+            Modal::SameFolder(changed) => self.send_with_rules(changed),
+            Modal::Unread(changed, _) => self.send(changed),
             Modal::SignOut(id) => self.sign_out_of(&id),
             Modal::Remove(id) => self.remove(&id),
             Modal::GetBrowser(chat) => self.get_browser_tool(chat),
@@ -181,11 +198,26 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
     }
     if let Some(unsaved) = &tab.unsaved {
         warn(ui, "notes", unsaved.clone(), &mut |ui, acts| {
-            ui.label(RichText::new("project.md is not up to date").strong());
+            let title = if tab.chat.project.is_empty() { "Chat notes are not up to date" } else { "project.md is not up to date" };
+            ui.label(RichText::new(title).strong());
             ui.add(quiet(unsaved));
             ui.add(quiet("The new notes are kept in Vriksh and nothing is lost. It tries again when you come back to this window."));
             if ui.button("Try again").clicked() {
                 acts.push(Act::WriteNotes);
+            }
+        });
+    }
+    if let Some(long) = tab.too_long {
+        let (words, moves) = match long {
+            TooLong::Own(lines) => (format!("{lines} lines there are not from Vriksh. That is too much to send each time, so agents do not get them. Vriksh can move them to context.md, word for word. With your next message, the agent then puts the rules, decisions and open tasks in them back as short lines."), true),
+            TooLong::Sent(tokens) => (format!("Every new agent reads all of it, now about {tokens} tokens. Ask an agent which lines are out of date."), false),
+        };
+        // The number changes with every note, and closing it once is enough.
+        warn(ui, "long", if moves { "own" } else { "sent" }.into(), &mut |ui, acts| {
+            ui.label(RichText::new("project.md is long").strong());
+            ui.add(quiet(&words));
+            if moves && ui.button("Move old text to context.md").clicked() {
+                acts.push(Act::MoveOwnText);
             }
         });
     }
@@ -260,7 +292,8 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
         });
     }
     if tab.unsaved.is_some() && tab.unsaved.as_ref() == tab.hidden.get("notes") {
-        let text = RichText::new("project.md is not up to date").small().color(DIM);
+        let title = if tab.chat.project.is_empty() { "Chat notes are not up to date" } else { "project.md is not up to date" };
+        let text = RichText::new(title).small().color(DIM);
         let reminder = ui.horizontal(|ui| {
             // In one column with the icon below it.
             ui.add_space(8.0 - ui.spacing().item_spacing.x);
@@ -272,17 +305,21 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
     }
 }
 
-/// One small line, because nothing has to be done.
+/// One small line. The update can wait.
 pub(super) fn new_version(ui: &mut Ui, acts: &mut Vec<Act>) {
     let closed = look::pane(ui, Color32::from_gray(37), Margin::symmetric(14, 8), false, |ui| {
         ui.set_width(ui.available_width());
         let whole = ui.available_rect_before_wrap();
-        let line = ui.text_style_height(&egui::TextStyle::Body);
         ui.vertical(|ui| {
             ui.set_width(whole.width() - controls::HEIGHT - 6.0);
-            ui.add(Label::new(RichText::new("A new version is ready. It opens the next time you start Vriksh.").color(DIM)).wrap());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("There is an update. Click Restart to update the app.").color(DIM));
+                if ui.add(look::primary("Restart")).clicked() {
+                    acts.push(Act::Restart);
+                }
+            });
         });
-        controls::cross(ui, whole.expand2(vec2(6.0, 0.0)), line, "Close this message")
+        controls::cross(ui, whole.expand2(vec2(6.0, 0.0)), controls::HEIGHT, "Close this message")
     });
     if closed {
         acts.push(Act::HideUpdate);

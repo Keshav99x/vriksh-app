@@ -145,6 +145,15 @@ fn a_projects_buttons_come_with_the_pointer_and_its_name_stays_in_place() {
     assert_eq!(a.tabs.len(), count + 1);
     let chat = &a.tabs[a.active].chat;
     assert_eq!((a.chat_projects.get(&chat.id), &chat.project), (Some(&a.projects[0].id), &a.projects[0].primary));
+    let in_project = a.active;
+    for button in ["New chat", "New tab"] {
+        app(&mut h).active = in_project;
+        h.run_steps(2);
+        press(&mut h, button);
+        let a = app(&mut h);
+        let chat = &a.tabs[a.active].chat;
+        assert!(chat.project.is_empty() && !a.chat_projects.contains_key(&chat.id), "{button} starts outside the project");
+    }
 }
 
 #[test]

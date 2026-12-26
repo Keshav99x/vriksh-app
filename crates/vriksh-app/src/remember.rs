@@ -19,7 +19,7 @@ impl Tab {
 
     /// Takes the parts that are for all projects out of an agent's notes.
     pub(crate) fn remember_everywhere(&mut self, store: &Store, notes: &mut Notes, worth: bool, asked: bool) {
-        let (summary, about) = (std::mem::take(&mut notes.summary), std::mem::take(&mut notes.about_me));
+        let about = std::mem::take(&mut notes.about_me);
         let elsewhere: Vec<String> = std::mem::take(&mut notes.elsewhere).into_iter().take(2).collect();
         // Lines about the user are not about the project, so they count in one that is kept out too.
         let Some(memory) = self.memory.clone() else { return };
@@ -38,7 +38,7 @@ impl Tab {
             day: now().split(' ').next().unwrap_or_default().to_owned(),
             name: self.project_name(),
             folder: self.chat.project.clone(),
-            summary,
+            summary: std::mem::take(&mut notes.summary),
             why: notes.why.clone(),
             site: notes.facts.iter().map(|(_, value)| value).find(|value| value.contains("https://") && !value.contains("https://github.com/")).cloned().unwrap_or_default(),
             worked: elsewhere,
@@ -112,12 +112,12 @@ impl Tab {
     pub fn undo_saved(&mut self, store: &Store, at: usize) {
         if let Some(saved) = self.messages.get(at).and_then(|m| m.page.clone()) {
             let words = match take_back(Path::new(&self.chat.project), &saved) {
-                Ok(true) => "Taken back from project.md",
-                Ok(false) => "This is not in project.md any more",
+                Ok(true) => format!("Taken back from {}", saved.file()),
+                Ok(false) => format!("This is not in {} any more", saved.file()),
                 Err(error) => return self.problem = Some(format!("project.md could not be changed. {error}")),
             };
             let shown = &mut self.messages[at];
-            (shown.text, shown.page, shown.drawn) = (words.into(), None, None);
+            (shown.text, shown.page, shown.drawn) = (words, None, None);
             if let Some(message) = shown.id {
                 self.keep(store.set_page_saved(message, None));
             }

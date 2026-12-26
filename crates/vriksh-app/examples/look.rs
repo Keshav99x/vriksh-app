@@ -164,7 +164,7 @@ fn main() {
     h.run_steps(3);
     h.get_by_label("Settings").click();
     h.run_steps(18);
-    shot(&mut h, "settings-menu");
+    shot(&mut h, "settings");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     h.get_by_label("Agent").click();

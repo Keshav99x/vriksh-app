@@ -152,6 +152,7 @@ fn the_glass_strength_is_kept_and_solid_when_windows_wants_it() {
     let mut h = open(chats.clone());
     h.get_by_label("Settings").click();
     h.run_steps(4);
+    h.get_by_label("Glass strength");
     h.get_by_label("Clear").click();
     h.run_steps(4);
     drop(h);

@@ -101,7 +101,7 @@ fn a_project_needs_a_name_and_a_primary_folder_of_its_own() {
 }
 
 mod start {
-    use vriksh_core::memory::{opening, MOST_HANDED};
+    use vriksh_core::memory::opening;
 
     fn page(sections: &[(&str, &str, &str)], own: &str) -> String {
         let mut page = format!("# Project memory\n\n{own}\n");
@@ -115,7 +115,7 @@ mod start {
     fn a_chat_starts_with_what_it_must_know_and_the_names_of_the_rest() {
         let folder = tempfile::tempdir().unwrap();
         let primary = folder.path().display().to_string();
-        let short = opening("Rain film", &primary, &[r"D:\sound"]);
+        let short = opening("Rain film", &primary, &[r"D:\sound"], 1);
         assert_eq!(short, format!("<project>\nRain film. Work in {primary}. Other folders: D:\\sound. Open those only when the user asks.\n</project>"));
         let text = page(
             &[
@@ -129,29 +129,10 @@ mod start {
             "My own reminder",
         );
         std::fs::write(folder.path().join("project.md"), &text).unwrap();
-        let said = opening("Rain film", &primary, &[]);
-        assert!(said.contains("Instructions:\n- 24 fps\nPreferences:\n- Short words\nCurrent state:\nScene 2 is next.\n"), "{said}");
-        assert!(said.contains("only when a task needs it: changes, log, 1 line(s) that the user wrote there."), "{said}");
-        assert!(!said.contains("Cut scene 1") && !said.contains("My own reminder") && !said.contains("recipes"));
-    }
-
-    #[test]
-    fn a_long_page_is_cut_at_whole_lines_and_keeps_the_newest() {
-        let folder = tempfile::tempdir().unwrap();
-        let lines = |what: &str| (0..200).map(|n| format!("- {what} rule {n} — with a few more words")).collect::<Vec<_>>().join("\n");
-        let state = format!("Now: the roof.\n{}", lines("state"));
-        for (instructions, state) in [(lines("i"), state), ("é".repeat(9000), "é".repeat(9000))] {
-            let text = page(&[("instructions", "Instructions", &instructions), ("preferences", "Preferences", &lines("p")), ("state", "Current state", &state)], "");
-            std::fs::write(folder.path().join("project.md"), text).unwrap();
-            let said = opening("A", &folder.path().display().to_string(), &[]);
-            assert!(said.len() < MOST_HANDED + 400, "{}", said.len());
-            assert!(said.contains("- p rule 199 — with a few more words\n") && !said.contains("- p rule 0 "));
-            assert_eq!(said.matches("(more in project.md)").count(), 3);
-            if instructions.starts_with('-') {
-                assert!(said.contains("- i rule 199 —") && said.contains("Now: the roof."));
-                assert!(said.lines().filter(|l| l.starts_with("- ")).all(|l| l.ends_with("words")), "whole lines");
-            }
-        }
+        let said = opening("Rain film", &primary, &[], 1);
+        assert!(said.contains("Written by the user in project.md:\nMy own reminder\nActive instructions:\n- 24 fps\n- Short words\n"), "{said}");
+        assert!(said.contains("More is in context.md, to open only when a task needs it: Changes, Finished and replaced, Log."), "{said}");
+        assert!(!said.contains("Cut scene 1") && !said.contains("is good"));
     }
 }
 

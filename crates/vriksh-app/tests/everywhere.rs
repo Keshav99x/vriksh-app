@@ -146,8 +146,8 @@ fn a_task_is_saved_told_and_taken_back() {
     assert!(sees(&h, "Vriksh made the folder"));
     assert!(page(all.path(), "projects.md").contains("A shop for seeds."));
     assert!(page(all.path(), "projects/project-shop.md").contains("Pay with test cards"));
-    assert!(!page(all.path(), "projects/project-shop.md").contains("Prices are in"), "that stays in its own project.md");
-    assert!(fs::read_to_string(shop.join("project.md")).unwrap().contains("Pay with test cards"));
+    assert!(!page(all.path(), "projects/project-shop.md").contains("Prices are in"), "that stays in its own files");
+    assert!(fs::read_to_string(shop.join("context.md")).unwrap().contains("Pay with test cards"));
 
     // A line about the user waits for them, also after the app was closed.
     assert!(page(all.path(), "about-me.md").is_empty());
@@ -166,7 +166,7 @@ fn a_task_is_saved_told_and_taken_back() {
     a.tabs[0].undo_saved(&a.store, at);
     h.run_steps(3);
     assert!(sees(&h, "Taken back from memory") && !page(all.path(), "projects.md").contains("shop"));
-    assert!(fs::read_to_string(shop.join("project.md")).unwrap().contains("Pay with test cards"), "project.md is not touched");
+    assert!(fs::read_to_string(shop.join("context.md")).unwrap().contains("Pay with test cards"), "the project's own notes are not touched");
     task(&mut h, r#"{"why": "asked", "changes": ["A small thing"]}"#);
     assert!(!page(all.path(), "projects.md").contains("shop"), "it does not come back by itself");
     click(&mut h, "Undo");
@@ -180,14 +180,14 @@ fn a_task_is_saved_told_and_taken_back() {
     assert!(sees(&h, "Not kept about you"), "it is told");
 
     // Asked for by the user, it is asked about again. A plain fact leaves nothing in the project.
-    let before = fs::read_to_string(shop.join("project.md")).unwrap();
+    let before = fs::read_to_string(shop.join("context.md")).unwrap();
     task(&mut h, r#"{"why": "asked", "about_me": ["Never use red", "Has a dog named Pixel"]}"#);
     h.get_by_label("Never use red");
     click(&mut h, "Do not");
     h.get_by_label("Has a dog named Pixel");
     click(&mut h, "Remember");
     assert!(page(all.path(), "about-me.md").contains("- Has a dog named Pixel"));
-    assert_eq!(fs::read_to_string(shop.join("project.md")).unwrap(), before);
+    assert_eq!(fs::read_to_string(shop.join("context.md")).unwrap(), before);
 }
 
 #[test]
@@ -196,9 +196,9 @@ fn agents_get_about_me_once_and_look_up_the_rest() {
     let mut h = open(all.path());
     let shop = project(&mut h, all.path(), "shop");
     let first = send(&mut h, r#"browse recall {"words":"seeds"}"#);
-    assert!(first.starts_with("no such tool"), "nothing to look up yet: {first}");
+    assert!(first.contains("Nothing in the memory fits"), "nothing to look up yet: {first}");
     let given = fs::read_to_string(shop.join("given.txt")).unwrap();
-    assert!(!given.contains("about-me") && !given.contains("recall looks"), "nothing is sent when there is nothing: {given}");
+    assert!(!given.contains("about-me") && given.contains("recall looks"), "recall is ready as new chats are saved: {given}");
     task(&mut h, LEARNED);
     click(&mut h, "Remember");
 
@@ -253,7 +253,6 @@ fn the_page_in_settings_adds_edits_takes_out_and_clears() {
     project(&mut h, all.path(), "shop");
     project(&mut h, all.path(), "game");
     click(&mut h, "Settings");
-    // The button in the chat has this name too, and is further to the right.
     click(&mut h, "Memory");
     h.get_by_label("Memory of all projects");
     assert!(!all.path().join("user/.vriksh").exists(), "looking makes nothing");
@@ -275,14 +274,28 @@ fn the_page_in_settings_adds_edits_takes_out_and_clears() {
     assert!(!page(all.path(), "projects.md").contains("game") && page(all.path(), "projects.md").contains("shop"));
     h.get_by_label("Add the project from your list");
     click(&mut h, "Clear everything");
-    h.get_by_label("Clear the memory of all projects?");
+    h.get_by_label("Clear shared memory?");
     click(&mut h, "Cancel");
     assert!(page(all.path(), "projects.md").contains("shop"));
     click(&mut h, "Clear everything");
     click(&mut h, "Clear");
     assert!(!all.path().join("user/.vriksh").exists());
-    click(&mut h, "Close");
-    assert!(!sees(&h, "Memory of all projects"));
+
+    // What was typed is neither lost nor saved when the page is left.
+    app(&mut h).page.as_mut().unwrap().about.push_str("\nHalf a rule");
+    h.run_steps(3);
+    click(&mut h, "Look");
+    assert!(sees(&h, "Glass strength") && !sees(&h, "Memory of all projects"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(5);
+    assert!(app(&mut h).settings.is_none() && !sees(&h, "Glass strength"));
+    click(&mut h, "Settings");
+    click(&mut h, "Memory");
+    assert!(app(&mut h).page.as_ref().unwrap().about.ends_with("Half a rule") && !all.path().join("user/.vriksh").exists());
+    click(&mut h, "Discard changes");
+    assert!(!app(&mut h).page.as_ref().unwrap().about.contains("Half a rule"));
+    click(&mut h, "Back to chats");
+    assert!(app(&mut h).settings.is_none() && sees(&h, "New chat"));
 }
 
 #[test]
@@ -302,4 +315,29 @@ fn a_moved_or_renamed_project_stays_the_same_one() {
     h.run_steps(20);
     let projects = page(all.path(), "projects.md");
     assert!(projects.contains("## Big shop") && projects.contains("new place") && projects.matches("## ").count() == 1, "{projects}");
+}
+
+#[test]
+fn no_agent_begins_without_rules_unnoticed() {
+    let all = tempfile::tempdir().unwrap();
+    let mut h = open(all.path());
+    let shop = project(&mut h, all.path(), "shop");
+    // It is there and cannot be read.
+    fs::create_dir(shop.join("project.md")).unwrap();
+    app(&mut h).tabs[0].draft = "Build it".into();
+    h.run_steps(3);
+    let press = |h: &mut Window| {
+        h.get_by_role(egui::Role::MultilineTextInput).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(5);
+    };
+    press(&mut h);
+    assert!(sees(&h, "Some of your rules cannot be read") && sees(&h, "project.md"));
+    click(&mut h, "Cancel");
+    assert!(!app(&mut h).tabs[0].started() && app(&mut h).tabs[0].draft == "Build it");
+    press(&mut h);
+    click(&mut h, "Send anyway");
+    wait(&mut h, "the end of the turn", |a| a.tabs[0].started() && !a.tabs[0].busy);
+    assert!(fs::read_to_string(shop.join("given.txt")).unwrap().contains("Its rules are missing here"), "the agent is told too");
 }

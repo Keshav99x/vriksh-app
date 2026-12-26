@@ -680,3 +680,32 @@ fn codex_and_opencode_count_each_token_once() {
     let events = hear(&mut opencode, json!({ "id": 3, "result": { "stopReason": "end_turn", "usage": usage } }));
     assert_eq!(events[..1], tokens(10, 50, 5, true));
 }
+
+/// What a command said when it worked is kept for the next agent. A failed one tells it in its own row.
+#[test]
+fn the_output_of_a_command_that_worked_is_told_by_each_agent() {
+    let output = |events: &[Event]| events.iter().find_map(|event| if let Event::Output { text, .. } = event { Some(text.clone()) } else { None });
+    let long = format!("{}212 passed", "w\u{f6}rds ".repeat(1000));
+
+    let mut claude = Claude::new(launch("default"));
+    let run = |claude: &mut Claude, tool: &str, input: Value, failed: bool| {
+        hear(claude, json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "x", "name": tool, "input": input }] } }));
+        hear(claude, json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "x", "is_error": failed, "content": long }] } }))
+    };
+    let said = output(&run(&mut claude, "Bash", json!({ "command": "cargo test" }), false)).unwrap();
+    assert!(said.ends_with("212 passed") && said.len() <= 3000);
+    assert_eq!(output(&run(&mut claude, "Bash", json!({ "command": "cargo test" }), true)), None);
+    assert_eq!(output(&run(&mut claude, "Read", json!({ "file_path": "a.rs" }), false)), None, "a file can be read again");
+
+    let mut codex = open_codex("ask");
+    let mut item = |status: &str| {
+        let item = json!({ "type": "commandExecution", "id": "c", "command": "cargo test", "status": status, "aggregatedOutput": "212 passed\n" });
+        output(&hear(&mut codex, json!({ "method": "item/completed", "params": { "threadId": "t1", "turnId": "u1", "item": item } })))
+    };
+    assert_eq!((item("completed").as_deref(), item("failed")), (Some("212 passed"), None));
+
+    let mut opencode = open_opencode(Settings::default());
+    let update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "kind": "execute", "status": "completed", "rawInput": { "command": "cargo test" },
+        "content": [{ "type": "content", "content": { "type": "text", "text": "212 passed" } }] });
+    assert_eq!(output(&hear(&mut opencode, json!({ "method": "session/update", "params": { "sessionId": "s1", "update": update } }))).as_deref(), Some("212 passed"));
+}
