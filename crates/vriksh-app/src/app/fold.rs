@@ -9,7 +9,7 @@ const LINE: f32 = 30.0;
 const WORDS: f32 = 24.0;
 
 /// One line with an arrow. It is as wide as it may be, or only as its words.
-fn line(ui: &mut Ui, label: &str, words: &[(&str, Color32)], open: bool, wide: bool) -> egui::Response {
+pub(super) fn line(ui: &mut Ui, label: &str, words: &[(&str, Color32)], open: bool, wide: bool) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut job = LayoutJob::default();
     for (at, (text, colour)) in words.iter().filter(|w| !w.0.is_empty()).enumerate() {

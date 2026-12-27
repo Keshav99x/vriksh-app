@@ -3973,7 +3973,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4153,6 +4153,15 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
+dependencies = [
+ "bstr",
+]
 
 [[package]]
 name = "siphasher"
@@ -4814,7 +4823,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vriksh-app"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
@@ -4842,8 +4851,9 @@ dependencies = [
 
 [[package]]
 name = "vriksh-core"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
+ "flate2",
  "getrandom 0.4.4",
  "ignore",
  "model2vec-rs",
@@ -4851,6 +4861,8 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
+ "similar",
  "tempfile",
  "time",
  "vriksh-proc",
@@ -4858,7 +4870,7 @@ dependencies = [
 
 [[package]]
 name = "vriksh-probe"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "vriksh-core",
  "vriksh-proc",
@@ -4866,7 +4878,7 @@ dependencies = [
 
 [[package]]
 name = "vriksh-proc"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]

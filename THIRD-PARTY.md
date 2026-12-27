@@ -218,7 +218,7 @@ Used by: moxcms 0.8.2, pxfm 0.2.3
 
 ## Apache License 2.0
 
-Used by: cpal 0.15.3, esaxx-rs 0.1.10, safetensors 0.5.3, self_cell 1.3.0, spm_precompiled 0.1.4, tokenizers 0.21.4
+Used by: cpal 0.15.3, esaxx-rs 0.1.10, safetensors 0.5.3, self_cell 1.3.0, similar 3.3.0, spm_precompiled 0.1.4, tokenizers 0.21.4
 
 ```text
                                  Apache License

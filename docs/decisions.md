@@ -230,6 +230,26 @@ Undo moves the file to
 
 A recipe with the same title replaces the old one, which goes to `.vriksh/removed` too and comes back with Undo.
 
+## File changes and undo
+
+`snapshots.rs` looks at the folders of a project before and after each turn. What differs is what the turn changed, whoever wrote it: an agent's own tool,
+a command or a helper.
+
+- **A database and not a hidden Git store.** The plan was Git. With it the user needs Git, one file that another program holds stops the whole
+  look, line ends and filters of the project change what is stored, and thousands of small files are slow on Windows. So the copies are packed in
+  `snapshots.db` in the data folder, each content once. It is a file of its own, because the chats are copied before each update.
+- **The message never waits for it.** The folder is read when a chat with a project is opened, so before a turn only times and sizes are compared.
+  A file that was changed after the turn began and before it was read is listed as "No copy". An older copy is never taken instead, because it could lack
+  something that the user wrote.
+- **Not copied:** files above 10 MB, the largest ones when a folder has more than 300 MB, and files whose name says that they hold keys. A
+  change of them is listed. What Git ignores, folders such as `node_modules` and Vriksh's own notes are not looked at. A folder with more than 60,000 files is left alone, and the chat says so.
+- **Undo writes the bytes from before,** keeps what was in the file until then, and so can always be taken back. It asks when the file was changed after the turn.
+  Put back never goes over something newer. A file below a folder that has become a link is left alone. Neither works while an agent is busy in the folder.
+- **Two chats in one folder** cannot be told apart, so there is no undo for the whole turn then, only for single files.
+- **The agent is told** with the next message, because it would else believe in its changes. An agent that takes over reads it in the handover.
+- **Not known:** what the user changed during the turn is listed like the rest, and the list says so. After a crash in the middle of a turn there is no list. A Git commit stays.
+- Copies go after 30 days, or the oldest first above 1 GB.
+
 ## Hidden secrets
 
 `secrets.rs` looks for known forms of keys, for values behind words such as "password", and for long random words. In the steps of an agent they

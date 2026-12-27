@@ -5,6 +5,8 @@ Vriksh runs on your PC. It has no server of its own, no account, no advertising 
 ## What stays on your PC
 
 - Your chats, settings and the agents' own folders, in `%LOCALAPPDATA%\Vriksh`.
+- Packed copies of the files in your projects, so that you can undo what an agent changed, also in `%LOCALAPPDATA%\Vriksh`. They go after 30 days. Files
+  that are known to hold keys, such as `.env`, are not copied. **Settings > Files** deletes the copies or switches this off.
 - What agents remember about you and your projects, in `.vriksh` in your user folder and in the notes of each project.
 - Keys of tools that you add, in the Credential Manager of Windows.
 - Your voice. Dictation turns it into text on your PC.

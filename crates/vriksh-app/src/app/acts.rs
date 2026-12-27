@@ -147,6 +147,7 @@ impl VrikshApp {
             Act::Side(act) => self.act_beside(*act, ctx),
             Act::AskBeside(question) => self.ask_beside(question),
             Act::NewSide => self.new_side(),
+            Act::Files(at, wish) => self.files_wish(at, wish),
             Act::Quote(picked, beside) => self.quote(picked, beside),
             act => self.act_in(act, false),
         }

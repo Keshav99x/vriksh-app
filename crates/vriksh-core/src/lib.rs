@@ -26,6 +26,7 @@ pub mod secrets;
 pub mod servers;
 pub mod session;
 pub mod skills;
+pub mod snapshots;
 pub mod store;
 pub mod todo;
 pub mod trouble;

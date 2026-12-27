@@ -39,7 +39,7 @@ of your code. Both run on your PC, without a graphics card. They need extra file
 **A new version:** Vriksh tells you when there is one. Click **Get it**, then **Restart**. The file is checked, your chats are copied first, and the version before comes
 back if the new one does not start. Up to version 0.23.0 this is not there yet: close Vriksh once and replace `Vriksh.exe` with the new one. Your chats stay.
 
-**Where your data is:** on your PC only, in `%LOCALAPPDATA%\Vriksh`, in `.vriksh` in your user folder, and in the notes of each project.
+**Where your data is:** on your PC only, in `%LOCALAPPDATA%\Vriksh` (also the copies of project files for undo), in `.vriksh` in your user folder, and in the notes of each project.
 Vriksh has no server and collects nothing. What you write goes to the maker of the agent that you picked. It also asks GitHub for new versions, which you can switch off.
 The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vriksh.exe` and these folders.
 
@@ -65,6 +65,9 @@ The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vri
 - Switch agents below the message box, including at a limit. The chat keeps its history. The next message shares recent context with the agent you chose.
 - Open the **side chat** with the bubble in the title bar, and ask about the main chat while its agent works: what it does, how far it is, or what a
   word means. Select a part of an answer and press **Ask about this**. The side chat only reads, and never disturbs the main one.
+- Below each reply you see which files the agent changed. Click for the list and for the lines that came and went, and press **Undo** for one file or for all
+  of them. **Put back** takes an undo back. It works for 30 days, without Git, and not for files above 10 MB, files that hold keys or what Git ignores.
+  **Settings > Files** turns it off.
 - In a long task the agent keeps a to-do list, and you see in the chat what is done and what is left.
 - Agents can ask each other for help. You are asked each time, or you set a chat to automatic.
 - Like or dislike a reply, and the agent learns it with your next message. How a liked result was made is saved as a recipe.
@@ -91,6 +94,8 @@ The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vri
   out of it in its settings.
 - Standalone chats have their own short notes in `.vriksh/standalone`. `index.md` lists the chat names, dates and summaries.
   Any chat can use `recall` to look up those notes when you refer to an earlier conversation.
+
+![The files that an agent changed](docs/screenshots/files-changed.png)
 
 ![The limits and the tokens of a chat](docs/screenshots/usage-box.png)
 

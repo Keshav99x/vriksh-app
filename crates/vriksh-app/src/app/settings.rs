@@ -10,6 +10,7 @@ pub enum Section {
     Look,
     Agents,
     Memory,
+    Files,
     Tools,
     Dictation,
     Browser,
@@ -17,7 +18,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [Self::Look, Self::Agents, Self::Memory, Self::Tools, Self::Dictation, Self::Browser, Self::About];
+    pub const ALL: [Self; 8] = [Self::Look, Self::Agents, Self::Memory, Self::Files, Self::Tools, Self::Dictation, Self::Browser, Self::About];
 
     /// Its name in the list, the title of its page, and what the page is for.
     pub fn words(self) -> (&'static str, &'static str, &'static str) {
@@ -25,6 +26,7 @@ impl Section {
             Self::Look => ("Look", "Look of the window", "How Vriksh looks on your screen."),
             Self::Agents => ("Agents", "Agents and accounts", "Who can work for you, and which account each of them uses."),
             Self::Memory => ("Memory", "Memory of all projects", "What agents know about you and your other projects."),
+            Self::Files => ("Files", "File changes", "See what an agent changed in your project, and undo it."),
             Self::Tools => ("Tools", "Tools for all agents", "Add a tool once, and every agent can use it."),
             Self::Dictation => ("Dictation", "Voice dictation", "Speak instead of typing. Your voice never leaves this PC."),
             Self::Browser => ("Browser", "Browser of the agents", "The one browser that all agents share."),
@@ -37,6 +39,7 @@ impl Section {
             Self::Look => Icon::Contrast,
             Self::Agents => Icon::Person,
             Self::Memory => Icon::Book,
+            Self::Files => Icon::Folder,
             Self::Tools => Icon::Blocks,
             Self::Dictation => Icon::Microphone,
             Self::Browser => Icon::Globe,
@@ -153,7 +156,7 @@ impl VrikshApp {
             controls::caption(ui, "Settings");
         }
         for section in Section::ALL {
-            if section == Section::Memory && self.memory.is_none() {
+            if section == Section::Memory && self.memory.is_none() || section == Section::Files && self.snapshots.is_none() {
                 continue;
             }
             let row = Row::new(section.words().0).icon(section.icon()).chosen(section == now).fill().only_icon(narrow);
@@ -184,6 +187,7 @@ impl VrikshApp {
             Section::Look => self.look_part(ui),
             Section::Agents => self.agents_part(ui),
             Section::Memory => self.memory_part(ui),
+            Section::Files => self.files_part(ui),
             Section::Tools => self.tools_part(ui),
             Section::Dictation => self.dictation_part(ui),
             Section::Browser => self.browser_part(ui),

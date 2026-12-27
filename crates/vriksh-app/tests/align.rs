@@ -16,6 +16,7 @@ const OFF: f32 = 0.5;
 fn open(scale: f32, size: egui::Vec2) -> (Window, tempfile::TempDir) {
     let data = tempfile::tempdir().unwrap();
     let chats = data.path().join("chats.db");
+    let programs = Programs { data: Some(data.path().to_owned()), ..Default::default() };
     let mut ready = false;
     let mut h = Harness::builder().with_size(size).with_pixels_per_point(scale).allow_missing_glyphs().build_ui_state(
         move |ui, app: &mut Option<VrikshApp>| {
@@ -26,7 +27,7 @@ fn open(scale: f32, size: egui::Vec2) -> (Window, tempfile::TempDir) {
             }
             app.get_or_insert_with(|| {
                 vriksh_core::store::Store::open(&chats).unwrap().add_first_five().unwrap();
-                VrikshApp::new(ui.ctx(), &chats, Programs::default(), Default::default()).unwrap()
+                VrikshApp::new(ui.ctx(), &chats, programs.clone(), Default::default()).unwrap()
             }).draw(ui);
         },
         None,

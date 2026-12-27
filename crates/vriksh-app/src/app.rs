@@ -33,6 +33,7 @@ use pictures::add_file;
 mod accounts;
 mod acts;
 mod beside;
+mod files;
 mod fold;
 mod notices;
 mod pictures;
@@ -91,6 +92,8 @@ pub enum News {
     /// The newer version was loaded and waits, or could not be.
     GotUpdate(Result<(), String>),
     Find(String, find::News),
+    /// Which files a turn has changed.
+    Files(vriksh_core::snapshots::Told),
     /// The folders of projects that are not there.
     Missing(HashSet<String>),
 }
@@ -118,6 +121,9 @@ enum Modal {
     RunServer(i64),
     RemoveServer(i64),
     RemoveSkill(String),
+    /// These files were changed again after the turn that is taken back: the place of its message, and one file or all.
+    UndoFiles(usize, Option<i64>, Vec<String>),
+    ClearCopies,
 }
 
 /// Clicks are gathered while drawing and carried out afterwards.
@@ -212,6 +218,8 @@ enum Act {
     /// Where the notes of a project go that has a project.md already.
     Page(PageChoice),
     UndoSaved(usize),
+    /// The files that were changed in the turn which ends with this message.
+    Files(usize, files::Wish),
     /// The to-do list shows all points, or only the one in progress.
     FoldList,
     WriteKept,
@@ -296,6 +304,8 @@ pub struct VrikshApp {
     beside: beside::Beside,
     /// The memory of all projects. Tests that are not about it have none.
     memory: Option<Arc<Everywhere>>,
+    /// Copies of the files that agents change. Tests that are not about it have none.
+    pub snapshots: Option<Arc<vriksh_core::snapshots::Snapshots>>,
     pub page: Option<memory_page::Page>,
     /// Tools and skills that the user has added.
     pub added: added::Added,
@@ -362,6 +372,7 @@ impl VrikshApp {
             sides: HashMap::new(),
             beside: beside::Beside::new(ctx),
             memory,
+            snapshots: None,
             page: None,
             tabs: Vec::new(),
             active: 0,
@@ -405,6 +416,7 @@ impl VrikshApp {
             }
             Err(error) => problem = Some(format!("Agents cannot ask each other for help: {error}")),
         }
+        app.open_snapshots(app.programs.data.clone().as_deref());
         app.load_projects();
         for chat in open {
             app.open_tab(chat);
@@ -440,6 +452,7 @@ impl VrikshApp {
         let mut tab = Tab::open(&self.store, chat);
         tab.links = self.links.clone();
         tab.memory = self.memory.clone();
+        tab.use_snapshots(self.snapshots.clone());
         // What could not be written last time.
         tab.write_kept(&self.store);
         if tab.chat.project.is_empty() {
@@ -609,6 +622,7 @@ impl VrikshApp {
                         }
                     }
                 }
+                News::Files(told) => self.told_files(told),
                 News::Browse(wish) => self.browse(wish),
                 News::Browser(run, view) => self.browser_says(run, view),
                 News::Release(said, asked) => self.release_said(said, asked),
@@ -978,6 +992,10 @@ impl eframe::App for VrikshApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.voice = Default::default();
         self.tabs.iter_mut().chain(self.sides.values_mut()).for_each(|tab| tab.end(&self.store));
+        if let Some(snapshots) = &self.snapshots {
+            // What the last turn changed is known at the next start.
+            snapshots.wait(Duration::from_secs(3));
+        }
         self.added.runner.end();
         self.browsing.end();
         for tab in self.tabs.iter().chain(self.sides.values()).filter(|t| !t.started()) {

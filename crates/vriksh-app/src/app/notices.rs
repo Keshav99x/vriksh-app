@@ -52,6 +52,13 @@ impl VrikshApp {
             Modal::RunServer(id) => ("Run this for the first time?", self.run_question(*id), "Run it"),
             Modal::RemoveServer(_) => ("Remove this server?", "No agent has its tools any more, and its keys are deleted from Windows. What it has loaded stays on this PC.".into(), "Remove"),
             Modal::RemoveSkill(name) => ("Remove this skill?", format!("No agent gets “{name}” any more. Its folder is only moved, to “removed-skills” in Vriksh's folder."), "Remove"),
+            Modal::UndoFiles(_, _, files) => {
+                const MOST: usize = 8;
+                let more = if files.len() > MOST { format!(" and {} more", files.len() - MOST) } else { String::new() };
+                let names = files[..files.len().min(MOST)].join(", ");
+                ("Undo later changes too?", format!("Changed again after this reply: {names}{more}. Undo makes the files what they were before the reply, so these later changes go too. You can put them back."), "Undo anyway")
+            }
+            Modal::ClearCopies => ("Delete all copies?", "What agents changed so far can no longer be shown or undone. The files in your projects stay as they are.".into(), "Delete"),
             Modal::Remove(id) => ("Remove this agent?", self.remove_question(id), "Remove"),
             Modal::SameFolder(_) => (
                 "Another chat is working here",
@@ -102,6 +109,10 @@ impl VrikshApp {
                 }
                 self.layout.unpin(id, &self.store);
                 self.close_tab(id);
+                if let Some(snapshots) = &self.snapshots {
+                    // What is left goes after some time.
+                    let _ = snapshots.forget(id);
+                }
                 if let Err(error) = self.store.delete_chat(id) {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.problem = Some(format!("The chat could not be deleted: {error}"));
@@ -118,6 +129,12 @@ impl VrikshApp {
             }
             Modal::SameFolder(changed) => self.send_with_rules(changed),
             Modal::Unread(changed, _) => self.send(changed),
+            Modal::UndoFiles(at, which, _) => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.turn_back(at, which, true);
+                }
+            }
+            Modal::ClearCopies => self.clear_copies(),
             Modal::SignOut(id) => self.sign_out_of(&id),
             Modal::Remove(id) => self.remove(&id),
             Modal::GetBrowser(chat) => self.get_browser_tool(chat),

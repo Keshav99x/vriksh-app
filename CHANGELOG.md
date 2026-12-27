@@ -5,6 +5,16 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.26.0 - 2026-12-27
+
+### Added
+- **See what an agent changed.** Below a reply stands, for example, "3 files changed +12 −4". A click lists the files, and a click on a file shows the
+  lines that came and went. It works the same for every agent, and also finds what a command changed.
+- **Undo** for one file or for the whole reply, and **Put back** to take the undo back. When a file was changed again after the reply, Vriksh asks first. The
+  agent learns with your next message what you undid.
+- **Settings > Files** shows how much room the copies for this take, deletes them, or turns it off. The copies stay on this PC for 30 days.
+  Files above 10 MB, files that hold keys and what Git ignores are not copied, so they cannot be undone.
+
 ## 0.25.0 - 2026-12-27
 
 ### Added

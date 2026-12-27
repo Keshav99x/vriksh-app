@@ -81,7 +81,7 @@ impl Tab {
     /// the replies to them end, the newest reply whole, and one line of each request between. Of a reply that was cut off
     /// goes along all that was said, and what was done on the way.
     fn handover_of(&self, messages: &[Shown], turns: &[Turn]) -> String {
-        let folders: Vec<PathBuf> = self.folders().into_iter().map(PathBuf::from).collect();
+        let folders = self.paths();
         let look = if self.links.is_some() { " Each message has its number: with it, earlier_messages reads all of it, also what is left out here." } else { "" };
         let mut said = vec![format!("Carry on with this chat. Check the files first, because its last step may be unfinished.{look}")];
         let newest = newest(turns);
@@ -115,6 +115,7 @@ impl Tab {
             }
         }
         said.push(records(messages, &folders));
+        said.push(self.undone_files());
         said.retain(|part| !part.is_empty());
         said.join("\n\n")
     }

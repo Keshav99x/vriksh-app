@@ -23,6 +23,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+pub mod files;
 mod handover;
 mod models;
 pub(crate) mod side;
@@ -119,6 +120,8 @@ pub struct Shown {
     pub undo: Option<Vec<Change>>,
     /// The same for project.md.
     pub page: Option<memory::Saved>,
+    /// What the turn that ends here changed in the project.
+    pub files: Option<files::Files>,
     /// The user opened it to see more.
     pub open: bool,
     /// On the first of several steps: the user opened all of them.
@@ -132,7 +135,7 @@ pub struct Shown {
 
 impl Shown {
     fn new(id: Option<i64>, role: Role, text: String) -> Self {
-        Self { id, item: String::new(), role, text, images: Vec::new(), at: now_seconds(), liked: None, told: false, undo: None, page: None, open: false, steps_open: false, status: None, drawn: None, plain: false }
+        Self { id, item: String::new(), role, text, images: Vec::new(), at: now_seconds(), liked: None, told: false, undo: None, page: None, files: None, open: false, steps_open: false, status: None, drawn: None, plain: false }
     }
 
     /// One of the agent's own steps. A helper it asked says more, so that one stands alone.
@@ -297,6 +300,9 @@ pub struct Tab {
     pub search: bool,
     /// The memory of all projects.
     pub memory: Option<Arc<Everywhere>>,
+    /// Copies of the project's files, to see and undo what the agent changed.
+    pub(crate) snapshots: Option<Arc<vriksh_core::snapshots::Snapshots>>,
+    turn: files::Now,
     /// This chat is beside another one.
     pub side: Option<Side>,
     /// Where the part stands that the user selected in the main chat, for the agent.
@@ -434,6 +440,8 @@ impl Tab {
             first: Vec::new(),
             search: false,
             memory: None,
+            snapshots: None,
+            turn: None,
             recalls: false,
             session_project: String::new(),
             proposals: Vec::new(),
@@ -654,6 +662,9 @@ impl Tab {
         }
         if !no_project && self.side.is_none() {
             crate::private::look_after(Path::new(&self.chat.project), &self.in_git);
+            if let Some(snapshots) = &self.snapshots {
+                snapshots.prepare(&self.paths());
+            }
         }
         self.offered = (self.search, self.kit.clone(), programs.short_style);
         self.recalls = self.may_recall();
@@ -747,6 +758,7 @@ impl Tab {
         // A command must stand alone, so the rest waits for the message after it.
         let command = self.is_command(&text);
         let likes = if command { String::new() } else { self.likes() };
+        let undone = if command { String::new() } else { self.undone() };
         let telling = (!command).then(|| self.folders());
         // What Vriksh adds goes with the rest of its words, if there are any.
         let apart = matches!(self.chat.agent, AgentKind::Codex | AgentKind::OpenCode);
@@ -758,6 +770,7 @@ impl Tab {
             _ => said.push_str(words),
         };
         add(&likes);
+        add(&undone);
         // Until an agent has answered, the chat has only the first words of the user as its name.
         let naming = !command && self.side.is_none() && !self.messages.iter().any(|m| m.role == Role::Agent && !m.is_nothing());
         if naming {
@@ -781,6 +794,9 @@ impl Tab {
         let alone = self.lacks_the_chat() && self.is_command(&text);
         if !likes.is_empty() {
             self.likes_told(store);
+        }
+        if !undone.is_empty() {
+            self.undone_told();
         }
         self.sent(store, text);
         self.naming = naming;
@@ -889,6 +905,7 @@ impl Tab {
         self.asked = text;
         self.turn_from = self.messages.len();
         self.begun_at = SystemTime::now();
+        self.begin_files();
         self.last_failed = false;
         self.busy = true;
         self.thinking = false;
@@ -1377,6 +1394,7 @@ impl Tab {
         if let Some(notes) = notes.filter(|_| self.side.is_none()) {
             self.take_notes(store, if outcome == Outcome::Stopped { "Stopped" } else { "Failed" }, notes);
         }
+        self.end_files();
     }
 
     fn take_notes(&mut self, store: &Store, outcome: &str, mut notes: Notes) {
@@ -1494,7 +1512,7 @@ impl Tab {
         if self.chat.project.is_empty() || !turn.iter().any(|m| m.role == Role::Tool) {
             return false;
         }
-        let folders: Vec<PathBuf> = self.folders().into_iter().map(PathBuf::from).collect();
+        let folders = self.paths();
         let told = |m: &Shown| {
             let (title, detail) = m.text.split_once('\n').unwrap_or((&m.text, ""));
             m.status == Some(ToolStatus::Done) && m.is_step() && crate::steps::changes_files(title) && changed::inside(&folders, detail.lines().next().unwrap_or_default())

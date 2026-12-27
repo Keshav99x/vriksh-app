@@ -81,7 +81,12 @@ pub(super) fn all(
                 }
                 if run {
                     let working = busy && next == count && at >= from;
-                    let drawn = ui.push_id(at, |ui| fold::section(ui, &tab.messages[at..next], at, working, acts));
+                    let drawn = ui.push_id(at, |ui| {
+                        fold::section(ui, &tab.messages[at..next], at, working, acts);
+                        for (n, files) in tab.messages[at..next].iter().enumerate().filter_map(|(n, m)| Some((n, m.files.as_ref()?))) {
+                            files::show(ui, files, at + n, acts);
+                        }
+                    });
                     marks.push((at, drawn.response.rect));
                     tab.messages[at].drawn = Some((width, drawn.response.rect.height()));
                     continue;
@@ -89,7 +94,12 @@ pub(super) fn all(
                 let edit = tab.editing.as_mut().filter(|e| e.at == at);
                 let changing = edit.is_some();
                 let view = View { at, writing: busy && at >= from, below_buttons: buttons, busy, edit, beside: room.beside };
-                let drawn = ui.push_id(at, |ui| show(ui, shown, markdown, view, acts));
+                let drawn = ui.push_id(at, |ui| {
+                    show(ui, shown, markdown, view, acts);
+                    if let Some(files) = &shown.files {
+                        files::show(ui, files, at, acts);
+                    }
+                });
                 if !changing {
                     marks.push((at, drawn.response.rect));
                 }
