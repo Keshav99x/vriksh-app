@@ -4814,7 +4814,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vriksh-app"
-version = "0.23.0"
+version = "0.25.0"
 dependencies = [
  "base64 0.23.1",
  "brotli-decompressor",
@@ -4842,7 +4842,7 @@ dependencies = [
 
 [[package]]
 name = "vriksh-core"
-version = "0.23.0"
+version = "0.25.0"
 dependencies = [
  "getrandom 0.4.4",
  "ignore",
@@ -4858,7 +4858,7 @@ dependencies = [
 
 [[package]]
 name = "vriksh-probe"
-version = "0.23.0"
+version = "0.25.0"
 dependencies = [
  "vriksh-core",
  "vriksh-proc",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "vriksh-proc"
-version = "0.23.0"
+version = "0.25.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]

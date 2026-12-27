@@ -1,0 +1,36 @@
+# Privacy
+
+Vriksh runs on your PC. It has no server of its own, no account, no advertising and no usage statistics. The people who make Vriksh get nothing from it.
+
+## What stays on your PC
+
+- Your chats, settings and the agents' own folders, in `%LOCALAPPDATA%\Vriksh`.
+- What agents remember about you and your projects, in `.vriksh` in your user folder and in the notes of each project.
+- Keys of tools that you add, in the Credential Manager of Windows.
+- Your voice. Dictation turns it into text on your PC.
+- The search in your documents and the map of your code.
+
+## What leaves your PC, and when
+
+| What | To whom | When |
+|---|---|---|
+| Your messages, the notes of the project, and the files and results that the agent works with | The maker of the agent you picked, or the model you chose in it | When you send a message. Their own privacy terms count: [Anthropic](https://www.anthropic.com/legal/privacy), [OpenAI](https://openai.com/policies/privacy-policy/), [xAI](https://x.ai/legal/privacy-policy), [OpenCode](https://opencode.ai/legal/privacy-policy) |
+| The question which version of Vriksh is the newest | GitHub | When Vriksh starts and once a day. Switch it off in **Settings > About** |
+| Downloads of a new version, an agent or the browser tool | GitHub, Anthropic or npm | Only after you click |
+| What a website or an added tool gets | That website or tool | When an agent uses the browser, or a tool that you switched on |
+| Whether you are signed in and how much of your limits is used | The maker of the agent | When its program runs |
+
+Such a request holds no name and nothing from your chats, unless the table says so. Like every website, the other side sees your internet address.
+
+When you change the agent in a chat, the new agent gets what it needs to carry on. So the maker of the new agent also gets a part of what you said before.
+
+What looks like a password or key in the steps of an agent is hidden in the window. Not everything can be found, so do not type passwords into a chat.
+
+## Delete everything
+
+Delete `Vriksh.exe` with its folder, `%LOCALAPPDATA%\Vriksh`, and `.vriksh` in your user folder. In your projects, delete `project.md`, `context.md`
+and `.vriksh` if you do not want to keep the notes. What the maker of an agent has kept is deleted with them.
+
+## Questions
+
+Open an [issue](https://github.com/Keshav99x/vriksh-app/issues). Everyone can read it, so leave private things out.

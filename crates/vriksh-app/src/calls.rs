@@ -157,7 +157,7 @@ impl Tab {
     fn start_helper(&mut self, programs: &Programs, tell: &Tell, account: &str, settings: &Settings) -> Result<(Session<Agent>, u64), String> {
         // It may search the project, but not call anyone.
         let link = self.link(false).unwrap_or_default();
-        let agent = self.agent(programs, account, settings, None, &[BRIEF, "\n\n", manners::SHORT, manners::PONYTAIL].concat(), link)?;
+        let agent = self.agent(programs, account, settings, None, &[BRIEF, "\n\n", manners::short(programs.short_style), manners::small(programs.short_style)].concat(), link)?;
         self.calls += 1;
         // Far from the numbers of the chat's own agent.
         let (tell, chat, run) = (tell.clone(), self.chat.id, u64::MAX / 2 + self.calls);

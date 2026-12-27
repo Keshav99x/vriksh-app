@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use vriksh_core::store;
 
-const FOLDER: &str = "update";
+pub(crate) const FOLDER: &str = "update";
 const NEXT: &str = "Vriksh.exe";
 /// Written last, so without it nothing is ready. It holds the SHA-256 of the new version.
 const SUM: &str = "Vriksh.sha256";
@@ -37,6 +37,18 @@ pub enum Taken {
 /// Whether a new version is ready beside this app.
 pub fn waits(app: &Path) -> bool {
     app.parent().is_some_and(|folder| folder.join(FOLDER).join(SUM).is_file() && folder.join(FOLDER).join(NEXT).is_file())
+}
+
+/// Puts a version that was loaded and checked in the folder. The sum comes last, so a half finished one is never taken.
+pub fn make_ready(app: &Path, file: &Path, sum: &str) -> io::Result<()> {
+    let folder = app.with_file_name(FOLDER);
+    if let Err(error) = fs::remove_file(folder.join(SUM)) {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+    fs::rename(file, folder.join(NEXT))?;
+    fs::write(folder.join(SUM), sum)
 }
 
 /// Held as long as the window is open, so that nothing is exchanged below a second one.

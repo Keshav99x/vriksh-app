@@ -12,6 +12,7 @@ pub mod keys;
 pub mod look;
 pub mod programs;
 mod private;
+pub mod release;
 mod remember;
 mod steps;
 pub mod tab;

@@ -425,3 +425,29 @@ fn a_switch_shows_what_is_handed_over_and_says_when_nobody_asks_any_more() {
     assert!(said.last().unwrap().starts_with("Codex 1 changes files here without asking first, unlike Claude Code before."), "{said:?}");
     assert!(line(&h));
 }
+
+#[test]
+fn the_working_style_is_kept_for_who_had_it_and_changes_with_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = open(dir.path());
+    let told = |h: &mut Window| {
+        let before = app(h).tabs[0].messages.len();
+        send(h, "args");
+        wait(h, "the arguments", |a| !a.tabs[0].busy && a.tabs[0].messages[before..].iter().any(|m| m.role == Role::Agent && m.text.contains("--append-system-prompt")));
+        app(h).tabs[0].messages[before..].iter().any(|m| m.text.contains("lazy senior developer") && m.text.contains("In short:"))
+    };
+    assert!(told(&mut h), "the agents were there before there was a choice");
+    app(&mut h).settings = Some(vriksh_app::app::settings::Section::Agents);
+    h.run_steps(4);
+    h.get_by_label("The agent's own way").click();
+    h.run_steps(4);
+    app(&mut h).settings = None;
+    h.run_steps(4);
+    assert!(!told(&mut h));
+
+    // Someone new has no agents and no chats yet.
+    let new = dir.path().join("new.db");
+    let style = |file: &Path| vriksh_core::store::Store::open(file).unwrap().setting("working style").unwrap();
+    let _app = VrikshApp::new(&egui::Context::default(), &new, Programs::default(), Default::default()).unwrap();
+    assert_eq!((style(&new).as_deref(), style(&dir.path().join("chats.db")).as_deref()), (Some("own"), Some("own")));
+}

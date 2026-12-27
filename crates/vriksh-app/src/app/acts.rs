@@ -115,7 +115,16 @@ impl VrikshApp {
             Act::SignOut(id) => self.ask_sign_out(&id),
             Act::SignInTo(id) => self.sign_in_to(&id),
             Act::ShowAccounts => self.layout.show_accounts(),
-            Act::HideUpdate => self.new_version = None,
+            Act::HideUpdate if self.new_version == Some(true) => self.new_version = None,
+            Act::HideUpdate => self.hide_release(),
+            Act::LookForUpdate => self.ask_releases(true),
+            Act::GetUpdate => self.get_update(),
+            Act::StopUpdate => self.updates.stop(),
+            Act::AutoUpdate(on) => self.set_auto_update(on),
+            Act::ShortStyle(on) => match self.store.set_setting(STYLE, if on { SHORT_STYLE } else { OWN_STYLE }) {
+                Ok(()) => self.programs.short_style = on,
+                Err(error) => self.tell_problem(format!("This choice could not be saved: {error}")),
+            },
             Act::Restart if self.working() > 0 || self.unsent() => self.modal = Some(Modal::Restart),
             Act::Restart => {
                 self.restart = true;

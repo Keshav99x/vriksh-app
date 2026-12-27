@@ -4,6 +4,8 @@ description = "Checks the connection to one agent with a few very short live pro
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 vriksh-core = { path = "../vriksh-core" }

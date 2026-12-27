@@ -68,6 +68,11 @@ pub struct Programs {
     pub memory: Option<PathBuf>,
     /// The keys of added servers. Tests keep them to themselves.
     pub keys: Keys,
+    /// Where Vriksh asks for its newest version. Tests have none, and neither has a build of one's own, because a public
+    /// version would take its place.
+    pub releases: Option<String>,
+    /// Whether agents get the short working style of Vriksh. The saved choice is read when the window opens.
+    pub short_style: bool,
     /// The folder of the Windows user, to see what the agents have by their own settings. Tests name their own.
     pub user: Option<PathBuf>,
 }
@@ -175,6 +180,8 @@ impl Programs {
             data: Some(data),
             sources,
             windows: true,
+            releases: (!cfg!(feature = "own-logos")).then(|| crate::release::NEWEST.to_owned()),
+            short_style: false,
             // Trying things out must not touch the real one either.
             memory: Some(std::env::var_os("VRIKSH_DATA").map_or(home, PathBuf::from).join(vriksh_core::everywhere::FOLDER)).filter(|folder| folder.is_absolute()),
         }

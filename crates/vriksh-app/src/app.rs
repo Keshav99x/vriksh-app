@@ -41,6 +41,7 @@ mod manage;
 mod workspace;
 mod strip;
 mod composer;
+mod updates;
 mod usage_box;
 mod glide;
 mod todo;
@@ -58,6 +59,10 @@ const COLUMN: f32 = 820.0;
 /// The name of the saved setting.
 const STRENGTH: &str = "glass strength";
 const CODE: &str = "Vriksh";
+/// The name of the saved setting, and its two values.
+const STYLE: &str = "working style";
+const SHORT_STYLE: &str = "short";
+const OWN_STYLE: &str = "own";
 
 pub enum News {
     Agent(i64, u64, Event),
@@ -81,6 +86,10 @@ pub enum News {
     OtherTools(i64, Vec<vriksh_core::servers::Tool>),
     Tested(Box<vriksh_core::servers::Server>, Result<Vec<vriksh_core::servers::Tool>, String>),
     BrowserTool(Result<PathBuf, String>),
+    /// What GitHub said about the newest version, and whether the user asked.
+    Release(Result<Option<crate::release::Release>, String>, bool),
+    /// The newer version was loaded and waits, or could not be.
+    GotUpdate(Result<(), String>),
     Find(String, find::News),
     /// The folders of projects that are not there.
     Missing(HashSet<String>),
@@ -139,6 +148,12 @@ enum Act {
     Mode(&'static str),
     Send,
     HideUpdate,
+    /// Asks GitHub now for the newest version.
+    LookForUpdate,
+    GetUpdate,
+    StopUpdate,
+    AutoUpdate(bool),
+    ShortStyle(bool),
     Restart,
     Stop,
     Again,
@@ -265,6 +280,7 @@ pub struct VrikshApp {
     /// Whether a new version waits beside it. The user can close the line about it, and then there is no answer here.
     pub new_version: Option<bool>,
     looked: Option<std::time::Instant>,
+    pub updates: updates::Updates,
     /// When something was last typed, by the clock of the window.
     typed: f64,
     acts: Vec<Act>,
@@ -286,12 +302,13 @@ pub struct VrikshApp {
 }
 
 impl VrikshApp {
-    pub fn new(ctx: &egui::Context, chats: &Path, programs: Programs, mut glass: Glass) -> Result<Self, Box<dyn Error + Send + Sync>> {
+    pub fn new(ctx: &egui::Context, chats: &Path, mut programs: Programs, mut glass: Glass) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let store = Store::open(chats)?;
         // If it cannot be read, the usual strength is a good one.
         if let Ok(Some(strength)) = store.setting(STRENGTH) {
             glass.strength = Strength::named(&strength);
         }
+        programs.short_style = short_style(&store);
         let (sender, news) = channel::<News>();
         ask_versions(&programs, &sender, ctx);
         let (calls, repaint) = (sender.clone(), ctx.clone());
@@ -323,6 +340,7 @@ impl VrikshApp {
         open.sort_by_key(|c| c.id);
         let added = added::Added::load(&store, &programs);
         let own = programs.own.clone();
+        let updates = updates::Updates::load(&store);
         let mut app = Self {
             added,
             layout: workspace::Workspace::load(&store),
@@ -375,6 +393,7 @@ impl VrikshApp {
             own,
             new_version: Some(false),
             looked: None,
+            updates,
             typed: f64::NEG_INFINITY,
             acts: Vec::new(),
         };
@@ -407,6 +426,7 @@ impl VrikshApp {
             self.looked = Some(std::time::Instant::now());
             self.new_version = Some(self.own.as_deref().is_some_and(crate::update::waits));
         }
+        self.look_at_releases();
     }
 
     /// Tells the agents who can be asked for help.
@@ -591,6 +611,8 @@ impl VrikshApp {
                 }
                 News::Browse(wish) => self.browse(wish),
                 News::Browser(run, view) => self.browser_says(run, view),
+                News::Release(said, asked) => self.release_said(said, asked),
+                News::GotUpdate(got) => self.got_update(got),
                 News::BrowserTool(got) => self.got_browser_tool(got),
                 News::Use(wish) => self.use_tool(wish),
                 News::OtherTools(id, tools) => self.other_tools(id, tools),
@@ -907,6 +929,8 @@ impl VrikshApp {
         ScrollArea::vertical().id_salt("alerts").max_height((area.height() * share).max(110.)).overlay(&mut dock, |ui| {
             if new_version {
                 notices::new_version(ui, acts);
+            } else {
+                self.updates.line(ui, acts);
             }
             notices(ui, tab, Color32::from_gray(37), no_sandbox, same_account, acts);
             for ask in &mut tab.asks {
@@ -968,6 +992,17 @@ impl eframe::App for VrikshApp {
             }
         }
     }
+}
+
+/// Whether agents work in the short style. Who used Vriksh before there was a choice had it, and new users do not.
+fn short_style(store: &Store) -> bool {
+    if let Ok(Some(style)) = store.setting(STYLE) {
+        return style == SHORT_STYLE;
+    }
+    let short = !store.accounts.is_empty() || store.chats().is_ok_and(|chats| !chats.is_empty());
+    // If it cannot be saved now, it is found out again at the next start.
+    let _ = store.set_setting(STYLE, if short { SHORT_STYLE } else { OWN_STYLE });
+    short
 }
 
 fn ask_versions(programs: &Programs, sender: &Sender<News>, ctx: &egui::Context) {

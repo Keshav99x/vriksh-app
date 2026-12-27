@@ -5,6 +5,18 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.25.0 - 2026-12-27
+
+### Added
+- **New versions come by themselves.** Vriksh asks GitHub when it starts and once a day. When there is a newer version, a line offers it: **Get it**, then
+  **Restart**. Only the exact file that was published is used, and nothing is loaded without a click. It can be switched off in **Settings > About**.
+- **A working style** in **Settings > Agents**: short answers and small changes, or the agent's own way. New users begin with the agent's own way. Whoever
+  used Vriksh before keeps the short style.
+- An open source license (MIT), a [privacy page](PRIVACY.md) and a [code signing policy](docs/code-signing.md). They are also linked in **Settings > About**.
+
+### Changed
+- The README says more exactly what the browser asks about, what leaves the PC, and that Vriksh is independent of the makers of the agents.
+
 ## 0.23.0 - 2026-12-27
 
 ### Changed

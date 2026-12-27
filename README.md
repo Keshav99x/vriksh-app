@@ -13,7 +13,7 @@ You need Windows 10 or 11 (64-bit) and an account for at least one of the agents
 
 1. Download **Vriksh.zip** from the [newest release](https://github.com/Keshav99x/vriksh-app/releases/latest).
 2. Unpack it where it can stay, such as `C:\`. There is no installer.
-3. Open `Vriksh.exe` in the folder. Windows may say that it does not know the app, because it is new and not signed. If you trust it, click **More info**, then **Run anyway**.
+3. Open `Vriksh.exe` in the folder. Windows may say that it does not know the app, because it is new and [not signed yet](docs/code-signing.md). If you trust it, click **More info**, then **Run anyway**.
 4. Click **Add agent** and pick one. Vriksh looks for it on your PC, or downloads it from its maker after you say yes.
 5. Sign in. This happens on the agent's own page, and Vriksh never sees your password.
 6. Choose a project folder and write a message.
@@ -36,10 +36,12 @@ of your code. Both run on your PC, without a graphics card. They need extra file
 
 **Voice dictation** needs a PC with an NVIDIA card and about 1.5 GB: run `scripts\get-whisper.ps1` in the same way.
 
-**A new version:** close Vriksh and replace `Vriksh.exe` with the new one. Your chats stay.
+**A new version:** Vriksh tells you when there is one. Click **Get it**, then **Restart**. The file is checked, your chats are copied first, and the version before comes
+back if the new one does not start. Up to version 0.23.0 this is not there yet: close Vriksh once and replace `Vriksh.exe` with the new one. Your chats stay.
 
 **Where your data is:** on your PC only, in `%LOCALAPPDATA%\Vriksh`, in `.vriksh` in your user folder, and in the notes of each project.
-Vriksh has no server and collects nothing. What you write goes to the agent that you picked. To remove Vriksh, delete `Vriksh.exe` and these folders.
+Vriksh has no server and collects nothing. What you write goes to the maker of the agent that you picked. It also asks GitHub for new versions, which you can switch off.
+The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vriksh.exe` and these folders.
 
 ## What it does
 
@@ -48,6 +50,7 @@ Vriksh has no server and collects nothing. What you write goes to the agent that
 - **New chat** and **New tab** start a standalone chat. To start a chat in a project, point at the project and click its new chat button.
 - Make projects with the plus beside **Projects**. Give each one a name and choose the primary folder where agents work. Each chat has its own agent, model, effort and approval mode.
 - Press **Shift+Enter** for a new line and **Enter** to send. The send button turns into Stop while an agent works.
+- Choose how agents work in **Settings > Agents**: in their own way, or with short answers and the smallest change that does the job.
 - The model and effort lists show real names. A new chat takes the ones you last chose for that agent.
 - The ring beside the model shows how much of the limits is used. Click it for each limit, when it starts again, and the tokens of this chat.
 - **Settings** at the bottom left opens a page with everything you can set, sorted into sections: look, agents, memory, tools, dictation, browser and about. **Esc** leads back to the chats.
@@ -70,7 +73,7 @@ Vriksh has no server and collects nothing. What you write goes to the agent that
   your PC.
 - Every agent can use a browser by itself when a task needs a website, and you watch in a small live picture at the right of the chat. Click it to make it large there,
   look at any of its tabs, and press **Take over** to click and type yourself, for example to sign in. Sign-ins stay for the next time.
-  When a file is downloaded, Vriksh asks where it goes. It asks before anything is bought, sent or deleted. The browser is the Edge or
+  When a file is downloaded, Vriksh asks where it goes. It is made to ask before something is bought, sent or deleted. It knows such buttons by their words and can miss one, so keep an eye on it when it matters. The browser is the Edge or
   Chrome of this PC with a profile of its own, and needs Node.js 20 or newer. Vriksh asks before it gets Playwright (3.3 MB).
 - Private notes such as `project.md` and `context.md` stay out of the Git repository of a project by themselves.
 - Add MCP servers and skills once for all agents in **Settings > Tools**, and switch them on for a chat or a project. Vriksh shows the whole
@@ -130,7 +133,10 @@ Every version, back to the first one, is in the [changelog](CHANGELOG.md). It wa
 
 ## License
 
-The code can be read here, but no license is given for it yet, so all rights stay with the author. The parts made by others are in
-[THIRD-PARTY.md](THIRD-PARTY.md).
+Vriksh is open source under the [MIT license](LICENSE). The parts made by others are in [THIRD-PARTY.md](THIRD-PARTY.md), with their own licenses.
 
-Vriksh is a private project. It is not made, checked or supported by Anthropic, OpenAI, xAI, Anomaly or Microsoft. Their names belong to them.
+## Code signing policy
+
+Releases are not signed yet. How they are built, who approves them and what will be signed is in the [code signing policy](docs/code-signing.md).
+
+Vriksh is an independent project. It is not made, checked or supported by Anthropic, OpenAI, xAI, Anomaly or Microsoft. Their names belong to them.

@@ -323,7 +323,7 @@ pub struct Tab {
     /// The skills that Grok Build was told about.
     skills_told: Vec<String>,
     /// Whether the running agent was started with the tools for searching.
-    offered: (bool, Kit),
+    offered: (bool, Kit, bool),
     /// Agents may ask each other here without asking the user first.
     pub auto_calls: bool,
     /// An account of these kinds ran out in this chat, so another one is only used when the user says so.
@@ -655,11 +655,11 @@ impl Tab {
         if !no_project && self.side.is_none() {
             crate::private::look_after(Path::new(&self.chat.project), &self.in_git);
         }
-        self.offered = (self.search, self.kit.clone());
+        self.offered = (self.search, self.kit.clone(), programs.short_style);
         self.recalls = self.may_recall();
         let about = if self.memory.is_some() { everywhere::ABOUT_BRIEF } else { "" };
         let memory_brief = if no_project { everywhere::STANDALONE_BRIEF } else { memory::BRIEF };
-        let brief = [memory_brief, about, if self.remembers().is_some() { everywhere::BRIEF } else { "" }, "\n\n", manners::SHORT, todo::BRIEF, manners::PONYTAIL].concat();
+        let brief = [memory_brief, about, if self.remembers().is_some() { everywhere::BRIEF } else { "" }, "\n\n", manners::short(programs.short_style), todo::BRIEF, manners::small(programs.short_style)].concat();
         let brief = if self.side.is_some() { side::BRIEF.to_owned() } else { brief };
         let link = self.link(true).unwrap_or_else(|error| {
             self.problem = Some(format!("This agent cannot use the tools of Vriksh: {error}"));
@@ -732,8 +732,8 @@ impl Tab {
         }
         self.problem = None;
         self.limit = None;
-        if (self.search, &self.kit) != (self.offered.0, &self.offered.1) || self.recalls != self.may_recall() {
-            // An agent learns about its tools only when it starts.
+        if (self.search, &self.kit, programs.short_style) != (self.offered.0, &self.offered.1, self.offered.2) || self.recalls != self.may_recall() {
+            // An agent learns about its tools and how to work only when it starts.
             self.disconnect();
         }
         self.connect(programs, tell);

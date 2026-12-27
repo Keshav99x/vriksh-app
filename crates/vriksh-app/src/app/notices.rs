@@ -307,17 +307,22 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
 
 /// One small line. The update can wait.
 pub(super) fn new_version(ui: &mut Ui, acts: &mut Vec<Act>) {
+    small_line(ui, acts, |ui, acts| {
+        ui.label(RichText::new("There is an update. Click Restart to update the app.").color(DIM));
+        if ui.add(look::primary("Restart")).clicked() {
+            acts.push(Act::Restart);
+        }
+    });
+}
+
+/// A line about an update, with a cross.
+pub(super) fn small_line(ui: &mut Ui, acts: &mut Vec<Act>, add: impl FnOnce(&mut Ui, &mut Vec<Act>)) {
     let closed = look::pane(ui, Color32::from_gray(37), Margin::symmetric(14, 8), false, |ui| {
         ui.set_width(ui.available_width());
         let whole = ui.available_rect_before_wrap();
         ui.vertical(|ui| {
             ui.set_width(whole.width() - controls::HEIGHT - 6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("There is an update. Click Restart to update the app.").color(DIM));
-                if ui.add(look::primary("Restart")).clicked() {
-                    acts.push(Act::Restart);
-                }
-            });
+            ui.horizontal_wrapped(|ui| add(ui, acts));
         });
         controls::cross(ui, whole.expand2(vec2(6.0, 0.0)), controls::HEIGHT, "Close this message")
     });

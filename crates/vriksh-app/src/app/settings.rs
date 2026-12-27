@@ -234,6 +234,13 @@ impl VrikshApp {
                 self.acts.push(Act::Add(None));
             }
         });
+        group(ui, "Working style", "How all agents work for you. A chat that is open takes it with your next message. OpenCode and Grok Build take it in new chats.", |ui| {
+            let short = self.programs.short_style;
+            if let Some(short) = pick(ui, short, &[(false, "The agent's own way"), (true, "Short and small")]) {
+                self.acts.push(Act::ShortStyle(short));
+            }
+            quiet(ui, if short { "Short answers in plain words, and the smallest change that does the job. It adds about 900 tokens to a chat." } else { "Vriksh does not tell agents how long to answer or how to write code." });
+        });
         if !self.versions.is_empty() {
             group(ui, "Their programs", "", |ui| {
                 for (kind, version) in &self.versions {
@@ -292,9 +299,20 @@ impl VrikshApp {
                 if ui.add(look::primary("Restart")).clicked() {
                     self.acts.push(Act::Restart);
                 }
+            } else if self.may_update() {
+                self.updates.part(ui, &mut self.acts);
             } else {
                 quiet(ui, "No newer version waits on this PC.");
             }
+        });
+        group(ui, "License and privacy", "Vriksh is free and open source, under the MIT license. It has no server of its own and collects nothing.", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (name, page) in [("Privacy", "blob/main/PRIVACY.md"), ("License", "blob/main/LICENSE"), ("Parts made by others", "blob/main/THIRD-PARTY.md"), ("Code on GitHub", "")] {
+                    if ui.button(name).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/{page}", crate::release::HOME)));
+                    }
+                }
+            });
         });
         if let Some(data) = self.programs.data.clone() {
             group(ui, "Your data", "Where Vriksh keeps your chats, your settings and the agents' own folders.", |ui| {

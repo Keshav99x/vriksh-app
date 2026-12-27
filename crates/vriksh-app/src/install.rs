@@ -144,7 +144,7 @@ pub fn get(source: &Source, data: &Path, progress: &Progress) -> Result<PathBuf,
 
 fn get_in(source: &Source, data: &Path, work: &Path, progress: &Progress) -> Result<PathBuf, String> {
     let file = work.join("file");
-    load(source, &file, progress)?;
+    load(&source.url, source.size, &file, progress)?;
     progress.checking.store(true, Ordering::Relaxed);
     if checksum(&file, source.checksum.len()).map_err(|error| format!("The file could not be read: {error}"))? != source.checksum {
         return Err(format!("This is not the file that {} published, so it was not used. Nothing was installed.", source.maker));
@@ -200,21 +200,28 @@ fn expand(program: &Path) -> std::io::Result<()> {
     std::fs::remove_file(&packed)
 }
 
-fn load(source: &Source, file: &Path, progress: &Progress) -> Result<(), String> {
+/// The curl of Windows, for this address.
+pub(crate) fn curl(url: &str) -> Command {
     let mut command = Command::new(windows_tool("curl.exe"));
     // First of all: do not read the user's own settings for curl.
     command.arg("--disable").args(["--fail", "--location", "--silent", "--show-error", "--connect-timeout", "20"]);
     // A test loads a file of its own. Everything else only comes over an encrypted connection.
-    if !source.url.starts_with("file:") {
+    if !url.starts_with("file:") {
         command.args(["--proto", "=https", "--proto-redir", "=https"]);
     }
-    command.arg("--output").arg(file).arg(&source.url);
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW);
+    command.arg(url).stdin(Stdio::null()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+/// Loads a file that has at most this size.
+pub(crate) fn load(url: &str, size: u64, file: &Path, progress: &Progress) -> Result<(), String> {
+    let mut command = curl(url);
+    command.arg("--output").arg(file).stdout(Stdio::null());
     let mut running = command.spawn().map_err(|error| format!("The download could not be started: {error}"))?;
     loop {
         progress.loaded.store(std::fs::metadata(file).map_or(0, |m| m.len()), Ordering::Relaxed);
         let ended = running.try_wait().map_err(|error| error.to_string())?;
-        let too_long = progress.loaded.load(Ordering::Relaxed) > source.size;
+        let too_long = progress.loaded.load(Ordering::Relaxed) > size;
         if progress.stop.load(Ordering::Relaxed) || too_long {
             let _ = running.kill();
             let _ = running.wait();
@@ -236,7 +243,7 @@ fn load(source: &Source, file: &Path, progress: &Progress) -> Result<(), String>
     }
 }
 
-fn checksum(file: &Path, digits: usize) -> std::io::Result<String> {
+pub(crate) fn checksum(file: &Path, digits: usize) -> std::io::Result<String> {
     fn of<D: Digest>(mut file: std::fs::File) -> std::io::Result<String> {
         let (mut sum, mut part) = (D::new(), vec![0; 1 << 20]);
         loop {

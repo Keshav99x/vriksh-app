@@ -34,7 +34,7 @@ fn main() {
         }
         drop(store);
         let nowhere = || Some(PathBuf::from("made-up/agent.exe"));
-        let programs = Programs { claude: nowhere(), codex: nowhere(), opencode: nowhere(), memory: Some(memory), data: Some(data), ..Programs::default() };
+        let programs = Programs { claude: nowhere(), codex: nowhere(), opencode: nowhere(), memory: Some(memory), data: Some(data), own: Some("made-up/Vriksh.exe".into()), releases: Some(String::new()), ..Programs::default() };
         let mut ready = false;
         let mut h: Window = Harness::builder().with_size(size).with_pixels_per_point(scale).allow_missing_glyphs().wgpu().build_ui_state(
             move |ui, app: &mut Option<VrikshApp>| {
@@ -85,6 +85,15 @@ fn main() {
         click(&mut h, "Tools");
         click(&mut h, "Add a server");
         shot(&mut h, "tools-form");
+        h.state_mut().as_mut().unwrap().pretend_release("0.26.0", None);
+        click(&mut h, "Cancel");
+        click(&mut h, "About");
+        shot(&mut h, "about-update");
+        click(&mut h, "Back to chats");
+        shot(&mut h, "update-line");
+        h.state_mut().as_mut().unwrap().pretend_release("0.26.0", Some(12_000_000));
+        h.run_steps(4);
+        shot(&mut h, "update-loading");
     }
     let _ = std::fs::remove_dir_all(&base);
 }

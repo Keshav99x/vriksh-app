@@ -170,8 +170,9 @@ and open tasks back into `project.md`, until a block says `"sorted": true`. A `c
 **A page of an earlier version** is rearranged when the next note is written. Before that every line of it is looked for in the new
 files, and if one is missing nothing is written.
 
-**How agents work** (`manners.rs`): the rules of Ponytail at its level "full", from a fixed commit, and short answers. They cost about 900 tokens in a
-conversation. OpenCode and Grok Build are told once when a conversation begins, so chats from before go on without them.
+**How agents work** (`manners.rs`) is a setting, "working style". New users get the agent's own way. Whoever had agents or chats before 0.25.0 keeps the short style:
+the rules of Ponytail at its level "full", from a fixed commit, and short answers. They cost about 900 tokens in a
+conversation. A change restarts the agent of a chat with its next message. OpenCode and Grok Build are told once when a conversation begins, so chats from before go on without them.
 
 **Only what is worth it is saved.** A plain question leaves nothing behind. Something is saved when files of the project
 changed in that turn, or when the agent says why it matters: the user decided something, something was learned, or the user
@@ -241,7 +242,12 @@ the replies stay as they were written.
 
 A new version waits in the folder `update` beside the app, with its checksum. It goes in at the next start, never while Vriksh runs. The
 window says that it is there and has a **Restart** button, which asks first when an agent works or something typed was not sent. The chats are copied first. The new version has a minute to show its window. If it does not, the version and the chats from before
-come back, and the new one is kept as `did-not-start.exe`. Nothing is loaded from the internet. `scripts/build.ps1` puts a version there.
+come back, and the new one is kept as `did-not-start.exe`. `scripts/build.ps1` puts a version there, or the user gets a public one:
+
+**From GitHub** (`release.rs`, `app/updates.rs`). Vriksh asks GitHub's API for the latest release at its start and once a day, and loads `Vriksh.exe` only after a click. The size and the SHA-256
+come with the answer, and the address must be one of this repository. That finds a broken or exchanged file, but trusts the GitHub account: whoever can publish there can publish an update.
+A release has no file until its build is done, and until then it is not offered. A line that was closed stays away for that version. When Vriksh asks by itself and gets no answer, it says nothing.
+A build with `own-logos` never asks, because the public version would take its place. A program loaded with curl has no mark of the web, so Windows shows its warning only for the first download.
 
 ## On other PCs
 
