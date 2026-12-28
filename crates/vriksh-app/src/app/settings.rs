@@ -13,13 +13,14 @@ pub enum Section {
     Memory,
     Files,
     Tools,
+    Extras,
     Dictation,
     Browser,
     About,
 }
 
 impl Section {
-    pub const ALL: [Self; 9] = [Self::Look, Self::Background, Self::Agents, Self::Memory, Self::Files, Self::Tools, Self::Dictation, Self::Browser, Self::About];
+    pub const ALL: [Self; 10] = [Self::Look, Self::Background, Self::Agents, Self::Memory, Self::Files, Self::Tools, Self::Extras, Self::Dictation, Self::Browser, Self::About];
 
     /// Its name in the list, the title of its page, and what the page is for.
     pub fn words(self) -> (&'static str, &'static str, &'static str) {
@@ -30,6 +31,7 @@ impl Section {
             Self::Memory => ("Memory", "Memory of all projects", "What agents know about you and your other projects."),
             Self::Files => ("Files", "File changes", "See what an agent changed in your project, and undo it."),
             Self::Tools => ("Tools", "Tools for all agents", "Add a tool once, and every agent can use it."),
+            Self::Extras => ("Extras", "Extra tools", "What some parts of Vriksh need. Each comes with one click, and nothing is loaded before that."),
             Self::Dictation => ("Dictation", "Voice dictation", "Speak instead of typing. Your voice never leaves this PC."),
             Self::Browser => ("Browser", "Browser of the agents", "The one browser that all agents share."),
             Self::About => ("About", "About Vriksh", "Versatile Runtime Integrating Knowledge, Skills & History."),
@@ -44,6 +46,7 @@ impl Section {
             Self::Memory => Icon::Book,
             Self::Files => Icon::Folder,
             Self::Tools => Icon::Blocks,
+            Self::Extras => Icon::Load,
             Self::Dictation => Icon::Microphone,
             Self::Browser => Icon::Globe,
             Self::About => Icon::About,
@@ -91,6 +94,10 @@ pub(super) fn pick<T: Copy + PartialEq>(ui: &mut Ui, now: T, all: &[(T, &str)]) 
     .inner
 }
 
+fn way(choice: &whisper::Choice) -> whisper::Way {
+    if choice.exact { whisper::Way::Exact } else { whisper::Way::Quick }
+}
+
 impl VrikshApp {
     pub(super) fn open_settings(&mut self, section: Section) {
         match section {
@@ -106,6 +113,7 @@ impl VrikshApp {
     pub(super) fn close_settings(&mut self) {
         self.settings = None;
         self.stop_test();
+        self.leave_shop();
     }
 
     /// Whether something that was typed in this section is not saved.
@@ -138,7 +146,7 @@ impl VrikshApp {
         workspace::region(ui, "settings list", list.shrink(8.), |ui| self.settings_list(ui, section, narrow));
         workspace::region(ui, "settings page", page, |ui| {
             // Each page, and each step inside one, begins at its top.
-            let step = self.added.page.as_ref().filter(|_| section == Section::Tools).map(|p| (p.part as u8, p.open, p.form.is_some()));
+            let step = self.added.page.as_ref().filter(|_| section == Section::Tools).map(|p| (p.part as u8, p.open, p.form.is_some(), p.shop.as_ref().map(|s| s.open)));
             ScrollArea::vertical().id_salt(("settings", section.words().0, step)).auto_shrink([false, false]).overlay(ui, |ui| {
                 let side = ((ui.available_width() - PAGE) / 2.).max(if narrow { 20. } else { 32. });
                 let mut column = ui.available_rect_before_wrap();
@@ -193,6 +201,7 @@ impl VrikshApp {
             Section::Memory => self.memory_part(ui),
             Section::Files => self.files_part(ui),
             Section::Tools => self.tools_part(ui),
+            Section::Extras => self.extras_part(ui),
             Section::Dictation => self.dictation_part(ui),
             Section::Browser => self.browser_part(ui),
             Section::About => self.about_part(ui),
@@ -291,27 +300,27 @@ impl VrikshApp {
         });
         if !self.versions.is_empty() {
             group(ui, "Their programs", "", |ui| {
-                for (kind, version) in &self.versions {
-                    let tested = programs::tested(*kind);
-                    let (words, colour) = if version == tested { ("tested with Vriksh".to_owned(), dim()) } else { (format!("not tested, Vriksh was tested with {tested}"), amber()) };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("{} {version}", kind.name()));
-                        ui.label(RichText::new(words).color(colour));
-                    });
-                }
+                self.programs_part(ui);
             });
         }
     }
 
     fn dictation_part(&mut self, ui: &mut Ui) {
         let mut choice = self.voice.choice.clone();
-        let card = whisper::has_card();
+        let card = whisper::has_card(self.programs.data.as_deref());
         if card {
             group(ui, "Model", "Whisper turns your words into text. Turbo is more exact. Small is quicker and needs less of your graphics card.", |ui| {
                 if let Some(small) = pick(ui, choice.small, &[(false, "Whisper Turbo"), (true, "Whisper Small")]) {
                     choice.small = small;
                 }
                 self.dictation_ready(ui, &choice);
+                if let Some(data) = self.programs.data.clone().filter(|data| whisper::got_card(data)) {
+                    if hint(ui.button("Use the processor instead"), "Deletes the program for the NVIDIA card. The models stay.").clicked() {
+                        if let Err(error) = whisper::leave_card(&data) {
+                            self.tell_problem(format!("It could not be deleted: {error}"));
+                        }
+                    }
+                }
             });
         } else {
             let about = "Whisper turns your words into text. Quick is right for most PCs. Exact makes fewer mistakes, above all in languages other than English, and takes about four times as long.";
@@ -323,6 +332,7 @@ impl VrikshApp {
                 }
                 self.set_up_dictation(ui, &choice);
             });
+            self.set_up_card(ui);
         }
         group(ui, "Language", "Whisper finds out by itself which language you speak. If it is often wrong, choose yours.", |ui| {
             let name = |id: &Option<String>| whisper::LANGUAGES.iter().find(|(short, _)| Some(*short) == id.as_deref()).map_or("Found out by itself", |(_, name)| name);
@@ -357,7 +367,7 @@ impl VrikshApp {
     /// A PC without an NVIDIA card: what it needs, how far that is, and how quick it was.
     fn set_up_dictation(&mut self, ui: &mut Ui, choice: &whisper::Choice) {
         let Some(data) = self.programs.data.clone() else { return };
-        let mb = |bytes: u64| (bytes as f64 / 1e6).round().max(1.) as u64;
+        let mb = extras::megabytes;
         if let Some((setup, _)) = &self.voice.setup {
             let (all, loaded) = (self.voice.setup_size.max(1), setup.loaded());
             look::bar(ui, loaded as f32 / all as f32, accent());
@@ -368,7 +378,7 @@ impl VrikshApp {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
             return;
         }
-        let missing = whisper::missing(choice.exact, &data);
+        let missing = whisper::missing(way(choice), &data);
         if missing == 0 {
             if self.dictation_ready(ui, choice) {
                 if let Some((spoken, took)) = self.voice.took {
@@ -384,9 +394,22 @@ impl VrikshApp {
         if ui.add(look::primary(&format!("Get it ({} MB)", mb(missing)))).clicked() {
             self.voice.choice = choice.clone();
             self.voice.setup_size = missing;
-            self.voice.set_up(ui.ctx());
+            self.voice.set_up(way(choice), ui.ctx());
         }
         quiet(ui, "It is Whisper from ggml-org, a free program with the MIT license, and comes from github.com and huggingface.co.");
+    }
+
+    /// This PC has an NVIDIA card, and what makes use of it is not here.
+    fn set_up_card(&mut self, ui: &mut Ui) {
+        let Some(data) = self.programs.data.clone().filter(|_| self.voice.setup.is_none() && whisper::card_here()) else { return };
+        let size = whisper::missing(whisper::Way::Card, &data);
+        group(ui, "Your NVIDIA card", "With it, the text is there at once and has fewer mistakes, also after a long recording.", |ui| {
+            if ui.button(format!("Get it for the card ({:.1} GB)", size as f64 / 1e9)).clicked() {
+                self.voice.setup_size = size;
+                self.voice.set_up(whisper::Way::Card, ui.ctx());
+            }
+            quiet(ui, "It is the same Whisper, made for these cards, with its largest models. You can go back to the processor at any time.");
+        });
     }
 
     fn browser_part(&mut self, ui: &mut Ui) {
@@ -398,8 +421,8 @@ impl VrikshApp {
                 None => "No Edge or Chrome was found on this PC, and it needs one of them.",
             };
             quiet(ui, words);
-            if browsers.program.is_some() && browsers.playwright.is_none() {
-                quiet(ui, "It also needs a small free tool. Vriksh asks you before it gets that.");
+            if browsers.program.is_some() && (browsers.playwright.is_none() || browsers.node.is_none()) {
+                quiet(ui, "It also needs a free tool. Vriksh asks you before it gets that.");
             }
             if !self.tabs.is_empty() && ui.add_enabled(browsers.program.is_some(), Button::new("Open the browser")).clicked() {
                 self.acts.push(Act::ShowBrowser(true));

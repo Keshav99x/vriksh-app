@@ -21,12 +21,14 @@ struct Desk {
     answer: RefCell<Answer>,
     changed: RefCell<Vec<Tool>>,
     gone: Cell<bool>,
+    /// A new sign-in is at hand.
+    renews: Cell<bool>,
 }
 
 fn desk() -> Desk {
     let folder = tempfile::tempdir().unwrap();
     let runner = Runner::new(folder.path().to_owned(), Jobs);
-    Desk { runner, folder, asked: RefCell::default(), answer: RefCell::new(Answer::Allow), changed: RefCell::default(), gone: Cell::default() }
+    Desk { runner, folder, asked: RefCell::default(), answer: RefCell::new(Answer::Allow), changed: RefCell::default(), gone: Cell::default(), renews: Cell::default() }
 }
 
 fn fake(mode: &str) -> Server {
@@ -57,7 +59,7 @@ impl Desk {
         let user = User {
             agent: "Codex 1",
             level,
-            secrets: &|| Ok(secrets()),
+            secrets: &|again| if again && !self.renews.get() { Err(String::new()) } else { Ok(secrets()) },
             ask: &ask,
             gone: &|| self.gone.get(),
             chat: &|chat| format!("Chat {chat}"),
@@ -217,7 +219,7 @@ fn stopping_the_chat_ends_what_it_waits_for() {
     std::thread::scope(|scope| {
         let (runner, server) = (&desk.runner, &server);
         let waits = scope.spawn(move || {
-            let user = User { agent: "", level: Level::Free, secrets: &|| Ok(secrets()), ask: &|_| Answer::Deny, gone: &|| false, chat: &|_| String::new(), changed: &|_| {}, warning: "" };
+            let user = User { agent: "", level: Level::Free, secrets: &|_| Ok(secrets()), ask: &|_| Answer::Deny, gone: &|| false, chat: &|_| String::new(), changed: &|_| {}, warning: "" };
             runner.call(1, server, "wait", &json!({}), &user)
         });
         while !runner.is_running(1) {
@@ -238,7 +240,7 @@ fn web(answers: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}/mcp", listener.local_addr().unwrap().port());
     let heads = std::thread::spawn(move || {
-        let mut heads = Vec::new();
+        let (mut heads, mut ended) = (Vec::new(), true);
         for _ in 0..answers {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -268,6 +270,7 @@ fn web(answers: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
                 }
                 "tools/call" if message["params"]["arguments"]["text"] == "away" => "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
                 "tools/call" if message["params"]["arguments"]["text"] == "in" => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                "tools/call" if message["params"]["arguments"]["text"] == "late" && std::mem::take(&mut ended) => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
                 "tools/call" => json(answer(json!({ "content": [{ "type": "text", "text": message["params"]["arguments"]["text"] }] }))),
                 _ => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
             };
@@ -281,7 +284,7 @@ fn web(answers: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
 #[test]
 fn a_server_at_an_address_works_the_same() {
     let desk = desk();
-    let (url, heads) = web(9);
+    let (url, heads) = web(11);
     let mut server = Server::new("web", read_how(&url).unwrap());
     (server.id, server.keys) = (2, vec!["FAKE_KEY".into()]);
     server.agree();
@@ -291,6 +294,8 @@ fn a_server_at_an_address_works_the_same() {
     assert!(said.contains(odd), "{said}");
     assert!(desk.say(1, &server, "away").unwrap_err().contains("another address"));
     assert!(desk.say(1, &server, "in").unwrap_err().contains("wants a sign-in"));
+    desk.renews.set(true);
+    assert!(desk.say(1, &server, "late").unwrap().text.contains("late"), "a sign-in that has ended is renewed once");
     let heads = heads.join().unwrap();
     assert!(heads.iter().all(|h| h.contains(&format!("FAKE_KEY: {KEY}"))) && heads[1].contains("Mcp-Session-Id: s1"), "{heads:?}");
     let error = desk.say(3, &server, "x").unwrap_err();

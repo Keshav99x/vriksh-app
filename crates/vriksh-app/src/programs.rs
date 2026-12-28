@@ -1,6 +1,7 @@
 //! Where the agents' programs are, and what they are asked outside of a chat.
 
 use crate::app::browsing::Missing;
+use crate::extras;
 use crate::install::{self, Source};
 use crate::keys::Keys;
 use vriksh_core::accounts::Account;
@@ -62,6 +63,10 @@ pub struct Programs {
     pub downloads: Option<PathBuf>,
     /// Where Playwright comes from, which drives the browser. Tests have none.
     pub browser_tool: Option<Source>,
+    /// Where the extra tools come from. Tests have none.
+    pub extras: extras::Sources,
+    /// Where servers and skills of others are found. Tests have none.
+    pub shops: crate::shops::Shops,
     /// Whether a sign-in may open a window of its own. Not in tests.
     pub windows: bool,
     /// The folder of the memory of all projects. Tests name their own, so they never reach the user's.
@@ -73,6 +78,10 @@ pub struct Programs {
     pub releases: Option<String>,
     /// Whether agents get the short working style of Vriksh. The saved choice is read when the window opens.
     pub short_style: bool,
+    /// Agents whose version did not pass its trial.
+    pub only_talks: Vec<AgentKind>,
+    /// Whether an unknown version is tried. Tests say so when they are about that.
+    pub tries: bool,
     /// The folder of the Windows user, to see what the agents have by their own settings. Tests name their own.
     pub user: Option<PathBuf>,
 }
@@ -163,6 +172,9 @@ impl Programs {
         let (data, sources) = (data_folder(), install::sources());
         let got = |kind| sources.iter().find(|s| s.kind == Some(kind)).and_then(|s| install::installed(s, &data));
         let browser_tool = install::browser_tool();
+        let extras = extras::Sources::real();
+        let mut browsers = Browsers::find(install::installed(&browser_tool, &data));
+        browsers.node = browsers.node.or_else(|| extras::node(&data, &extras));
         Self {
             keys: if std::env::var_os("VRIKSH_DATA").is_some() { Keys::default() } else { Keys::Windows },
             user: Some(home.clone()).filter(|home| home.is_absolute()),
@@ -172,9 +184,11 @@ impl Programs {
             grok: got(AgentKind::Grok).or_else(|| on_path("grok")),
             // Another program that uses this code would do something else when started as a reader.
             own: std::env::current_exe().ok().filter(|exe| exe.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("Vriksh"))),
-            model: own_tool("search-model/model.safetensors").and_then(|file| file.parent().map(Path::to_owned)),
-            graphify: own_tool("graphify/Scripts/graphify.exe"),
-            browsers: Browsers::find(install::installed(&browser_tool, &data)),
+            model: own_tool("search-model/model.safetensors").and_then(|file| file.parent().map(Path::to_owned)).or_else(|| extras::model(&data)),
+            graphify: own_tool("graphify/Scripts/graphify.exe").or_else(|| extras::graphify(&data)),
+            browsers,
+            extras,
+            shops: crate::shops::Shops::real(),
             downloads: downloads_folder(),
             browser_tool: Some(browser_tool),
             data: Some(data),
@@ -182,6 +196,8 @@ impl Programs {
             windows: true,
             releases: (!cfg!(feature = "own-logos")).then(|| crate::release::NEWEST.to_owned()),
             short_style: false,
+            only_talks: Vec::new(),
+            tries: true,
             // Trying things out must not touch the real one either.
             memory: Some(std::env::var_os("VRIKSH_DATA").map_or(home, PathBuf::from).join(vriksh_core::everywhere::FOLDER)).filter(|folder| folder.is_absolute()),
         }

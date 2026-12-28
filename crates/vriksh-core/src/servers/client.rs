@@ -14,7 +14,8 @@ pub(super) struct Client {
     pub(super) name: String,
     wire: Wire,
     pub(super) next: AtomicU64,
-    pub(super) secrets: Secrets,
+    /// A sign-in gives new ones from time to time.
+    pub(super) secrets: Mutex<Secrets>,
     pub(super) tools: Mutex<Vec<Tool>>,
     /// It said that its tools are others now.
     pub(super) changed: Arc<AtomicBool>,
@@ -40,6 +41,16 @@ fn on_path(name: &str) -> Option<PathBuf> {
         return given.is_absolute().then(|| endings(given)).flatten();
     }
     std::env::split_paths(&std::env::var_os("PATH")?).filter(|f| f.is_absolute()).find_map(|folder| endings(&folder.join(name)))
+}
+
+/// The words when an address does not take the key or the sign-in, or got none.
+pub(super) fn wants_sign_in(name: &str) -> String {
+    format!("{name} wants a sign-in or another key. Open it in Tools, and choose “Sign in” or add a key.")
+}
+
+/// Whether this program is on the PC.
+pub fn is_here(program: &str) -> bool {
+    on_path(program).is_some()
 }
 
 /// Whether the program loads a package from the internet when it is not on the PC yet, and from where.
@@ -75,7 +86,7 @@ impl Client {
                 program_wire(command, &secrets, &changed, spawner).map_err(|error| format!("{name} could not be started: {error}"))?
             }
         };
-        let client = Self { name, wire, next: AtomicU64::new(1), secrets, tools: Mutex::default(), changed };
+        let client = Self { name, wire, next: AtomicU64::new(1), secrets: Mutex::new(secrets), tools: Mutex::default(), changed };
         let limit = if first { FIRST_START } else { START };
         let about = json!({ "protocolVersion": VERSION, "capabilities": {}, "clientInfo": { "name": "vriksh", "version": env!("CARGO_PKG_VERSION") } });
         let hello = client.request("initialize", about, limit, gone)?;
@@ -107,6 +118,10 @@ impl Client {
         }
         *lock(&self.tools) = tools;
         Ok(())
+    }
+
+    pub(super) fn hide(&self, text: &str) -> String {
+        lock(&self.secrets).hide(text)
     }
 
     pub(super) fn ended(&self) -> bool {
@@ -148,7 +163,7 @@ impl Client {
             }
         };
         match answer["error"]["message"].as_str() {
-            Some(error) => Err(self.secrets.hide(&visible(&first_letters(error, 1000)))),
+            Some(error) => Err(self.hide(&visible(&first_letters(error, 1000)))),
             None if answer.get("result").is_some() => Ok(answer["result"].clone()),
             None => Err(format!("{} gave an answer that makes no sense.", self.name)),
         }
@@ -184,7 +199,7 @@ impl Client {
         if let Some(session) = &*lock(session) {
             header("Mcp-Session-Id", session);
         }
-        self.secrets.0.iter().for_each(|(name, value)| header(name, value));
+        lock(&self.secrets).0.iter().for_each(|(name, value)| header(name, value));
         settings.push_str(&format!("header = \"Expect:\"\ndata-raw = {}\n", quoted(&message.to_string())));
         let mut command = Command::new(curl);
         command.args(["--disable", "--config", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -211,9 +226,10 @@ impl Client {
             0 => {
                 let mut said = String::new();
                 let _ = stderr.read_to_string(&mut said);
-                Err(self.secrets.hide(&format!("{} could not be reached. ({})", self.name, visible(said.trim()))))
+                Err(self.hide(&format!("{} could not be reached. ({})", self.name, visible(said.trim()))))
             }
-            401 | 403 => Err(format!("{} wants a sign-in or another key. Vriksh can send a key, but cannot sign in there.", self.name)),
+            401 => Err(wants_sign_in(&self.name)),
+            403 => Err(format!("{} does not allow this with your sign-in or key.", self.name)),
             300..=399 => Err(format!("{} sends to another address. Add that address instead, if you trust it.", self.name)),
             404 if lock(session).take().is_some() => Err(format!("{} has forgotten this chat. Try again.", self.name)),
             200..=299 if id.is_none() => Ok(Value::Null),

@@ -5,6 +5,24 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.31.0 - 2026-12-28
+
+### Added
+- **An installer,** `Vriksh-Setup.exe`. It needs no administrator, and puts Vriksh in the start menu. The zip stays. Your chats and settings are the same with both, and stay
+  when Vriksh is removed.
+- **Extra tools with one click each,** in **Settings > Extras**: the search in documents, the code map and the browser tool with Node.js. No Python and no scripts are needed any more. The
+  exact dictation for NVIDIA cards is one click too, in **Settings > Dictation**. Each file is checked before it is used.
+- **A new version of an agent is tried first.** Vriksh lets it talk to a stand-in on your PC, and sees whether it asks before it changes a file, keeps to a no and goes on after a yes. This
+  uses none of your limits. With a version that fails you can still chat, but it changes nothing. You can use it anyway, or go back to the tested one. **Settings > Agents** can look for newer versions.
+- **Find servers for your agents** in the official list of MCP servers, in **Settings > Tools**. You see who published one, what it would run and what it needs before anything is loaded.
+- **Find skills** from Anthropic, OpenAI or any open place at GitHub. You see the whole text, the licence, the scripts, and whether it would skip questions, before you add it. The skills and servers
+  inside a plugin can be added for all agents in the same way.
+- **Sign in at a server** in your own browser. The sign-in is kept in the Credential Manager of Windows, is renewed by itself, and no agent gets it.
+
+### Changed
+- **The same three words for every agent:** **Ask first**, **Edit freely** and **No checks**. They do what the modes with other names did before. What only one agent has, such as **Plan**, stands below them.
+  Codex has a real **Ask first** now, in which it can also use your added tools. Its **Read only** stays.
+
 ## 0.30.0 - 2026-12-28
 
 ### Added

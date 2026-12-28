@@ -18,6 +18,7 @@ fn launch(mode: &str) -> Launch {
         skills: Vec::new(),
         link: None,
         side: false,
+        only_talks: false,
     }
 }
 
@@ -77,6 +78,23 @@ fn codex_sends_images_by_path_and_the_chosen_settings() {
     assert_eq!(params["input"][1], json!({ "type": "localImage", "path": "/project/a.png" }));
     assert_eq!((&params["model"], &params["effort"]), (&json!("m"), &json!("high")));
     assert_eq!(params["sandboxPolicy"]["type"], "readOnly");
+}
+
+#[test]
+fn codex_gets_the_right_space_and_questions_for_each_mode() {
+    for (mode, asks, who, space) in [
+        ("ask-first", "on-request", "user", "read-only"), ("read-only", "on-request", "user", "read-only"), ("ask", "on-request", "user", "workspace-write"),
+        ("auto", "on-request", "auto_review", "workspace-write"), ("full-access", "never", "user", "danger-full-access"), ("something new", "on-request", "user", "workspace-write"),
+    ] {
+        let mut codex = Codex::new(launch(mode));
+        codex.start();
+        codex.send(&prompt("hello"));
+        said(&mut codex);
+        hear(&mut codex, json!({ "id": 1, "result": {} }));
+        let start = said(&mut codex).into_iter().find(|m| m["method"] == "thread/start").unwrap();
+        let given = &start["params"];
+        assert_eq!((&given["approvalPolicy"], &given["approvalsReviewer"], &given["sandbox"]), (&json!(asks), &json!(who), &json!(space)), "{mode}");
+    }
 }
 
 #[test]
@@ -871,4 +889,27 @@ fn the_others_take_no_message_while_they_work() {
     let (mut grok, _) = open_grok(in_mode("ask"), None);
     assert!(!grok.add("1", &prompt("second")));
     assert!(!open_opencode(in_mode("ask")).add("1", &prompt("second")));
+}
+
+/// A version that failed its trial keeps its instructions, and has nothing to change something with.
+#[test]
+fn an_agent_that_may_only_talk_has_no_tools_to_write() {
+    let talks = |mode: &str| Launch { only_talks: true, ..launch(mode) };
+    let claude = Claude::new(talks("default"));
+    let command = claude.command();
+    let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    for arg in ["--tools=Read,Grep,Glob", "--strict-mcp-config", "--append-system-prompt=Read project.md"] {
+        assert!(args.iter().any(|a| a == arg), "{args:?}");
+    }
+    let mut codex = Codex::new(talks("full-access"));
+    codex.start();
+    codex.outgoing();
+    hear(&mut codex, json!({ "id": 1, "result": {} }));
+    let start = said(&mut codex).into_iter().find(|m| m["method"] == "thread/start").unwrap();
+    assert_eq!((&start["params"]["sandbox"], &start["params"]["approvalPolicy"]), (&json!("read-only"), &json!("never")));
+    let command = OpenCode::new(talks("allow")).command();
+    let config = command.get_envs().find(|(name, _)| *name == "OPENCODE_CONFIG_CONTENT").unwrap().1.unwrap().to_string_lossy().into_owned();
+    assert_eq!(serde_json::from_str::<Value>(&config).unwrap()["permission"]["edit"], "deny");
+    assert!(claude.only_talks() && codex.only_talks() && OpenCode::new(talks("ask")).only_talks() && Grok::new(talks("ask")).only_talks());
+    assert!(!Grok::new(launch("ask")).only_talks());
 }

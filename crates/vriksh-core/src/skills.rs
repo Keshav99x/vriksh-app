@@ -9,6 +9,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod shared;
+
 const FILE: &str = "SKILL.md";
 const INSIDE: &str = "skills";
 const MOST_FILES: usize = 1000;

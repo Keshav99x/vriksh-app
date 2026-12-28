@@ -6,7 +6,10 @@
 #[path = "../../vriksh-core/fake/documents.rs"]
 mod documents;
 
-use vriksh_app::app::VrikshApp;
+use sha2::{Digest, Sha256};
+use vriksh_app::app::{settings::Section, VrikshApp};
+use vriksh_app::extras::Sources;
+use vriksh_app::install::{Part, Setup};
 use vriksh_app::{look, programs::Programs};
 use vriksh_core::store::Role;
 use egui_kittest::kittest::Queryable;
@@ -35,7 +38,11 @@ fn place() -> Place {
 }
 
 fn open(place: &Place, graphify: Option<PathBuf>) -> Window {
-    let (chats, model) = (place.root.join("chats.db"), place.root.join("model"));
+    open_with(place, Programs { model: Some(place.root.join("model")), graphify, ..Programs::default() })
+}
+
+fn open_with(place: &Place, programs: Programs) -> Window {
+    let chats = place.root.join("chats.db");
     let mut ready = false;
     let mut h = Harness::builder().with_size([1180.0, 780.0]).allow_missing_glyphs().build_ui_state(
         move |ui, app: &mut Option<VrikshApp>| {
@@ -47,9 +54,7 @@ fn open(place: &Place, graphify: Option<PathBuf>) -> Window {
             let programs = Programs {
                 claude: Some(env!("CARGO_BIN_EXE_fake-agent").into()),
                 own: Some(env!("CARGO_BIN_EXE_Vriksh").into()),
-                model: Some(model.clone()),
-                graphify: graphify.clone(),
-                ..Programs::default()
+                ..programs.clone()
             };
             app.get_or_insert_with(|| {
                 vriksh_core::store::Store::open(&chats).unwrap().add_first_five().unwrap();
@@ -151,6 +156,64 @@ fn missing_tools_are_told_and_the_rest_works() {
     h.get_by_label("Search has a problem");
     assert!(say(&mut h, "map main").contains("The code map is not installed"));
     assert!(say(&mut h, "find methane").contains("page 2"));
+}
+
+/// The files of the tiny model, as if they came from their maker.
+fn sources(place: &Place) -> Sources {
+    let keep = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    let model = ["config.json", "tokenizer.json", "model.safetensors"].map(|name| {
+        let file = place.root.join("model").join(name);
+        let bytes = std::fs::read(&file).unwrap();
+        Part {
+            url: keep(format!("file:///{}", file.display().to_string().replace('\\', "/"))),
+            size: bytes.len() as u64,
+            checksum: keep(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()),
+            name,
+            starts: "",
+        }
+    });
+    Sources { model: model.into(), ..Sources::default() }
+}
+
+#[test]
+fn what_the_search_needs_comes_with_one_click() {
+    let place = place();
+    let programs = Programs { data: Some(place.root.join("data")), extras: sources(&place), ..Programs::default() };
+    let mut h = open_with(&place, programs);
+    for label in ["Memory", "Search in this project"] {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    }
+    // It asks first. Without a yes nothing is loaded, and the search stays on and tells what it lacks.
+    h.get_by_label_contains("a small model that finds passages by meaning");
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    wait(&mut h, "the end", |a| a.finding.values().all(|f| !f.running && f.problem.is_some()));
+    assert!(!place.root.join("data/extras").exists());
+    assert!(say(&mut h, "find methane").contains("Document search is not installed"));
+    app(&mut h).settings = Some(Section::Extras);
+    h.run_steps(5);
+    h.get_by_label_contains("Get it (").click();
+    h.run_steps(3);
+    // The project is read by itself then, and also agents that were there before find it.
+    read(&mut h);
+    app(&mut h).settings = None;
+    h.run_steps(3);
+    assert!(say(&mut h, "find methane").contains("page 2"));
+    let left: Vec<_> = std::fs::read_dir(place.root.join("data/extras")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    // The next start finds it.
+    assert!(vriksh_app::extras::model(&place.root.join("data")).is_some());
+}
+
+#[test]
+fn a_changed_file_is_not_used() {
+    let place = place();
+    let (sources, data) = (sources(&place), place.root.join("data"));
+    std::fs::write(place.root.join("model/config.json"), "{ }").unwrap();
+    let said = vriksh_app::extras::get_model(&sources, &data, &Setup::default());
+    assert!(said.unwrap_err().contains("not the file that its makers published"));
+    assert!(vriksh_app::extras::model(&data).is_none());
 }
 
 #[test]

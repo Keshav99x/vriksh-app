@@ -11,6 +11,9 @@ use windows_sys::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW
 /// More does not fit into one entry of Windows.
 pub const LONGEST: usize = 2560;
 
+/// No key of a server can have this name, because of the line in it.
+const PASS: &str = "sign-in/";
+
 type Kept = HashMap<String, String>;
 
 #[derive(Clone)]
@@ -105,4 +108,51 @@ impl Keys {
         }
         Ok(())
     }
+
+    /// Keeps the sign-in at a server, which can be longer than one entry. The first entry tells how long it is, so that
+    /// one that was only half written is never used.
+    pub fn set_pass(&self, server: i64, pass: &str) -> io::Result<()> {
+        self.remove_pass(server)?;
+        let parts: Vec<String> = pass.chars().collect::<Vec<_>>().chunks(LONGEST / 4).map(|part| part.iter().collect()).collect();
+        for (at, part) in parts.iter().enumerate() {
+            self.set(server, &format!("{PASS}{}", at + 1), part)?;
+        }
+        self.set(server, &format!("{PASS}0"), &format!("{} {}", parts.len(), pass.len()))
+    }
+
+    pub fn pass(&self, server: i64) -> io::Result<Option<String>> {
+        let Some(said) = self.get(server, &format!("{PASS}0"))? else { return Ok(None) };
+        let (parts, length) = said.split_once(' ').and_then(|(p, l)| Some((p.parse::<usize>().ok()?, l.parse::<usize>().ok()?))).unwrap_or_default();
+        let mut all = String::new();
+        for at in 1..=parts.min(100) {
+            all.push_str(&self.get(server, &format!("{PASS}{at}"))?.unwrap_or_default());
+        }
+        Ok(Some(all).filter(|all| all.len() == length && length > 0))
+    }
+
+    pub fn remove_pass(&self, server: i64) -> io::Result<()> {
+        self.remove(server, &format!("{PASS}0"))?;
+        let mut at = 1;
+        while self.get(server, &format!("{PASS}{at}"))?.is_some() {
+            self.remove(server, &format!("{PASS}{at}"))?;
+            at += 1;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_long_sign_in_is_whole_or_not_there() {
+    let keys = Keys::default();
+    let long = "ü".repeat(3000);
+    keys.set_pass(1, &long).unwrap();
+    assert_eq!(keys.pass(1).unwrap().as_deref(), Some(&*long));
+    assert_eq!(keys.pass(2).unwrap(), None);
+    keys.set(1, "sign-in/2", "other").unwrap();
+    assert_eq!(keys.pass(1).unwrap(), None, "a part of another one");
+    keys.set_pass(1, "short").unwrap();
+    assert_eq!(keys.pass(1).unwrap().as_deref(), Some("short"));
+    keys.remove_pass(1).unwrap();
+    let Keys::Here(kept) = &keys else { panic!() };
+    assert!(lock(kept).is_empty());
 }

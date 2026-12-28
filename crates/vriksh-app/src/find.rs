@@ -225,7 +225,7 @@ fn update_now(programs: &Programs, project: &Path, stop: &AtomicBool, tell: &imp
                 }
             }
         }
-        _ => problems.push("Documents cannot be searched: the search model is not on this PC. The script get-tools.ps1 in the source code of Vriksh gets it.".to_owned()),
+        _ => problems.push("Documents cannot be searched: the search model is not on this PC. Vriksh gets it for you in Settings, under Extras.".to_owned()),
     }
     match &programs.graphify {
         Some(program) => {
@@ -244,7 +244,7 @@ fn update_now(programs: &Programs, project: &Path, stop: &AtomicBool, tell: &imp
                 Ok(_) => {}
             }
         }
-        None => problems.push("Code cannot be mapped: Graphify is not on this PC. The script get-tools.ps1 in the source code of Vriksh gets it.".to_owned()),
+        None => problems.push("Code cannot be mapped: Graphify is not on this PC. Vriksh gets it for you in Settings, under Extras.".to_owned()),
     }
     problems.extend(git_risk(project));
     if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
@@ -303,32 +303,33 @@ pub fn readable(title: String, detail: String) -> (String, String) {
 
 /// The tools that agents get in a project where search is on.
 pub fn tools(programs: &Programs) -> Vec<Extra> {
-    let folder = programs.model.clone();
+    let (folder, data) = (programs.model.clone(), programs.data.clone());
     let model: Mutex<Option<Arc<Model>>> = Mutex::new(None);
     let documents = move |access: &Access, said: &serde_json::Value| {
         let project = access.project.as_path();
         // Some agents write "query" without looking at what the tool takes.
         let question = said["question"].as_str().or(said["query"].as_str()).map(str::trim).filter(|q| !q.is_empty()).ok_or("Say what to look for, as \"question\".")?;
-        let folder = folder.as_ref().ok_or("Document search is not installed. Open the files instead.")?;
+        // The user may have got it since the start.
+        let folder = folder.clone().or_else(|| crate::extras::model(data.as_ref()?)).ok_or("Document search is not installed. Open the files instead.")?;
         let model = {
             let mut kept = model.lock().unwrap_or_else(PoisonError::into_inner);
             match &*kept {
                 Some(model) => model.clone(),
-                None => kept.insert(Arc::new(Model::load(folder, MODEL)?)).clone(),
+                None => kept.insert(Arc::new(Model::load(&folder, MODEL)?)).clone(),
             }
         };
         search::find(project, &model, question, 6)
     };
-    let program = programs.graphify.clone();
+    let (program, data) = (programs.graphify.clone(), programs.data.clone());
     let code = move |access: &Access, said: &serde_json::Value| {
         let project = access.project.as_path();
         // A leading dash would be taken for an option.
         let word = |key: &str| said[key].as_str().map(|w| w.trim().trim_start_matches('-').trim_start().to_owned()).filter(|w| !w.is_empty());
-        let program = program.as_ref().ok_or("The code map is not installed. Search the files instead.")?;
+        let program = program.clone().or_else(|| crate::extras::graphify(data.as_ref()?)).ok_or("The code map is not installed. Search the files instead.")?;
         if !has_map(project) {
             return Err("There is no code map of this project yet. Search the files instead.".to_owned());
         }
-        let mut command = graphify(program, project);
+        let mut command = graphify(&program, project);
         match (word("name"), word("question").or(word("query"))) {
             (Some(name), _) => command.args(["explain", &name]),
             (None, Some(question)) => command.args(["query", &question, "--budget", "1500"]),

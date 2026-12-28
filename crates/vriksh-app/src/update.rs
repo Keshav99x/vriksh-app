@@ -53,6 +53,27 @@ pub fn make_ready(app: &Path, file: &Path, sum: &str) -> io::Result<()> {
     fs::write(folder.join(SUM), sum)
 }
 
+/// The entry that the installer makes in the apps of Windows. The number is the AppId in `scripts/installer.iss`.
+const ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B0E-5E0B-4C8C-9E1D-7A9F2D3B8C41}_is1";
+
+/// Tells the list of apps in Windows which version this is, if the installer has put it there. An update by Vriksh itself
+/// does not go through the installer.
+pub fn tell_windows(app: &Path) {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, place, version) = (wide(ENTRY), wide("InstallLocation"), wide(env!("CARGO_PKG_VERSION")));
+    let (mut text, mut size) = ([0u16; 1024], 2048u32);
+    // SAFETY: the texts end with a zero, and the sizes are those of the buffers in bytes.
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), place.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut size) };
+    let installed = String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(0)]);
+    // A copy in another folder is not the one in the list.
+    if read != 0 || app.parent() != Some(Path::new(installed.trim_end_matches('\\'))) {
+        return;
+    }
+    let bytes = size_of_val(version.as_slice()) as u32;
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("DisplayVersion").as_ptr(), REG_SZ, version.as_ptr().cast(), bytes) };
+}
+
 /// Held as long as Vriksh runs, with or without a window, so that nothing is exchanged below it.
 pub fn hold(data: &Path) -> io::Result<File> {
     lock(data, "open.lock")

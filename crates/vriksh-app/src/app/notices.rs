@@ -37,9 +37,10 @@ impl VrikshApp {
             }
             Modal::GetBrowser(_) => (
                 "Get the browser tool?",
-                "The browser needs Playwright, a free tool made by Microsoft (3.3 MB from registry.npmjs.org). It goes into Vriksh's own folder. The browser itself is the Edge or Chrome of this PC, with a profile of its own.".into(),
+                self.browser_question(),
                 "Get it",
             ),
+            Modal::GetSearch => ("Get what the search needs?", self.search_question(), "Get it"),
             Modal::ClearBrowser => (
                 "Forget all sign-ins of the browser?",
                 "The browser of Vriksh closes in all chats, and its cookies, sign-ins and stored pages are deleted. Your own browser is not touched.".into(),
@@ -147,6 +148,7 @@ impl VrikshApp {
             Modal::SignOut(id) => self.sign_out_of(&id),
             Modal::Remove(id) => self.remove(&id),
             Modal::GetBrowser(chat) => self.get_browser_tool(chat),
+            Modal::GetSearch => self.search_lacks().into_iter().for_each(|extra| self.get_extra(extra)),
             Modal::ClearBrowser => self.clear_browser(),
             Modal::ClearMemory => self.clear_memory(),
             Modal::RunServer(id) => self.agree_to_server(id),
@@ -170,6 +172,26 @@ pub(super) fn card(ui: &mut Ui, fill: Color32, warning: bool, closes: bool, add:
         });
         closes && controls::cross(ui, whole.expand2(vec2(6.0, 0.0)), line, "Close this warning")
     })
+}
+
+/// The version of this agent failed its trial. The card stays, because it tells why the agent changes nothing.
+pub(super) fn only_talks(ui: &mut Ui, kind: AgentKind, title: &str, why: &str, acts: &mut Vec<Act>) {
+    card(ui, look::raised(), true, false, |ui| {
+        ui.label(RichText::new(title).strong());
+        ui.add(Label::new(RichText::new(format!("Vriksh tried this version, because it does not know it. {why} You can go on asking it things. It changes no files and runs no commands.")).color(dim())).wrap());
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(format!("Use {}", programs::tested(kind))).clicked() {
+                acts.push(Act::Program(kind, trials::Wish::Tested));
+                acts.push(Act::Settings(settings::Section::Agents));
+            }
+            if ui.button("Try again").clicked() {
+                acts.push(Act::Program(kind, trials::Wish::Again));
+            }
+            if hint(ui.button("Use it anyway"), "It may change files and run commands although you were not asked").clicked() {
+                acts.push(Act::Program(kind, trials::Wish::Allow));
+            }
+        });
+    });
 }
 
 pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, same_account: Option<(String, String)>, acts: &mut Vec<Act>) {

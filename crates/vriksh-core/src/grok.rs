@@ -7,25 +7,16 @@ use crate::agent::*;
 use crate::claude::{array, text};
 use crate::link::SERVER;
 use serde_json::{json, Value};
-use crate::session::{Jobs, Spawner};
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::channel;
-use std::time::Duration;
+use std::process::Command;
 
 pub type Grok = Acp<Own>;
 
 pub const MODES: &[Mode] = &[
-    mode("ask", "Ask", "Asks before changing files or running commands"),
-    mode("auto", "Auto", "Decides by itself what is safe, and asks about the rest"),
+    mode("ask", LEVELS[0], "Asks before changing files or running commands"),
+    mode("auto", LEVELS[1], "Changes files freely, decides by itself which commands are safe, and asks about the rest"),
+    no_checks("allow"),
     mode("plan", "Plan", "Makes a plan first and changes no files. Asks before running commands"),
-    Mode {
-        id: "allow",
-        label: "No checks",
-        description: "Does everything without asking",
-        unsafe_mode: true,
-    },
 ];
 
 const NO_REPLY: &str = "Grok Build ended without a reply. Its service may have trouble, or the account's limit may be used up.";
@@ -71,7 +62,11 @@ pub fn prepare(home: &Path) -> std::io::Result<()> {
 /// Whether somebody is signed in. The program has no command that only tells this: any word it does not know is a
 /// prompt, which opens the sign-in page or uses the account's limit. So it is started like for a chat and asked only
 /// how it would sign in. It does not tell as whom.
+#[cfg(windows)]
 pub fn signed_in(mut command: Command) -> Option<(bool, String)> {
+    use crate::session::{Jobs, Spawner};
+    use std::io::{BufRead, BufReader, Write};
+    use std::{process::Stdio, sync::mpsc::channel, time::Duration};
     command.args(ASKS).current_dir(std::env::temp_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let (mut child, tree) = Jobs.spawn(&mut command).ok()?;
     let (mut stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
@@ -90,6 +85,7 @@ pub fn signed_in(mut command: Command) -> Option<(bool, String)> {
 /// Without the leader no process stays behind that other windows share.
 const ASKS: [&str; 3] = ["agent", "--no-leader", "stdio"];
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn account(meta: &Value) -> Option<(bool, String)> {
     // If a later version says nothing about it, nobody knows.
     meta.get("defaultAuthMethodId").map(|method| (method.is_string(), String::new()))

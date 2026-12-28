@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Agent connections, saved chats and project memory for Vriksh"
 
 [dependencies]
+base64 = "0.23"
 flate2 = "1"
 getrandom = "0.4"
 ignore = "0.4"

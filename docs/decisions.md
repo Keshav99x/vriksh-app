@@ -67,10 +67,16 @@ Three ways to get the blur were tried on a real screen:
   Checked with 0.180.0: writing in the project works; writing elsewhere, writing in read-only mode and going
   online are blocked; ending Codex ends its command. If `mxc` does not work, the app says so and asks.
   Nothing runs without a sandbox unless the user allows that step or turns off all checks.
-- **A new agent version gives a warning, not a block.**
+- **A new agent version is tried before it may act** (`trial.rs`, `trials.rs`). A version other than the tested one runs in an empty folder, with an empty sign-in folder and a stand-in for the model on
+  this PC. The stand-in asks for one small file twice. The first time Vriksh says no, the second time yes. So a trial costs nothing and says whether questions still reach the user. If it failed, the
+  agent only talks: it starts in its reading mode, and the core turns down every request by itself. The user can overrule that for this version. A trial that could not tell gives a warning, as every untested version did before.
+  All four real programs were tried this way in every mode, on Windows and on Linux.
 
-**A mode has the name of what it does.** "Ask" means that the user is asked before a file changes. Codex has no such question in its usual mode, so that one
-is called "Edits project files". When a switch leads from the first to the second, the chat says so in one line.
+**The first three modes of every agent have the same names:** Ask first, Edit freely, No checks (`LEVELS` in `agent.rs`). The ids and what they do are the agents' own, so older chats keep their mode. What
+only one agent has comes after them. Codex got a mode for the first name: its limits are those of "Read only", but the tools of the user are there.
+
+**A mode has the name of what it does.** "Ask first" means that the user is asked before a file changes. Codex has no such question in its usual mode, so that one
+is called "Edit freely". When a switch leads from the first to the second, the chat says so in one line.
 
 ## Accounts and models
 
@@ -281,6 +287,15 @@ come with the answer, and the address must be one of this repository. That finds
 A release has no file until its build is done, and until then it is not offered. A line that was closed stays away for that version. When Vriksh asks by itself and gets no answer, it says nothing.
 A build with `own-logos` never asks, because the public version would take its place. A program loaded with curl has no mark of the web, so Windows shows its warning only for the first download.
 
+## The installer
+
+`scripts/installer.iss`, made with Inno Setup on GitHub's machine and tested there by `scripts/test-installer.ps1`.
+
+- **For one user, without an administrator,** in `%LOCALAPPDATA%\Programs\Vriksh`. Only there can Vriksh go on updating itself.
+- **It knows nothing of the data.** That folder is the same for the zip and the installer, so moving changes nothing, and removing keeps the chats.
+- **It does not touch an open Vriksh.** The lock of the data folder says whether one is open, wherever it was started from.
+- **It is a file of the release only,** never of the repository.
+
 ## On other PCs
 
 - **No package from Microsoft.** The C runtime is inside the program (`.cargo/config.toml`), so it only needs what comes with Windows 10 and 11.
@@ -329,7 +344,9 @@ conversation, like any file it reads.
   that changed.
 - **Git.** `.vriksh` (or `.combiagent` in older projects) holds a `.gitignore` of its own, so Git leaves the folder alone and the user's file is
   not touched. If Git keeps files from it already, the app says what to do.
-- **Without the tools** the app works as before. `scripts/get-tools.ps1` gets both.
+- **Getting them** (`extras.rs`). uv makes a Python of its own inside the data folder and installs Graphify from a list with checksums, so no Python has to be there, and uv is deleted again. The model, Node.js and
+  Whisper are single files with fixed checksums. Copies in `tools` beside the program, from the older scripts, are used first.
+- **Without the tools** the app works as before.
 
 ## The name
 
@@ -460,6 +477,24 @@ MCP servers and skills that the user adds once. `servers.rs`, `skills.rs` and `c
   ticked at first. If a Codex has a server for Blender in its own settings, it is left out in a chat with Vriksh's own. Its settings are never written.
 - **An address** goes through the `curl` of Windows. Signing in to a server over the web is not offered.
 - **Skills** are copied, and a removed one is moved to `removed-skills`. **Plugins** are made for one kind of agent, so their names are only shown.
+
+### Finding servers and skills
+
+- **The list of servers** (`registry.rs`) is the official one. It checks only that a name belongs to its publisher, so the publisher is shown, and the maker's own server comes first. Only npm and PyPI packages
+  with an exact version, and addresses, are offered. A package that wants to tell the starting program something of its own is not, because that could load something else than what is shown.
+- **What is found goes into the usual form.** So saving, the question before the first run and the question before each use are the same as for a typed one.
+- **Skills** (`skills/shared.rs`) come as one package from GitHub, in the exact state that is shown. They are unpacked into a folder for looking, which is deleted afterwards. Signs that cannot be seen are shown
+  as numbers, and what makes Claude Code skip a question or run a command by itself is said above the text.
+- **Of a plugin** its skills and servers are taken, because they work for all agents. Its hooks and commands are for one agent and are left out, and so is a server that runs a file of the plugin.
+
+### Signing in at a server
+
+`signin.rs` follows the MCP rules of 2025-11-25: OAuth 2.1 with PKCE, a registration for each sign-in, and a way back to 127.0.0.1 that only counts with the secret word of this sign-in.
+
+- **Everything must fit together,** or it stops: the server named in the description must be the one that is used, the place to sign in must name itself, all addresses are encrypted, and PKCE must be offered.
+- **The pass is for one address only.** It lies in the Credential Manager in several entries, because one is too small. Changing the address or removing the server deletes it.
+- **It is renewed** shortly before it ends, or once when the server turns it down. Two chats never renew it at the same time, because it can be used for that only once.
+- **Without a registration** there is no sign-in, for example at GitHub. The user is told to add a key instead.
 
 ## Usage beside the model
 

@@ -539,6 +539,10 @@ impl<M: Maker> Adapter for Acp<M> {
         }
     }
 
+    fn only_talks(&self) -> bool {
+        self.launch.only_talks
+    }
+
     fn outgoing(&mut self) -> Vec<String> {
         std::mem::take(&mut self.out)
     }

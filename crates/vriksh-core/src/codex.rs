@@ -12,15 +12,11 @@ use std::collections::HashMap;
 use std::process::Command;
 
 pub const MODES: &[Mode] = &[
-    mode("read-only", "Read only", "Looks at files, asks before anything else"),
-    mode("ask", "Edits project files", "Changes files in the project without asking, asks before going outside it or online"),
+    mode("ask-first", LEVELS[0], "Asks before changing files, going outside the project or online"),
+    mode("ask", LEVELS[1], "Changes files in the project without asking, asks before going outside it or online"),
+    no_checks("full-access"),
+    mode("read-only", "Read only", "Looks at files, asks before anything else. Gets no added tools"),
     mode("auto", "Auto review", "Changes files in the project without asking, and Codex reviews most other requests itself"),
-    Mode {
-        id: "full-access",
-        label: "Full access",
-        description: "Does everything without asking",
-        unsafe_mode: true,
-    },
 ];
 
 enum Request {
@@ -169,7 +165,7 @@ impl Codex {
 
     /// One beside another chat cannot change anything, so it need not ask either.
     fn policy(&self) -> (&'static str, &'static str, &'static str) {
-        if self.launch.side { ("never", "user", "read-only") } else { policy(&self.launch.settings.mode) }
+        if self.launch.side || self.launch.only_talks { ("never", "user", "read-only") } else { policy(&self.launch.settings.mode) }
     }
 
     fn open_thread(&mut self) {
@@ -691,6 +687,10 @@ impl Adapter for Codex {
         }
     }
 
+    fn only_talks(&self) -> bool {
+        self.launch.only_talks
+    }
+
     fn outgoing(&mut self) -> Vec<String> {
         std::mem::take(&mut self.out)
     }
@@ -706,7 +706,7 @@ fn input(prompt: &Prompt) -> Vec<Value> {
 /// When Codex asks, who answers, and what it can reach on its own.
 fn policy(mode: &str) -> (&'static str, &'static str, &'static str) {
     match mode {
-        "read-only" => ("on-request", "user", "read-only"),
+        "ask-first" | "read-only" => ("on-request", "user", "read-only"),
         "auto" => ("on-request", "auto_review", "workspace-write"),
         "full-access" => ("never", "user", "danger-full-access"),
         _ => ("on-request", "user", "workspace-write"),

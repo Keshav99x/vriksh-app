@@ -59,6 +59,15 @@ pub struct Mode {
     pub unsafe_mode: bool,
 }
 
+/// The names that the first three modes of every agent have, so that the same words mean the same everywhere. What else an
+/// agent offers comes after them, in its own words.
+pub const LEVELS: [&str; 3] = ["Ask first", "Edit freely", "No checks"];
+
+/// Nothing is checked in it.
+pub const fn no_checks(id: &'static str) -> Mode {
+    Mode { id, label: LEVELS[2], description: "Does everything without asking", unsafe_mode: true }
+}
+
 pub const fn mode(id: &'static str, label: &'static str, description: &'static str) -> Mode {
     Mode { id, label, description, unsafe_mode: false }
 }
@@ -91,6 +100,8 @@ pub struct Launch {
     pub skills: Vec<Kept>,
     /// It only answers beside another chat: it reads, changes nothing, and gets as little as possible to read each time.
     pub side: bool,
+    /// Its version did not pass the trial, so it may read and talk, and change nothing. See `trial.rs`.
+    pub only_talks: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -383,6 +394,10 @@ pub trait Adapter: Send {
     fn answer(&mut self, id: &str, answer: &Answer);
     /// Ask the agent to stop its turn. It answers with [`Event::TurnEnded`].
     fn stop(&mut self);
+    /// Whether every question for a permission is answered with no, before anybody sees it.
+    fn only_talks(&self) -> bool {
+        false
+    }
     /// Lines waiting to be written to the program.
     fn outgoing(&mut self) -> Vec<String>;
 }

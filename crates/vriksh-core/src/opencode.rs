@@ -13,15 +13,10 @@ use std::process::Command;
 pub type OpenCode = Acp<Own>;
 
 pub const MODES: &[Mode] = &[
-    mode("ask", "Ask", "Asks before changing files, running commands or going online"),
-    mode("edits", "Accept edits", "Changes files freely, asks before the rest"),
+    mode("ask", LEVELS[0], "Asks before changing files, running commands or going online"),
+    mode("edits", LEVELS[1], "Changes files freely, asks before the rest"),
+    no_checks("allow"),
     mode("plan", "Plan", "Looks and plans, changes nothing"),
-    Mode {
-        id: "allow",
-        label: "No checks",
-        description: "Does everything without asking",
-        unsafe_mode: true,
-    },
 ];
 
 const NO_REPLY: &str = "OpenCode ended without a reply. The model's provider may have refused, or \
@@ -40,7 +35,7 @@ impl Maker for Own {
         use_account(&mut command, AgentKind::OpenCode, launch.account_home.as_deref(), launch.keeps_variables);
         let permission = match launch.settings.mode.as_str() {
             // It does not even read about tools that it may not use.
-            _ if launch.side => json!({ "edit": "deny", "bash": "deny", "webfetch": "deny", "websearch": "deny", "task": "deny", "skill": "deny", "external_directory": "ask" }),
+            _ if launch.side || launch.only_talks => json!({ "edit": "deny", "bash": "deny", "webfetch": "deny", "websearch": "deny", "task": "deny", "skill": "deny", "external_directory": "ask" }),
             "allow" => json!("allow"),
             "edits" => json!({
                 "edit": "allow", "bash": "ask", "webfetch": "ask", "websearch": "ask",

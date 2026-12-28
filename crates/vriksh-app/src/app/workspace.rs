@@ -532,7 +532,7 @@ impl VrikshApp {
                     if let Some(about) = finding.filter(|f| f.on).and_then(|f| f.summary.as_ref()) {
                         caption(ui, &format!("{} documents, {} passages", about.files, about.passages));
                     }
-                    Self::browser_menu(ui, self.browsing.getting(), acts);
+                    Self::browser_menu(ui, self.extras.busy(crate::extras::Extra::Browser), acts);
                     Self::tools_menu(ui, &self.added.switches(), &tab.on, !tab.chat.project.is_empty(), acts);
                 });
                 let remaining = (ui.available_width() - if side { 5. } else { 4. } * (HEIGHT + 4.) - 12.).max(1.);
@@ -682,9 +682,8 @@ impl VrikshApp {
                         hint(under(ui, 0., text), list.collect::<Vec<_>>().join("\n"));
                     }
                 }
-                for (kind, version) in self.versions.iter().filter(|(k, v)| v != programs::tested(*k)) {
-                    let text = RichText::new(format!("{} {version} is untested", kind.name())).small().color(amber());
-                    hint(under(ui, 0., text), format!("Vriksh was tested with {}. This one will probably work too.", programs::tested(*kind)));
+                for (short, words) in self.odd_versions() {
+                    hint(under(ui, 0., RichText::new(short).small().color(amber())), words);
                 }
             },
         );

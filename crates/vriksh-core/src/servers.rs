@@ -22,8 +22,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod client;
-pub use client::loads_from;
-use client::{first_letters, Client};
+pub use client::{is_here, loads_from};
+use client::{first_letters, wants_sign_in, Client};
 
 /// How long a server may take to start. The first time it may have to load its package.
 const START: Duration = Duration::from_secs(60);
@@ -352,8 +352,9 @@ pub struct User<'a> {
     /// The name of the agent, for the question.
     pub agent: &'a str,
     pub level: Level,
-    /// Reads the keys, only when the server is started.
-    pub secrets: &'a dyn Fn() -> Result<Secrets, String>,
+    /// Reads the keys, only when the server is started, or for each call to an address. With `true` the server did not
+    /// take the last ones, and only new ones are of use.
+    pub secrets: &'a dyn Fn(bool) -> Result<Secrets, String>,
     pub ask: &'a dyn Fn(Ask) -> Answer,
     pub gone: &'a dyn Fn() -> bool,
     /// The title of a chat.
@@ -494,7 +495,15 @@ impl Runner {
             (user.changed)(now);
             return Err(format!("{} has changed this tool since the user looked at it. They have to look at it in Tools first.", server.name));
         }
-        let said = client.request("tools/call", json!({ "name": tool, "arguments": given }), LONGEST_CALL, &gone);
+        let call = || client.request("tools/call", json!({ "name": tool, "arguments": given }), LONGEST_CALL, &gone);
+        let mut said = call();
+        if said.as_ref().is_err_and(|error| *error == wants_sign_in(&server.name)) {
+            // It has done nothing yet, so the call can be made once more.
+            if let Ok(new) = (user.secrets)(true) {
+                *lock(&client.secrets) = new;
+                said = call();
+            }
+        }
         if client.ended() {
             self.forget(chat, server.id);
         }
@@ -524,8 +533,12 @@ impl Runner {
     fn client(&self, chat: i64, server: &Server, user: &User, gone: &dyn Fn() -> bool) -> Result<Arc<Client>, String> {
         {
             let mut state = lock(&self.state);
-            if let Some(client) = state.running.get(&(chat, server.id)).filter(|c| !c.ended()) {
-                return Ok(client.clone());
+            if let Some(client) = state.running.get(&(chat, server.id)).filter(|c| !c.ended()).cloned() {
+                drop(state);
+                if matches!(server.how, How::Address(_)) {
+                    *lock(&client.secrets) = (user.secrets)(false)?;
+                }
+                return Ok(client);
             }
             state.running.remove(&(chat, server.id));
             // Taken in the same moment, so two chats cannot both start it.
@@ -534,7 +547,11 @@ impl Runner {
                 return self.free_for(chat, server, user).and(Err("Try again.".into()));
             }
         }
-        let started = (user.secrets)().and_then(|secrets| Client::start(server, secrets, &self.folder, &*self.spawner, false, gone));
+        let start = |secrets| Client::start(server, secrets, &self.folder, &*self.spawner, false, gone);
+        let started = (user.secrets)(false).and_then(start).or_else(|error| {
+            let new = (error == wants_sign_in(&server.name)).then(|| (user.secrets)(true).ok()).flatten();
+            new.map_or(Err(error), start)
+        });
         // The chat was closed while it started.
         let started = started.and_then(|client| if gone() { Err("This was stopped.".into()) } else { Ok(Arc::new(client)) });
         match started {
@@ -568,7 +585,7 @@ impl Runner {
         if text.iter().all(String::is_empty) && said.get("structuredContent").is_some() {
             text.push(said["structuredContent"].to_string());
         }
-        let whole = first_letters(&client.secrets.hide(&text.join("\n")), MOST_KEPT);
+        let whole = first_letters(&client.hide(&text.join("\n")), MOST_KEPT);
         let text = self.part(chat, &client.name, whole, 0);
         if said["isError"] == true { Err(text) } else { Ok(Said { text, pictures }) }
     }

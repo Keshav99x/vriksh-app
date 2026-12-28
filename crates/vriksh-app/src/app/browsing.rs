@@ -1,7 +1,7 @@
 //! The browser that the agents share: their questions, the live picture with its tabs, and taking over.
 
 use super::*;
-use crate::install::Progress;
+use crate::extras::Extra;
 use crate::programs::Browsers;
 use base64::Engine;
 use egui::{ColorImage, Event as Input, Key, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions};
@@ -68,8 +68,8 @@ pub struct Browsing {
     /// The user wanted to see the browser, and needs its tool first.
     open_after: bool,
     address: String,
-    /// The tool is being loaded for this chat.
-    getting: Option<(i64, Arc<Progress>)>,
+    /// The chat that needs the tool which is being loaded.
+    for_chat: Option<i64>,
     /// The last click in the picture, for telling a double click.
     click: Option<(Instant, Pos2, u32)>,
 }
@@ -134,9 +134,10 @@ impl VrikshApp {
 
     /// An agent wants something from the browser. It can take long, so it runs beside the window.
     pub(super) fn browse(&mut self, wish: Browse) {
+        let can_get = self.can_get(Extra::Browser).is_some();
         let Some(tab) = self.tabs.iter_mut().find(|t| t.chat.id == wish.chat) else { return };
         if let Some(missing) = self.programs.browsers.missing() {
-            if missing == Missing::Tool && self.programs.browser_tool.is_some() {
+            if missing != Missing::Browser && can_get {
                 return self.browsing.waiting.push(wish);
             }
             tab.problem = Some(missing.words().into());
@@ -206,7 +207,7 @@ impl VrikshApp {
     fn update_waiting(&mut self) {
         self.browsing.waiting.retain(|wish| !wish.reply.gone());
         let Some(chat) = self.browsing.waiting.first().map(|w| w.chat) else { return };
-        if self.browsing.getting() || matches!(self.modal, Some(Modal::GetBrowser(_))) || (self.modal.is_some() && !self.browsing.card_shown) {
+        if self.extras.busy(Extra::Browser) || matches!(self.modal, Some(Modal::GetBrowser(_))) || (self.modal.is_some() && !self.browsing.card_shown) {
             return;
         }
         if std::mem::replace(&mut self.browsing.card_shown, true) {
@@ -218,7 +219,7 @@ impl VrikshApp {
 
     /// Whether an agent of this chat waits for a yes about the browser or a download.
     pub(super) fn waits_for_yes(&self, chat: i64) -> bool {
-        self.browsing.waiting.iter().any(|wish| wish.chat == chat) && !self.browsing.getting() || self.browsing.asks(chat)
+        self.browsing.waiting.iter().any(|wish| wish.chat == chat) && !self.extras.busy(Extra::Browser) || self.browsing.asks(chat)
     }
 
     /// Nobody sees the picture of the browser now, so it is not sent.
@@ -237,29 +238,16 @@ impl VrikshApp {
 
     /// After the user said yes to the download.
     pub(super) fn get_browser_tool(&mut self, chat: i64) {
-        let (Some(source), Some(data)) = (self.programs.browser_tool.clone(), self.programs.data.clone()) else { return };
-        let progress = Arc::new(Progress::default());
-        self.browsing.getting = Some((chat, progress.clone()));
-        let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
-        std::thread::spawn(move || {
-            let _ = sender.send(News::BrowserTool(crate::install::get(&source, &data, &progress)));
-            ctx.request_repaint();
-        });
+        self.browsing.for_chat = Some(chat);
+        self.get_extra(Extra::Browser);
     }
 
-    pub(super) fn got_browser_tool(&mut self, got: Result<PathBuf, String>) {
-        let Some((chat, _)) = self.browsing.getting.take() else { return };
-        let failed = match got {
-            Ok(file) => {
-                self.programs.browsers.playwright = file.parent().map(Path::to_owned);
-                None
-            }
-            Err(error) => Some(error),
-        };
+    pub(super) fn got_browser_tool(&mut self, failed: Option<String>) {
+        let chat = self.browsing.for_chat.take();
         if let Some(error) = failed.or(self.programs.browsers.missing().map(|m| m.words().into())) {
             self.browsing.open_after = false;
             self.answer_waiting(&error);
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.chat.id == chat) {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| Some(t.chat.id) == chat) {
                 tab.problem = Some(error);
             }
             return;
@@ -322,7 +310,7 @@ impl VrikshApp {
         if !on {
             return;
         }
-        if self.programs.browsers.missing() == Some(Missing::Tool) && self.programs.browser_tool.is_some() {
+        if self.programs.browsers.program.is_some() && self.can_get(Extra::Browser).is_some() {
             self.browsing.open_after = true;
             return self.modal = Some(Modal::GetBrowser(chat));
         }
@@ -449,10 +437,6 @@ impl Browsing {
 
     pub(super) fn running(&self) -> Option<Browser> {
         self.running.clone()
-    }
-
-    pub fn getting(&self) -> bool {
-        self.getting.is_some()
     }
 
     /// The line about the browser in the chat, while the panel is closed.

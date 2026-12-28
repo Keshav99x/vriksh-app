@@ -89,7 +89,8 @@ impl<A: Adapter + 'static> Session<A> {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {}
                 }
-                let events = lock(&adapter).line(&String::from_utf8_lossy(&line));
+                let mut events = lock(&adapter).line(&String::from_utf8_lossy(&line));
+                refuse(&adapter, &mut events);
                 flush(&adapter, &lines);
                 events.into_iter().for_each(&tell);
             }
@@ -130,6 +131,20 @@ impl<A: Adapter + 'static> Drop for Session<A> {
 
 fn lock<A>(adapter: &Shared<A>) -> std::sync::MutexGuard<'_, A> {
     adapter.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An agent that may only talk hears a no to everything it asks for.
+fn refuse<A: Adapter>(adapter: &Shared<A>, events: &mut [Event]) {
+    let mut adapter = lock(adapter);
+    if !adapter.only_talks() {
+        return;
+    }
+    for event in events {
+        if let Event::Ask { id, ask: Ask::Permission { title, .. } } = event {
+            adapter.answer(id, &Answer::Deny);
+            *event = Event::Warning(format!("Vriksh said no to this agent: {title}. This version of it may only read and talk."));
+        }
+    }
 }
 
 /// Holds the adapter while queueing, so lines from two threads keep their order.

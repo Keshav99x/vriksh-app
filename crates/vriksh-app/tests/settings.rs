@@ -77,7 +77,7 @@ fn choices_are_kept_and_escape_goes_one_step_at_a_time() {
     click(&mut h, "Settings");
     click(&mut h, "Dictation");
     // With an NVIDIA card there are other models.
-    let (choice, kept) = if vriksh_app::whisper::has_card() { ("Whisper Small", "\"small\":true") } else { ("Exact", "\"dictation_exact\":true") };
+    let (choice, kept) = if vriksh_app::whisper::has_card(None) { ("Whisper Small", "\"small\":true") } else { ("Exact", "\"dictation_exact\":true") };
     click(&mut h, choice);
     click(&mut h, "Show the words while I speak");
     click(&mut h, "Agents");

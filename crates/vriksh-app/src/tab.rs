@@ -83,6 +83,9 @@ impl Adapter for Agent {
     fn stop(&mut self) {
         each!(self, a => a.stop())
     }
+    fn only_talks(&self) -> bool {
+        each!(self, a => a.only_talks())
+    }
     fn outgoing(&mut self) -> Vec<String> {
         each!(self, a => a.outgoing())
     }
@@ -107,7 +110,7 @@ pub fn first_mode(kind: AgentKind) -> &'static str {
 
 /// Whether the user is asked in this mode before a file of the project changes, or none is changed.
 pub fn asks_first(kind: AgentKind, mode: &str) -> bool {
-    matches!(mode, "default" | "plan" | "read-only") || mode == "ask" && kind != AgentKind::Codex
+    matches!(mode, "default" | "plan" | "read-only" | "ask-first") || mode == "ask" && kind != AgentKind::Codex
 }
 
 /// One message on screen.
@@ -338,6 +341,8 @@ pub struct Tab {
     turn: files::Now,
     /// This chat is beside another one.
     pub side: Option<Side>,
+    /// The version of this agent did not pass its trial, so it may only read and talk.
+    pub only_talks: bool,
     /// Where the part stands that the user selected in the main chat, for the agent.
     pub selected: String,
     /// The running agent was started with the tool that looks into it.
@@ -440,6 +445,7 @@ impl Tab {
             draft: String::new(),
             quote: None,
             side: None,
+            only_talks: false,
             selected: String::new(),
             images: Vec::new(),
             editing: None,
@@ -596,7 +602,7 @@ impl Tab {
 
     pub fn mode(&self) -> &'static Mode {
         let modes = modes(self.chat.agent);
-        if self.side.is_some() {
+        if self.side.is_some() || self.only_talks {
             let id = side::side_mode(self.chat.agent);
             return modes.iter().find(|m| m.id == id).unwrap_or(&modes[0]);
         }
@@ -612,7 +618,7 @@ impl Tab {
 
     /// Whether this chat may change files, for the warning about two chats in one folder.
     pub fn may_write(&self) -> bool {
-        self.side.is_none() && !matches!(self.mode().id, "plan" | "read-only")
+        self.side.is_none() && !self.only_talks && !matches!(self.mode().id, "plan" | "read-only")
     }
 
     /// Codex may wait for a Windows permission prompt that is hidden behind other windows.
@@ -644,6 +650,9 @@ impl Tab {
         if self.chat.project.is_empty() {
             std::fs::create_dir_all(&project).map_err(|error| format!("The working folder for this chat could not be made: {error}"))?;
         }
+        let only_talks = programs.only_talks.contains(&kind);
+        // Whatever the chat has chosen, the mode that changes nothing comes on top.
+        let settings = if only_talks { &Settings { mode: side::side_mode(kind).to_owned(), ..settings.clone() } } else { settings };
         let launch = Launch {
             program: cli.program,
             project,
@@ -655,6 +664,7 @@ impl Tab {
             link,
             skills: self.kit.skills.clone(),
             side: self.side.is_some(),
+            only_talks,
         };
         Ok(match kind {
             AgentKind::Claude => Agent::Claude(claude::Claude::new(launch)),
@@ -706,6 +716,10 @@ impl Tab {
             return;
         }
         let no_project = self.chat.project.is_empty();
+        let only_talks = programs.only_talks.contains(&self.chat.agent);
+        if std::mem::replace(&mut self.only_talks, only_talks) != only_talks && !self.busy && !self.signing_in {
+            self.disconnect();
+        }
         if self.session.is_some() {
             if self.session_project == self.chat.project || self.signing_in {
                 return;

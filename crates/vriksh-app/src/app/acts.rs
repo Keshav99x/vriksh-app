@@ -16,6 +16,9 @@ impl VrikshApp {
             Act::Search(on) => {
                 if let Some(project) = self.tabs.get(active).map(|t| t.chat.project.clone()) {
                     self.set_search(&project, on, ctx);
+                    if on && !self.search_lacks().is_empty() {
+                        self.modal = Some(Modal::GetSearch);
+                    }
                 }
             }
             Act::Strength(strength) => {
@@ -27,6 +30,7 @@ impl VrikshApp {
                 }
             }
             Act::ShowBrowser(on) => self.show_browser(on),
+            Act::Program(kind, wish) => self.trial_wish(kind, wish),
             Act::TakeBrowser(on) => self.take_browser(on),
             Act::Hand(hand) => self.hand(hand),
             Act::LookAt(tab) => self.look_at(tab),

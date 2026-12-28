@@ -108,12 +108,9 @@ fn the_real_codex_answers() {
     let codex = Codex::new(Launch {
         program: std::env::var_os("CODEX").expect("set CODEX to the program's path").into(),
         project: home.path().into(),
-        resume: None,
-        brief: String::new(),
         settings: Settings { mode: "ask".into(), ..Settings::default() },
         account_home: Some(home.path().into()),
-        keeps_variables: false,
-        skills: Vec::new(),
+        ..Launch::default()
     });
     let (_session, events) = run(codex);
     let (mut account, mut models, mut conversation, mut skills) = (false, false, false, false);
@@ -137,13 +134,9 @@ fn the_real_opencode_asks_before_a_command() {
     let (session, events) = run(OpenCode::new(Launch {
         program: std::env::var_os("OPENCODE").expect("set OPENCODE to the program's path").into(),
         project: project.path().into(),
-        resume: None,
-        brief: String::new(),
         settings: Settings { mode: "ask".into(), ..Settings::default() },
         account_home: None,
-        keeps_variables: false,
-        skills: Vec::new(),
-        link: None,
+        ..Launch::default()
     }));
     let text = "RUN the command: echo hi".to_owned();
     session.with(|agent| agent.send(&Prompt { before: String::new(), text, images: Vec::new() }));
@@ -166,4 +159,41 @@ fn the_real_opencode_asks_before_a_command() {
         }
     }
     assert!(asked && ran && !reply.is_empty());
+}
+
+/// Asks for a permission, and says what it was answered.
+struct Asks(Fake);
+
+impl Adapter for Asks {
+    fn command(&self) -> Command {
+        self.0.command()
+    }
+    fn start(&mut self) {}
+    fn line(&mut self, line: &str) -> Vec<Event> {
+        match line.trim() {
+            "ask" => vec![Event::Ask { id: "1".into(), ask: Ask::Permission { title: "Write a file".into(), detail: String::new(), reason: String::new(), can_remember: false } }],
+            other => vec![Event::Warning(other.to_owned())],
+        }
+    }
+    fn send(&mut self, _: &Prompt) {}
+    fn change(&mut self, _: &Settings) -> bool {
+        true
+    }
+    fn answer(&mut self, _: &str, answer: &Answer) {
+        self.0.out.push(format!("{answer:?}"));
+    }
+    fn stop(&mut self) {}
+    fn only_talks(&self) -> bool {
+        true
+    }
+    fn outgoing(&mut self) -> Vec<String> {
+        self.0.outgoing()
+    }
+}
+
+#[test]
+fn an_agent_that_may_only_talk_hears_a_no_before_anybody_is_asked() {
+    let (_session, events) = run(Asks(Fake { script: "echo ask; read a; echo \"got $a\"", out: Vec::new() }));
+    assert!(matches!(next(&events), Event::Warning(text) if text.contains("said no to this agent: Write a file")));
+    assert_eq!(next(&events), Event::Warning("got Deny".into()));
 }

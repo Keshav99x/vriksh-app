@@ -20,7 +20,7 @@ pub(super) struct Voice {
     pub data: Option<PathBuf>,
     /// The seconds of the last recording, and how long its text took after it. Only for a PC without a card.
     pub took: Option<(f32, f32)>,
-    pub setup: Option<(Arc<whisper::Setup>, Receiver<Result<(), String>>)>,
+    pub setup: Option<(Arc<crate::install::Setup>, Receiver<Result<(), String>>)>,
     pub setup_size: u64,
     pub setup_problem: Option<String>,
 }
@@ -280,13 +280,13 @@ impl Voice {
     }
 
     /// Gets what this PC needs. It was asked for with a click that names the size.
-    pub fn set_up(&mut self, ctx: &egui::Context) {
+    pub fn set_up(&mut self, way: whisper::Way, ctx: &egui::Context) {
         let Some(data) = self.data.clone() else { return };
-        let (setup, (sender, done), exact, ctx) = (Arc::new(whisper::Setup::default()), channel(), self.choice.exact, ctx.clone());
+        let (setup, (sender, done), ctx) = (Arc::new(crate::install::Setup::default()), channel(), ctx.clone());
         self.setup_problem = None;
         self.setup = Some((setup.clone(), done));
         std::thread::spawn(move || {
-            let _ = sender.send(whisper::get(exact, &data, &setup));
+            let _ = sender.send(whisper::get(way, &data, &setup));
             ctx.request_repaint();
         });
     }

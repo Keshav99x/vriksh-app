@@ -47,6 +47,9 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     };
+    if let Ok(app) = std::env::current_exe() {
+        update::tell_windows(&app);
+    }
     let outside = background::Real::start(&folder);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,

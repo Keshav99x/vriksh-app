@@ -42,6 +42,11 @@ jobs:
           Copy-Item target\release\Vriksh.exe, LICENSE, PRIVACY.md, THIRD-PARTY.md pack\Vriksh
           Copy-Item scripts\get-tools.ps1, scripts\graphify.txt, scripts\get-whisper.ps1 pack\Vriksh\scripts
           Compress-Archive pack\Vriksh out\Vriksh.zip
+          # The installer. Inno Setup is on GitHub's machines.
+          $env:VERSION, $env:PROGRAM = $env:TAG.TrimStart('v'), 'target\release\Vriksh.exe'
+          iscc /Qp "/DVersion=$env:VERSION" "/DProgram=$env:PROGRAM" scripts\installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\test-installer.ps1
           $hash = (Get-FileHash out\Vriksh.exe).Hash.ToLower()
           Set-Content out\Vriksh.exe.sha256 "$hash  Vriksh.exe"
           "Size: $((Get-Item out\Vriksh.exe).Length), SHA-256: $hash"

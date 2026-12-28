@@ -214,7 +214,7 @@ fn main() {
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "sleep" } }] } }));
                         std::thread::sleep(Duration::from_secs(60));
                     }
-                    (_, None) if task == "write" => say(json!({ "type": "control_request", "request_id": "ask", "request": {
+                    _ if task == "ask to write" || task == "write" && config.is_none() => say(json!({ "type": "control_request", "request_id": "ask", "request": {
                         "subtype": "can_use_tool", "tool_name": "Write", "input": { "file_path": "a.txt", "content": "x" } } })),
                     _ if task == "limit" => {
                         say(json!({ "type": "assistant", "error": "rate_limit", "message": { "content": [] } }));

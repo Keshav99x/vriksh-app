@@ -11,12 +11,12 @@ the official command-line programs with your own sign-ins.
 
 You need Windows 10 or 11 (64-bit) and an account for at least one of the agents. OpenCode also has free models without an account.
 
-1. Download **Vriksh.zip** from the [newest release](https://github.com/Keshav99x/vriksh-app/releases/latest).
-2. Unpack it where it can stay, such as `C:\`. There is no installer.
-3. Open `Vriksh.exe` in the folder. Windows may say that it does not know the app, because it is new and [not signed yet](docs/code-signing.md). If you trust it, click **More info**, then **Run anyway**.
-4. Click **Add agent** and pick one. Vriksh looks for it on your PC, or downloads it from its maker after you say yes.
-5. Sign in. This happens on the agent's own page, and Vriksh never sees your password.
-6. Choose a project folder and write a message.
+1. Download **Vriksh-Setup.exe** from the [newest release](https://github.com/Keshav99x/vriksh-app/releases/latest) and open it. It needs no administrator. If you want no installation, take
+   **Vriksh.zip**, unpack it where it can stay, such as `C:\`, and open `Vriksh.exe` in the folder.
+2. Windows may say that it does not know the app, because it is new and [not signed yet](docs/code-signing.md). If you trust it, click **More info**, then **Run anyway**.
+3. Click **Add agent** and pick one. Vriksh looks for it on your PC, or downloads it from its maker after you say yes.
+4. Sign in. This happens on the agent's own page, and Vriksh never sees your password.
+5. Choose a project folder and write a message.
 
 ![The first start](docs/screenshots/first-start.png)
 
@@ -24,25 +24,25 @@ You need Windows 10 or 11 (64-bit) and an account for at least one of the agents
 
 - This is an early version. Agents can change files and run commands. Vriksh asks first, so read the question before you click **Allow**.
 - Your messages use the limits of your own accounts.
-- The browser for agents needs [Node.js 20 or newer](https://nodejs.org) and Edge or Chrome. Without it, everything else works.
+- The browser for agents needs Edge or Chrome. Vriksh gets the rest after a click.
 - If Windows does not let Vriksh write in a folder such as Documents, allow `Vriksh.exe` in Windows Security > Virus & threat
   protection > Manage ransomware protection > Allow an app through Controlled folder access.
 
 **Search and code map.** With **Search in this project** in the **•••** menu, agents find things in your PDFs and long texts by meaning, and get a map
-of your code. Both run on your PC, without a graphics card. They need extra files once:
+of your code. Both run on your PC, without a graphics card. Get what they need with one click each in **Settings > Extras**. Nothing else has to be installed.
 
-1. For the code map, install [Python 3.12](https://www.python.org/downloads/windows/). The search in documents works without it.
-2. Open PowerShell in the Vriksh folder and run `powershell -ExecutionPolicy Bypass -File scripts\get-tools.ps1`. It loads about 60 MB.
-
-**Voice dictation** runs on your PC. Open **Settings > Dictation** and click **Get it** (about 70 MB). With an NVIDIA card there is a larger and more exact version, about 1.5 GB: run
-`scripts\get-whisper.ps1` in the same way as above. Dictation without a card needs the [Visual C++ package](https://aka.ms/vs/17/release/vc_redist.x64.exe) of Microsoft, which most PCs have. Vriksh tells you if it is missing.
+**Voice dictation** runs on your PC. Open **Settings > Dictation** and click **Get it** (about 70 MB). With an NVIDIA card there is a larger and more exact version, about 1.5 GB, on
+the same page. Dictation without a card needs the [Visual C++ package](https://aka.ms/vs/17/release/vc_redist.x64.exe) of Microsoft, which most PCs have. Vriksh tells you if it is missing.
 
 **A new version:** Vriksh tells you when there is one. Click **Get it**, then **Restart**. The file is checked, your chats are copied first, and the version before comes
 back if the new one does not start. Up to version 0.23.0 this is not there yet: close Vriksh once and replace `Vriksh.exe` with the new one. Your chats stay.
 
 **Where your data is:** on your PC only, in `%LOCALAPPDATA%\Vriksh` (also the copies of project files for undo), in `.vriksh` in your user folder, and in the notes of each project.
 Vriksh has no server and collects nothing. What you write goes to the maker of the agent that you picked. It also asks GitHub for new versions, which you can switch off.
-The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vriksh.exe` and these folders.
+The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, use the Apps page of Windows, or delete `Vriksh.exe`. Your data stays until you delete these folders.
+
+**From the zip to the installer:** close Vriksh and open `Vriksh-Setup.exe`. All chats, sign-ins and settings are there. If you once got extra tools with the scripts, the folder `tools` stays
+in the old folder; get them again in **Settings > Extras**. Then you can delete the old folder.
 
 ## What it does
 
@@ -61,7 +61,7 @@ The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vri
 - **Settings** at the bottom left opens a page with everything you can set, sorted into sections: look, agents, memory, tools, dictation, browser and about. **Esc** leads back to the chats.
 - Each account is kept apart, and shows who is signed in. The app never switches between accounts by itself.
 - What an agent may do without asking is shown below the message box. Claude Code, OpenCode and Grok Build begin by asking before they change a file.
-  Codex begins with **Edits project files**: it changes files in the project without asking, and asks before it goes outside it or online. With **Read only** it asks first.
+  Codex begins with **Edit freely**: it changes files in the project without asking, and asks before it goes outside it or online. With **Ask first** it asks before that too.
 - Use **+** for files or slash commands. Pictures are saved in `pasted-images` in the chat's working folder. Other files are added to the draft by path.
 - Add Word, Excel, PowerPoint, PDF and e-book files, and photos of an iPhone. Vriksh gives the agent their text, or a picture that it can open.
 - Formulas and Mermaid diagrams in replies are drawn. A picture from the internet loads only when you click it.
@@ -86,10 +86,13 @@ The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vri
 - Every agent can use a browser by itself when a task needs a website, and you watch in a small live picture at the right of the chat. Click it to make it large there,
   look at any of its tabs, and press **Take over** to click and type yourself, for example to sign in. Sign-ins stay for the next time.
   When a file is downloaded, Vriksh asks where it goes. It is made to ask before something is bought, sent or deleted. It knows such buttons by their words and can miss one, so keep an eye on it when it matters. The browser is the Edge or
-  Chrome of this PC with a profile of its own, and needs Node.js 20 or newer. Vriksh asks before it gets Playwright (3.3 MB).
+  Chrome of this PC with a profile of its own. Vriksh asks before it gets Playwright, and Node.js if you have none.
 - Private notes such as `project.md` and `context.md` stay out of the Git repository of a project by themselves.
 - Add MCP servers and skills once for all agents in **Settings > Tools**, and switch them on for a chat or a project. Vriksh shows the whole
   command before a server runs for the first time, asks before each use, and keeps keys in the Credential Manager of Windows. **Add Blender** has the steps for Blender.
+- **Find a server** looks in the official list of MCP servers, and **Find skills** loads the skills of Anthropic, OpenAI or another place at GitHub, also those inside a plugin. You see what each one
+  holds and does before you add it. At servers that want it you sign in with your own browser.
+- The program of an agent in a new version is tried against a stand-in on your PC first. If it does not ask before it changes a file, you can only chat with it, unless you say otherwise.
 - `project.md` in each project is kept up to date when something is worth saving, in labelled sections, and each new agent gets all
   of it but the parts of other chats. `context.md` holds the rest, and an agent gets what fits your message.
 - Change the agent in the middle of a chat, and the new one gets your first and last messages, the newest answer, the open tasks,

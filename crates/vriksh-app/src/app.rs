@@ -44,6 +44,9 @@ mod points;
 pub mod add;
 mod manage;
 mod export;
+mod extras;
+mod finding;
+mod trials;
 mod workspace;
 pub use workspace::Theme;
 mod strip;
@@ -78,6 +81,10 @@ pub enum News {
     /// Whether an account is signed in, and as whom, as far as its program tells.
     Account(String, Option<(bool, String)>),
     CodexSandbox(bool),
+    /// How the trial of this version went.
+    Trial(AgentKind, String, vriksh_core::trial::Tried),
+    Newest(AgentKind, Result<Option<crate::install::Source>, String>),
+    GotNewer(AgentKind, trials::GotNewer),
     /// The window of an agent's own sign-in was closed.
     WindowClosed(String),
     Got(AgentKind, Result<PathBuf, String>),
@@ -93,7 +100,13 @@ pub enum News {
     /// An added server offers other tools now.
     OtherTools(i64, Vec<vriksh_core::servers::Tool>),
     Tested(Box<vriksh_core::servers::Server>, Result<Vec<vriksh_core::servers::Tool>, String>),
-    BrowserTool(Result<PathBuf, String>),
+    /// What the list of servers said, or what is at a place with skills.
+    Shop(u64, finding::Said),
+    /// The page where the user signs in at an added server.
+    SignInAt(i64, String),
+    SignedIn(i64, String, Result<(), String>),
+    /// An extra tool was loaded, or could not be.
+    Extra(crate::extras::Extra, Result<extras::Got, String>),
     /// What GitHub said about the newest version, and whether the user asked.
     Release(Result<Option<crate::release::Release>, String>, bool),
     /// The newer version was loaded and waits, or could not be.
@@ -124,6 +137,8 @@ enum Modal {
     RemoveProject(i64),
     /// The browser needs a download, for this chat.
     GetBrowser(i64),
+    /// The search in a project needs downloads.
+    GetSearch,
     ClearBrowser,
     ClearMemory,
     /// The first run of an added server.
@@ -230,6 +245,8 @@ enum Act {
     /// The user's long text in project.md goes to context.md.
     MoveOwnText,
     UsualSandbox,
+    /// Something with the program of an agent.
+    Program(AgentKind, trials::Wish),
     AutoCalls(bool),
     Search(bool),
     Strength(Strength),
@@ -281,6 +298,8 @@ pub struct VrikshApp {
     links: Option<Arc<Links>>,
     /// Search in each project that was open since the start.
     pub finding: HashMap<String, find::State>,
+    extras: extras::Extras,
+    trials: trials::Trials,
     sender: Sender<News>,
     /// Who each account belongs to, as far as its agent has said.
     pub accounts: HashMap<String, String>,
@@ -372,7 +391,6 @@ impl VrikshApp {
         programs.short_style = short_style(&store);
         rich::Rich::of(ctx).set_reader(programs.own.clone());
         let (sender, news) = channel::<News>();
-        ask_versions(&programs, &sender, ctx);
         let (calls, repaint) = (sender.clone(), ctx.clone());
         // Without knowing what the user keeps out, nothing is remembered.
         let memory = programs.memory.clone().and_then(|folder| Some(Arc::new(Everywhere::new(folder, store.kept_out().ok()?))));
@@ -445,6 +463,8 @@ impl VrikshApp {
             tell,
             links: None,
             finding: HashMap::new(),
+            extras: Default::default(),
+            trials: Default::default(),
             sender: finder,
             accounts: HashMap::new(),
             saved,
@@ -483,6 +503,8 @@ impl VrikshApp {
             Err(error) => problem = Some(format!("Agents cannot ask each other for help: {error}")),
         }
         app.open_snapshots(app.programs.data.clone().as_deref());
+        app.load_trials();
+        ask_versions(&app.programs, &app.sender, ctx);
         app.load_projects();
         for chat in open {
             app.open_tab(chat);
@@ -667,13 +689,17 @@ impl VrikshApp {
                 }
                 News::Version(kind, Some(version)) => {
                     self.versions.retain(|v| v.0 != kind);
-                    self.versions.push((kind, version));
+                    self.versions.push((kind, version.clone()));
+                    self.try_version(kind, &version);
                 }
                 News::WindowClosed(id) => _ = self.windows_open.remove(&id),
                 News::Got(kind, got) => self.got_program(kind, got),
                 News::Removed(id, deleted) => self.removed(&id, deleted),
                 News::Tried(id, event) => self.tried(&id, event),
                 News::Version(_, None) => {}
+                News::Trial(kind, version, tried) => self.tried_version(kind, &version, tried),
+                News::Newest(kind, said) => self.newest_said(kind, said),
+                News::GotNewer(kind, got) => self.got_newer(kind, got),
                 News::Account(id, Some(account)) => {
                     self.unclear.remove(&id);
                     self.known.insert(id, account);
@@ -694,9 +720,12 @@ impl VrikshApp {
                 News::Browser(run, view) => self.browser_says(run, view),
                 News::Release(said, asked) => self.release_said(said, asked),
                 News::GotUpdate(got) => self.got_update(got),
-                News::BrowserTool(got) => self.got_browser_tool(got),
+                News::Extra(extra, got) => self.got_extra(extra, got, ctx),
                 News::Use(wish) => self.use_tool(wish),
                 News::OtherTools(id, tools) => self.other_tools(id, tools),
+                News::Shop(asked, said) => self.shop_said(asked, said),
+                News::SignInAt(id, page) => self.sign_in_at(id, page, ctx),
+                News::SignedIn(id, url, done) => self.signed_in(id, &url, done),
                 News::Tested(server, found) => self.tested(&server, found),
                 News::OwnAsk(ask) => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.chat.id == ask.chat) {
@@ -931,7 +960,7 @@ impl VrikshApp {
         tab.chat.agent = account.kind;
         tab.chat.mode = first_mode(account.kind).into();
         if !beside && tab.started() && asked_first && !tab.asks_first() {
-            tab.note(&self.store, format!("{} changes files here without asking first, unlike {} before. You can choose \u{201c}Read only\u{201d} below.", tab.agent_name(), previous));
+            tab.note(&self.store, format!("{} changes files here without asking first, unlike {} before. You can choose \u{201c}Ask first\u{201d} below.", tab.agent_name(), previous));
         }
         (tab.chat.model, tab.chat.effort) = self.store.last_model(&tab.chat.account).unwrap_or_default();
         if beside {
@@ -1003,6 +1032,7 @@ impl VrikshApp {
         }
         let acts = &mut self.acts;
         let no_sandbox = self.codex_sandbox == Some(false);
+        let only_talks = self.trials.why_only_talks(tab.chat.agent).filter(|_| tab.only_talks);
         let label = self.accounts.get(&tab.chat.account);
         let others = self.store.accounts.of(tab.chat.agent).into_iter().filter(|a| a.id != tab.chat.account);
         let new_version = self.new_version == Some(true);
@@ -1057,6 +1087,9 @@ impl VrikshApp {
                 notices::new_version(ui, acts);
             } else {
                 self.updates.line(ui, acts);
+            }
+            if let Some((title, why)) = only_talks {
+                notices::only_talks(ui, tab.chat.agent, &title, &why, acts);
             }
             notices(ui, tab, look::raised(), no_sandbox, same_account, acts);
             for ask in &mut tab.asks {

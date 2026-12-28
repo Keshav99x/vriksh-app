@@ -415,7 +415,9 @@ fn every_section_of_the_settings_is_in_the_middle_too() {
             click(&mut h, "Settings");
             for section in Section::ALL.into_iter().filter(|s| *s != Section::Memory) {
                 let name = section.words().0;
-                click(&mut h, name);
+                // A page may have a button that leads to another section.
+                h.get_all_by_label(name).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
+                h.run_steps(6);
                 measure(&mut h, name);
             }
         }

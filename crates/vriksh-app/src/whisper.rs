@@ -1,44 +1,55 @@
-//! Speech to text on this PC with Whisper. With an NVIDIA card it is the copy from `scripts/get-whisper.ps1`, as it always was.
-//! Without one, Vriksh gets a build that needs only the processor, after a click that names its size.
+//! Speech to text on this PC with Whisper: a build for NVIDIA cards, or one that needs only the processor. Vriksh gets either
+//! after a click that names its size. The first can also come from `scripts/get-whisper.ps1`, as it did before 0.31.
 
-use crate::install::{self, Progress};
+use crate::install::{self, Part, Setup};
 use crate::programs;
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Whisper hears at this rate.
 pub const RATE: usize = 16_000;
 
-pub struct Part {
-    url: &'static str,
-    size: u64,
-    checksum: &'static str,
-    /// Where it goes in the folder of the dictation. A packed one goes into a folder of this name.
-    name: &'static str,
-}
+const CLI: &str = "Release\\whisper-cli.exe";
 
 const PROGRAM: Part = Part {
     url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
     size: 9_168_428,
     checksum: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
     name: "whisper-b5907",
+    starts: CLI,
 };
 const QUICK: Part = Part {
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin",
     size: 59_707_625,
     checksum: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
     name: "base-q5_1.bin",
+    starts: "",
 };
 const EXACT: Part = Part {
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
     size: 190_085_487,
     checksum: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
     name: "small-q5_1.bin",
+    starts: "",
+};
+const CARD_PROGRAM: Part = Part {
+    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
+    size: 735_571_214,
+    checksum: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+    name: "whisper-cuda-b5907",
+    starts: CLI,
+};
+const TURBO: Part = Part {
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+    size: 574_041_195,
+    checksum: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+    name: "turbo-q5_0.bin",
+    starts: "",
 };
 
 /// What was chosen in the settings.
@@ -64,9 +75,31 @@ pub struct Engine {
     pub card: bool,
 }
 
+/// The copy for NVIDIA cards, whole: its program and both models.
+fn on_card(data: Option<&Path>) -> Option<[PathBuf; 3]> {
+    let home = home(data?);
+    let all = [home.join(CARD_PROGRAM.name).join(CLI), home.join(TURBO.name), home.join(EXACT.name)];
+    all.iter().all(|file| file.is_file()).then_some(all)
+}
+
 /// Whether this PC has the copy for NVIDIA cards.
-pub fn has_card() -> bool {
-    programs::own_tool("whisper/Release/whisper-cli.exe").is_some()
+pub fn has_card(data: Option<&Path>) -> bool {
+    programs::own_tool("whisper/Release/whisper-cli.exe").is_some() || on_card(data).is_some()
+}
+
+/// Whether there is an NVIDIA card with its driver.
+pub fn card_here() -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|windows| Path::new(&windows).join("System32\\nvcuda.dll").is_file())
+}
+
+/// Without that program, the way for the processor is used again.
+pub fn leave_card(data: &Path) -> std::io::Result<()> {
+    std::fs::remove_dir_all(home(data).join(CARD_PROGRAM.name))
+}
+
+/// Whether Vriksh itself got the copy for the card, and not a script.
+pub fn got_card(data: &Path) -> bool {
+    programs::own_tool("whisper/Release/whisper-cli.exe").is_none() && on_card(Some(data)).is_some()
 }
 
 fn home(data: &Path) -> PathBuf {
@@ -80,8 +113,11 @@ pub fn engine(choice: &Choice, data: Option<&Path>) -> Result<Engine, String> {
         let live = programs::own_tool("whisper/small.bin").unwrap_or_else(|| model.clone());
         return Ok(Engine { cli, model, live, card: true });
     }
+    if let Some([cli, turbo, small]) = on_card(data) {
+        return Ok(Engine { cli, model: if choice.small { small.clone() } else { turbo }, live: small, card: true });
+    }
     let home = home(data.ok_or("Vriksh has no folder of its own here.")?);
-    let (cli, model) = (home.join(PROGRAM.name).join("Release\\whisper-cli.exe"), home.join(model(choice.exact).name));
+    let (cli, model) = (home.join(PROGRAM.name).join(CLI), home.join(model(choice.exact).name));
     if !cli.is_file() || !model.is_file() {
         return Err("Dictation is not set up on this PC yet. Vriksh gets it for you in Settings, under Dictation. It runs on this PC and sends nothing out.".into());
     }
@@ -93,75 +129,33 @@ fn model(exact: bool) -> &'static Part {
     if exact { &EXACT } else { &QUICK }
 }
 
-/// What has to be loaded for this choice, in bytes.
-pub fn missing(exact: bool, data: &Path) -> u64 {
-    parts(exact, data).iter().map(|part| part.size).sum()
+/// Which way it is set up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Quick,
+    Exact,
+    /// With an NVIDIA card.
+    Card,
 }
 
-fn parts(exact: bool, data: &Path) -> Vec<&'static Part> {
+/// What has to be loaded for it, in bytes.
+pub fn missing(way: Way, data: &Path) -> u64 {
+    parts(way, data).iter().map(|part| part.size).sum()
+}
+
+fn parts(way: Way, data: &Path) -> Vec<&'static Part> {
     // The quick model also shows the words while someone speaks.
-    [&PROGRAM, &QUICK, &EXACT].into_iter().filter(|part| (exact || part.name != EXACT.name) && !home(data).join(part.name).exists()).collect()
-}
-
-/// How far the setting up is.
-#[derive(Default)]
-pub struct Setup {
-    pub progress: Progress,
-    before: AtomicU64,
-}
-
-impl Setup {
-    pub fn loaded(&self) -> u64 {
-        self.before.load(Ordering::Relaxed) + self.progress.loaded.load(Ordering::Relaxed)
-    }
+    let all: &[&Part] = match way {
+        Way::Quick => &[&PROGRAM, &QUICK],
+        Way::Exact => &[&PROGRAM, &QUICK, &EXACT],
+        Way::Card => &[&CARD_PROGRAM, &TURBO, &EXACT],
+    };
+    all.iter().copied().filter(|part| !home(data).join(part.name).exists()).collect()
 }
 
 /// Loads and checks what is missing. Until a part is whole and right, it is not in its place.
-pub fn get(exact: bool, data: &Path, setup: &Setup) -> Result<(), String> {
-    get_parts(&parts(exact, data), &home(data), setup)
-}
-
-fn get_parts(parts: &[&Part], home: &Path, setup: &Setup) -> Result<(), String> {
-    let work = home.join(format!("loading-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|error| format!("The folder for it could not be used: {error}"))?;
-    let done = parts.iter().try_for_each(|part| {
-        let file = work.join("file");
-        install::load(part.url, part.size, &file, &setup.progress)?;
-        if install::checksum(&file, part.checksum.len()).map_err(|error| format!("The file could not be read: {error}"))? != part.checksum {
-            return Err("This is not the file that the makers of Whisper published, so it was not used.".into());
-        }
-        let place = home.join(part.name);
-        if part.url.ends_with(".zip") {
-            let new = work.join("new");
-            std::fs::create_dir_all(&new).map_err(|error| error.to_string())?;
-            install::unpack(&file, &new)?;
-            starts(&new.join("Release\\whisper-cli.exe"))?;
-            install::settle(&new, &place)?;
-            let _ = std::fs::remove_file(&file);
-        } else {
-            install::settle(&file, &place)?;
-        }
-        setup.before.fetch_add(part.size, Ordering::Relaxed);
-        setup.progress.loaded.store(0, Ordering::Relaxed);
-        Ok(())
-    });
-    let _ = std::fs::remove_dir_all(&work);
-    done
-}
-
-/// A program that Windows blocks, or that lacks something, is better found now.
-fn starts(cli: &Path) -> Result<(), String> {
-    const NO_LIBRARY: i32 = 0xC000_0135_u32 as i32;
-    let out = Command::new(cli).arg("--help").creation_flags(CREATE_NO_WINDOW).output();
-    match out.map(|out| out.status) {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) if status.code() == Some(NO_LIBRARY) => {
-            Err("Whisper needs the Visual C++ package of Microsoft, which this PC does not have. Get it from https://aka.ms/vs/17/release/vc_redist.x64.exe and try again.".into())
-        }
-        Ok(status) => Err(format!("Whisper was loaded, but it does not run on this PC ({status}).")),
-        Err(error) => Err(format!("Whisper was loaded, but Windows does not let it run: {error}")),
-    }
+pub fn get(way: Way, data: &Path, setup: &Setup) -> Result<(), String> {
+    install::get_parts(&parts(way, data), &home(data), setup)
 }
 
 /// Half of the threads that Windows shows are the cores that count.
@@ -343,9 +337,9 @@ mod tests {
         let wav = std::fs::read(std::env::var_os("VRIKSH_SPEECH").expect("a recording")).unwrap();
         let samples: Vec<f32> = wav[44..].chunks_exact(2).map(|two| f32::from(i16::from_le_bytes([two[0], two[1]])) / 32768.).collect();
         let setup = Setup::default();
-        let all = missing(false, folder.path());
-        get(false, folder.path(), &setup).unwrap();
-        assert_eq!((setup.loaded(), missing(false, folder.path())), (all, 0));
+        let all = missing(Way::Quick, folder.path());
+        get(Way::Quick, folder.path(), &setup).unwrap();
+        assert_eq!((setup.loaded(), missing(Way::Quick, folder.path())), (all, 0));
         let engine = engine(&Choice::default(), Some(folder.path())).unwrap();
         for how in [How::Live, How::Full] {
             let begun = std::time::Instant::now();

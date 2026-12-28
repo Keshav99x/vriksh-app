@@ -152,6 +152,26 @@ fn every_agent_starts_in_a_mode_that_checks() {
 }
 
 #[test]
+fn the_same_three_words_mean_the_same_for_every_agent() {
+    let folder = tempfile::tempdir().unwrap();
+    let (_store, mut tab) = chat(folder.path());
+    for kind in AgentKind::ALL {
+        let all = modes(kind);
+        assert_eq!(all[..3].iter().map(|m| m.label).collect::<Vec<_>>(), LEVELS, "{kind:?}");
+        assert!(all[3..].iter().all(|m| !LEVELS.contains(&m.label) && !m.unsafe_mode), "{kind:?}");
+        tab.chat.agent = kind;
+        // Asks before a file changes, may change files at all, and works without any check.
+        for (mode, expected) in all.iter().zip([(true, true, false), (false, true, false), (false, true, true)]) {
+            tab.chat.mode = mode.id.into();
+            assert_eq!((tab.asks_first(), tab.may_write(), tab.mode().unsafe_mode), expected, "{kind:?} {}", mode.label);
+        }
+        // A mode that is not known, such as one of a later version, is never one without checks.
+        tab.chat.mode = "something new".into();
+        assert_eq!(tab.mode().id, first_mode(kind));
+    }
+}
+
+#[test]
 fn pictures_in_replies_become_links_but_code_stays() {
     assert_eq!(no_remote_pictures("a ![x](http://a/b.png) b"), "a [x](http://a/b.png) b");
     assert_eq!(no_remote_pictures("wow![1] ok"), "wow![1] ok");

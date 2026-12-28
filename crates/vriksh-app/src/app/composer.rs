@@ -75,7 +75,10 @@ fn approvals(ui: &mut Ui, at: Rect, t: &Tab, acts: &mut Vec<Act>) {
     let r = icon_at(ui, at, Icon::Sliders, "Approvals", true);
     popup(&r, RectAlign::TOP_END, 230., false, |ui| {
         ui.add_enabled_ui(!t.busy, |ui| {
-            for m in modes(t.chat.agent) {
+            for (at, m) in modes(t.chat.agent).iter().enumerate().filter(|(_, m)| !t.only_talks || m.id == t.mode().id) {
+                if at == LEVELS.len() && !t.only_talks {
+                    controls::caption(ui, &format!("Only in {}", t.chat.agent.name()));
+                }
                 let r = hint(choice(ui, m.label, m.id == t.mode().id), m.description);
                 if r.clicked() && m.id != t.mode().id {
                     acts.push(Act::Mode(m.id))

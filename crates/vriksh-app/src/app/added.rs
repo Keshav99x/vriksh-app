@@ -7,11 +7,13 @@ use crate::tab::Kit;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 use vriksh_core::chosen::{server_item, skill_item};
 use vriksh_core::link::Use;
 use vriksh_core::servers::{self, How, Runner, Secrets, Server, Tool};
 use vriksh_core::session::Jobs;
+use vriksh_core::signin::{self, Pass};
 use vriksh_core::skills::{self, Kept, Theirs};
 
 /// The question that belongs to an added tool, among those of a chat.
@@ -26,12 +28,23 @@ pub struct Added {
     pub testing: Option<Testing>,
     /// Something went wrong with a server the last time.
     pub trouble: HashMap<i64, String>,
+    /// The servers at which the user is signed in.
+    pub signed: HashSet<i64>,
+    pub signing: Option<Signing>,
     pub page: Option<Page>,
 }
 
 pub struct Testing {
     pub server: i64,
     pub since: Instant,
+    stop: Arc<AtomicBool>,
+}
+
+/// The user signs in at a server, in their browser.
+pub struct Signing {
+    pub server: i64,
+    /// The page, once it is known.
+    pub page: Option<String>,
     stop: Arc<AtomicBool>,
 }
 
@@ -49,6 +62,8 @@ pub struct Page {
     /// The server that is looked at.
     pub open: Option<i64>,
     pub form: Option<Form>,
+    /// Looking for servers or skills of others.
+    pub shop: Option<finding::Shop>,
     pub problem: Option<String>,
 }
 
@@ -59,6 +74,10 @@ pub struct Form {
     pub name: String,
     pub command: String,
     pub keys: Vec<Line>,
+    /// Values that are no secret.
+    pub plain: Vec<(String, String)>,
+    /// What the maker says about it, if it was found and not typed.
+    pub about: Vec<vriksh_core::registry::Need>,
 }
 
 #[derive(Default)]
@@ -84,14 +103,21 @@ pub enum Wish {
     PickSkill,
     RemoveSkill(String),
     OpenFolder(PathBuf),
+    SignIn(i64),
+    StopSignIn,
+    SignOut(i64),
+    Shop(finding::Wish),
 }
 
 impl Added {
     pub fn load(store: &Store, programs: &Programs) -> Self {
         let folder = programs.data.as_ref().map(|data| data.join("tools").join("run")).unwrap_or_default();
+        let servers = store.servers().unwrap_or_default();
         Self {
+            signed: servers.iter().filter(|s| matches!(s.how, How::Address(_)) && pass(&programs.keys, s).is_some()).map(|s| s.id).collect(),
+            signing: None,
             runner: Arc::new(Runner::new(folder, Jobs)),
-            servers: store.servers().unwrap_or_default(),
+            servers,
             skills: programs.skills().map(|f| skills::own(&f)).unwrap_or_default(),
             theirs: Vec::new(),
             testing: None,
@@ -111,7 +137,32 @@ impl Added {
     }
 }
 
-fn secrets(keys: &Keys, server: &Server) -> Result<Secrets, String> {
+/// The sign-in at this server, if there is one for exactly this address.
+fn pass(keys: &Keys, server: &Server) -> Option<Pass> {
+    let How::Address(url) = &server.how else { return None };
+    let kept = keys.pass(server.id).ok()??;
+    serde_json::from_str::<Pass>(&kept).ok().filter(|pass| pass.url == *url)
+}
+
+/// What a server gets. `again` means that it did not take the last sign-in.
+fn secrets(keys: &Keys, server: &Server, again: bool) -> Result<Secrets, String> {
+    // Two chats must not renew the same sign-in at once, because it can be used only once for that.
+    static ONE: Mutex<()> = Mutex::new(());
+    let mut all = own_keys(keys, server)?;
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(mut pass) = pass(keys, server) else {
+        return if again { Err("There is no sign-in to renew.".into()) } else { Ok(all) };
+    };
+    if again || pass.ends_soon() {
+        pass = signin::renew(&pass)?;
+        let kept = serde_json::to_string(&pass).map_err(|error| error.to_string())?;
+        keys.set_pass(server.id, &kept).map_err(|error| format!("Windows did not keep the sign-in at {}: {error}", server.name))?;
+    }
+    all.0.push(("Authorization".into(), pass.header()));
+    Ok(all)
+}
+
+fn own_keys(keys: &Keys, server: &Server) -> Result<Secrets, String> {
     let one = |name: &String| match keys.get(server.id, name) {
         Ok(Some(value)) => Ok((name.clone(), value)),
         Ok(None) => Err(format!("The key {name} of {} is missing. Type it in Tools.", server.name)),
@@ -189,7 +240,7 @@ impl VrikshApp {
                 ctx.request_repaint();
             };
             let title = |chat: i64| titles.get(&chat).cloned().unwrap_or_else(|| "another chat".into());
-            let secrets = || secrets(&keys, &server);
+            let secrets = |again| secrets(&keys, &server, again);
             let user = servers::User { agent: &agent, level, secrets: &secrets, ask: &ask, gone: &gone, chat: &title, changed: &changed, warning: &warning };
             // A server that does something strange must not leave the agent waiting.
             let done = catch_unwind(AssertUnwindSafe(|| runner.call(chat, &server, &tool, &given, &user)));
@@ -249,9 +300,16 @@ impl VrikshApp {
         let Some(page) = &mut self.added.page else { return };
         page.problem = None;
         match wish {
-            Wish::Show(part) => *page = Page { part, ..Page::default() },
+            Wish::Show(part) => {
+                *page = Page { part, ..Page::default() };
+                self.leave_shop();
+            }
             Wish::Open(id) => page.open = id,
-            Wish::NoForm => page.form = None,
+            Wish::NoForm => {
+                page.form = None;
+                // Back to where it was found.
+                page.part = page.shop.as_ref().map_or(page.part, |shop| shop.part);
+            }
             Wish::Form(id) => {
                 let server = id.and_then(|id| self.added.servers.iter().find(|s| s.id == id));
                 page.form = Some(server.map_or_else(Form::default, |s| Form {
@@ -259,6 +317,8 @@ impl VrikshApp {
                     name: s.name.clone(),
                     command: s.command(),
                     keys: s.keys.iter().map(|k| Line { name: k.clone(), value: String::new(), kept: Some(k.clone()) }).collect(),
+                    plain: s.plain.clone(),
+                    about: Vec::new(),
                 }));
             }
             Wish::Save => self.save_form(),
@@ -298,6 +358,10 @@ impl VrikshApp {
                 }
             }
             Wish::RemoveSkill(name) => self.modal = Some(Modal::RemoveSkill(name)),
+            Wish::SignIn(id) => self.sign_in(id),
+            Wish::StopSignIn => self.stop_sign_in(),
+            Wish::SignOut(id) => self.forget_pass(id),
+            Wish::Shop(wish) => self.shop_wish(wish),
             Wish::OpenFolder(folder) => {
                 if let Err(error) = programs::open(&folder) {
                     page.problem = Some(format!("The folder could not be opened: {error}"));
@@ -326,7 +390,10 @@ impl VrikshApp {
     fn save_form(&mut self) {
         let Some(mut form) = self.added.page.as_mut().and_then(|p| p.form.take()) else { return };
         match self.keep_form(&mut form) {
-            Ok(id) => self.tools_wish(Wish::Open(Some(id))),
+            Ok(id) => {
+                self.leave_shop();
+                self.tools_wish(Wish::Open(Some(id)));
+            }
             Err(problem) => {
                 if let Some(page) = &mut self.added.page {
                     (page.form, page.problem) = (Some(form), Some(problem));
@@ -342,6 +409,9 @@ impl VrikshApp {
         }
         if self.added.servers.iter().any(|s| s.name == name && s.id != form.id) {
             return Err(format!("There is a server called {name} already."));
+        }
+        if let Some(gap) = vriksh_core::registry::missing(&form.command).filter(|_| !form.about.is_empty()) {
+            return Err(format!("Put your own value in the place of {gap}."));
         }
         let how = servers::read_how(&form.command)?;
         let lines: Vec<(&str, &Line)> = form.keys.iter().map(|l| (l.name.trim(), l)).filter(|(n, l)| !n.is_empty() || !l.value.is_empty()).collect();
@@ -363,13 +433,20 @@ impl VrikshApp {
         }
         let old = self.added.server(form.id).cloned();
         let mut server = old.clone().unwrap_or_else(|| Server::new(name, how.clone()));
-        let other = server.how != how || server.keys != keys;
-        (server.name, server.how, server.keys) = (name.to_owned(), how, keys);
+        let moved = server.how != how;
+        let other = moved || server.keys != keys || server.plain != form.plain;
+        (server.name, server.how, server.keys, server.plain) = (name.to_owned(), how, keys, form.plain.clone());
         if other {
             // Another command is another program: nothing that was said about the old one counts for it.
             (server.tools, server.off, server.agreed) = (Vec::new(), BTreeSet::new(), None);
         }
         self.stop_test();
+        if server.id != 0 && moved {
+            // A sign-in is for one address only.
+            self.stop_sign_in();
+            self.programs.keys.remove_pass(server.id).map_err(|error| format!("Windows did not delete the sign-in: {error}"))?;
+            self.added.signed.remove(&server.id);
+        }
         if server.id != 0 {
             self.added.runner.end_server(server.id);
         }
@@ -435,12 +512,80 @@ impl VrikshApp {
         let (runner, keys) = (self.added.runner.clone(), self.programs.keys.clone());
         let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let found = secrets(&keys, &server).and_then(|secrets| runner.test(&server, secrets, &|| stop.load(Ordering::Relaxed)));
+            let found = secrets(&keys, &server, false).and_then(|secrets| runner.test(&server, secrets, &|| stop.load(Ordering::Relaxed)));
             if !stop.load(Ordering::Relaxed) {
                 let _ = sender.send(News::Tested(Box::new(server), found));
                 ctx.request_repaint();
             }
         });
+    }
+
+    /// Looks where one signs in, and opens that page in the user's own browser.
+    fn sign_in(&mut self, id: i64) {
+        self.stop_sign_in();
+        self.stop_test();
+        let Some(How::Address(url)) = self.added.server(id).map(|s| s.how.clone()) else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.added.trouble.remove(&id);
+        self.added.signing = Some(Signing { server: id, page: None, stop: stop.clone() });
+        let (keys, sender, ctx) = (self.programs.keys.clone(), self.sender.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let open = |page: &str| {
+                let _ = sender.send(News::SignInAt(id, page.to_owned()));
+                ctx.request_repaint();
+                Ok(())
+            };
+            let gone = || stop.load(Ordering::Relaxed);
+            let done = signin::find(&url).and_then(|place| signin::sign_in(&url, place, &open, &gone)).and_then(|pass| {
+                if gone() {
+                    return Err(String::new());
+                }
+                let kept = serde_json::to_string(&pass).map_err(|error| error.to_string())?;
+                keys.set_pass(id, &kept).map_err(|error| format!("Windows did not keep the sign-in: {error}"))
+            });
+            if !gone() {
+                let _ = sender.send(News::SignedIn(id, url, done));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub(super) fn stop_sign_in(&mut self) {
+        if let Some(signing) = self.added.signing.take() {
+            signing.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn sign_in_at(&mut self, id: i64, page: String, ctx: &egui::Context) {
+        if let Some(signing) = self.added.signing.as_mut().filter(|s| s.server == id) {
+            ctx.open_url(egui::OpenUrl::new_tab(&page));
+            signing.page = Some(page);
+        }
+    }
+
+    pub(super) fn signed_in(&mut self, id: i64, url: &str, done: Result<(), String>) {
+        if self.added.signing.as_ref().is_some_and(|s| s.server == id) {
+            self.added.signing = None;
+        }
+        if !self.added.server(id).is_some_and(|s| s.how == How::Address(url.to_owned())) {
+            return;
+        }
+        match done {
+            Ok(()) => {
+                self.added.signed.insert(id);
+                // Its tools are often known only now.
+                self.test_server(id);
+            }
+            Err(error) => _ = self.added.trouble.insert(id, error),
+        }
+    }
+
+    fn forget_pass(&mut self, id: i64) {
+        self.added.runner.end_server(id);
+        match self.programs.keys.remove_pass(id) {
+            Ok(()) => _ = self.added.signed.remove(&id),
+            Err(error) => self.page_problem(Some(format!("Windows did not delete the sign-in: {error}"))),
+        }
     }
 
     pub(super) fn stop_test(&mut self) {
@@ -483,6 +628,11 @@ impl VrikshApp {
                 return self.page_problem(Some(format!("Windows did not delete the key {key}, so {} was not removed: {error}", server.name)));
             }
         }
+        self.stop_sign_in();
+        if let Err(error) = self.programs.keys.remove_pass(id) {
+            return self.page_problem(Some(format!("Windows did not delete the sign-in, so {} was not removed: {error}", server.name)));
+        }
+        self.added.signed.remove(&id);
         match self.store.remove_server(id) {
             Ok(()) => {
                 self.added.servers.retain(|s| s.id != id);

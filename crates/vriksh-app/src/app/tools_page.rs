@@ -9,12 +9,12 @@ use vriksh_core::chosen::{server_item, skill_item};
 use vriksh_core::servers::{self, How, Server, BLENDER, BLENDER_VERSION};
 use vriksh_core::skills::Theirs;
 
-fn words(ui: &mut Ui, text: impl Into<String>, colour: Color32) -> Response {
+pub(super) fn words(ui: &mut Ui, text: impl Into<String>, colour: Color32) -> Response {
     ui.add(Label::new(RichText::new(text).color(colour)).wrap())
 }
 
 /// Text that comes from a server, in a frame, so that it cannot be taken for words of Vriksh.
-fn plain_box(ui: &mut Ui, text: &str) {
+pub(super) fn plain_box(ui: &mut Ui, text: &str) {
     Frame::new().fill(look::card()).stroke(look::edge()).corner_radius(look::CORNER).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.add(Label::new(RichText::new(text).monospace()).wrap());
@@ -66,15 +66,22 @@ impl VrikshApp {
         }
         ui.add_space(8.);
         let open = page.open.and_then(|id| self.added.server(id));
+        let mut shop = page.shop.take_if(|_| page.form.is_none());
+        if let Some(shop) = &mut shop {
+            self.shop_part(ui, shop, &mut wish);
+        }
+        let shows_shop = shop.is_some();
+        page.shop = shop.or(page.shop.take());
         if open.is_some() && page.form.is_none() && ui.button("Back to all").clicked() {
             wish = Some(Wish::Open(None));
         }
         match (page.part, &mut page.form, open) {
+            _ if shows_shop => {}
             (Part::Servers, Some(form), _) => Self::server_form(ui, form, &mut wish),
             (Part::Servers, None, Some(server)) => self.server_part(ui, server, &switches, &mut acts, &mut wish),
             (Part::Servers, None, None) => self.servers_part(ui, &switches, &mut acts, &mut wish),
             (Part::Skills, ..) => self.skills_part(ui, &switches, &mut acts, &mut wish),
-            (Part::Plugins, ..) => self.plugins_part(ui),
+            (Part::Plugins, ..) => self.plugins_part(ui, &mut wish),
         }
         if let Some(problem) = &page.problem {
             words(ui, problem, amber());
@@ -134,6 +141,9 @@ impl VrikshApp {
         ui.horizontal(|ui| {
             if ui.add(look::primary("Add a server")).clicked() {
                 *wish = Some(Wish::Form(None));
+            }
+            if hint(ui.button("Find a server"), "Looks in the official list of MCP servers").clicked() {
+                *wish = Some(Wish::Shop(finding::Wish::Open(Part::Servers)));
             }
             let blender = self.added.servers.iter().any(|s| s.name == "blender" || servers::is_blender(s));
             if !blender && hint(ui.button("Add Blender"), "Lets agents look at and change the scene that is open in Blender. Nothing is loaded or run yet.").clicked() {
@@ -200,6 +210,9 @@ impl VrikshApp {
                 *wish = Some(Wish::Remove(server.id));
             }
         });
+        if !program && server.is_agreed() {
+            self.sign_in_part(ui, server, wish);
+        }
         if let Some(trouble) = self.added.trouble.get(&server.id) {
             words(ui, trouble, amber());
         }
@@ -238,6 +251,42 @@ impl VrikshApp {
         }
     }
 
+    /// Signing in happens in the user's own browser, so Vriksh never sees a password.
+    fn sign_in_part(&self, ui: &mut Ui, server: &Server, wish: &mut Option<Wish>) {
+        if let Some(signing) = self.added.signing.as_ref().filter(|s| s.server == server.id) {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.));
+                ui.label(RichText::new(if signing.page.is_some() { "Sign in on the page in your browser" } else { "Looking where to sign in" }).color(dim()));
+                if let Some(page) = &signing.page {
+                    if hint(ui.button("Copy its address"), "If no page has opened").clicked() {
+                        ui.ctx().copy_text(page.clone());
+                    }
+                }
+                if ui.button("Stop").clicked() {
+                    *wish = Some(Wish::StopSignIn);
+                }
+            });
+            return;
+        }
+        if server.keys.iter().any(|k| k.eq_ignore_ascii_case("authorization")) {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if self.added.signed.contains(&server.id) {
+                ui.label(RichText::new("You are signed in").color(dim()));
+                if hint(ui.button("Sign out"), "Deletes the sign-in from Windows").clicked() {
+                    *wish = Some(Wish::SignOut(server.id));
+                }
+            } else {
+                let button = if server.tools.is_empty() { ui.add(look::primary("Sign in")) } else { ui.button("Sign in") };
+                if hint(button, "Opens the maker's page in your browser. Vriksh never sees your password.").clicked() {
+                    *wish = Some(Wish::SignIn(server.id));
+                }
+                caption(ui, "Only if it asks for one. Agents never get the sign-in.");
+            }
+        });
+    }
+
     fn blender_part(&self, ui: &mut Ui) {
         ui.separator();
         ui.label(RichText::new("Set up Blender").strong());
@@ -259,6 +308,15 @@ impl VrikshApp {
     fn server_form(ui: &mut Ui, form: &mut Form, wish: &mut Option<Wish>) {
         let labelled = |ui: &mut Ui, label: &str, r: &Response| ui.ctx().accesskit_node_builder(r.id, |node| node.set_label(label));
         ui.label(RichText::new(if form.id == 0 { "Add a server" } else { "Change the server" }).strong());
+        let needed: Vec<_> = form.about.iter().filter(|n| n.required || !n.about.is_empty()).collect();
+        if !needed.is_empty() {
+            words(ui, "What its maker says it needs. These are the maker's words, not Vriksh's:", dim());
+            let one = |n: &&vriksh_core::registry::Need| format!("{}{}{}", n.name, if n.required { "" } else { " (if you want)" }, if n.about.is_empty() { String::new() } else { format!(": {}", n.about) });
+            plain_box(ui, &needed.iter().take(30).map(one).collect::<Vec<_>>().join("\n"));
+        }
+        if !form.plain.is_empty() {
+            words(ui, format!("It is started with {}.", form.plain.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(" and ")), dim());
+        }
         words(ui, "Name", dim());
         let r = ui.add(field(&mut form.name, "Such as blender").desired_width(240.));
         labelled(ui, "Name", &r);
@@ -315,18 +373,26 @@ impl VrikshApp {
                 });
             });
         }
-        if ui.add(look::primary("Add a skill")).clicked() {
-            *wish = Some(Wish::PickSkill);
-        }
-        caption(ui, "The folder is copied into Vriksh. The one you choose stays as it is.");
+        ui.horizontal(|ui| {
+            if ui.add(look::primary("Find skills")).clicked() {
+                *wish = Some(Wish::Shop(finding::Wish::Open(Part::Skills)));
+            }
+            if hint(ui.button("Add a skill"), "Copies the folder of a skill on this PC").clicked() {
+                *wish = Some(Wish::PickSkill);
+            }
+        });
+        caption(ui, "A folder is copied into Vriksh. The one you choose stays as it is.");
         self.their_part(ui, "Skills", |theirs| &theirs.skills);
     }
 
-    fn plugins_part(&self, ui: &mut Ui) {
-        words(ui, "A plugin is made for one kind of agent, so it cannot be shared. Vriksh only shows what each agent has, and changes nothing.", dim());
+    fn plugins_part(&self, ui: &mut Ui, wish: &mut Option<Wish>) {
+        words(ui, "A plugin is made for one kind of agent. What most of them hold, skills and servers, works for all agents: Vriksh can take these parts out of a plugin at GitHub, show them to you, and add each one once for every agent. What the agents have by themselves is only shown here, and never changed.", dim());
+        if ui.add(look::primary("Take the parts of a plugin")).clicked() {
+            *wish = Some(Wish::Shop(finding::Wish::Open(Part::Skills)));
+        }
         self.their_part(ui, "Plugins", |theirs| &theirs.plugins);
         ui.separator();
-        ui.label(RichText::new("To add or remove one").strong());
+        ui.label(RichText::new("To add or remove a whole one in an agent").strong());
         words(ui, "Claude Code: type /plugin in Claude Code in a terminal.", ink());
         words(ui, "Codex: type /plugins in Codex in a terminal.", ink());
         words(ui, "OpenCode: run opencode plugin with the plugin's name in a terminal.", ink());

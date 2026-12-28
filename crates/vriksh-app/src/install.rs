@@ -270,6 +270,76 @@ pub(crate) fn checksum(file: &Path, digits: usize) -> std::io::Result<String> {
     if digits == 128 { of::<Sha512>(file) } else { of::<Sha256>(file) }
 }
 
+/// A file that is only used when it has this size and checksum.
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub url: &'static str,
+    pub size: u64,
+    pub checksum: &'static str,
+    /// Where it goes in its folder. A packed one goes into a folder of this name.
+    pub name: &'static str,
+    /// The program inside a packed one. It is started once, to see that it runs here.
+    pub starts: &'static str,
+}
+
+/// How far the setting up is.
+#[derive(Default)]
+pub struct Setup {
+    pub progress: Progress,
+    before: AtomicU64,
+}
+
+impl Setup {
+    pub fn loaded(&self) -> u64 {
+        self.before.load(Ordering::Relaxed) + self.progress.loaded.load(Ordering::Relaxed)
+    }
+}
+
+/// Loads and checks these files. Until one is whole and right, it is not in its place.
+pub fn get_parts(parts: &[&Part], home: &Path, setup: &Setup) -> Result<(), String> {
+    let Some(first) = parts.first() else { return Ok(()) };
+    let work = home.join(format!("loading-{}-{}", std::process::id(), first.name));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|error| format!("The folder for it could not be used: {error}"))?;
+    let done = parts.iter().try_for_each(|part| {
+        let file = work.join("file");
+        load(part.url, part.size, &file, &setup.progress)?;
+        if checksum(&file, part.checksum.len()).map_err(|error| format!("The file could not be read: {error}"))? != part.checksum {
+            return Err(format!("{} is not the file that its makers published, so it was not used.", part.name));
+        }
+        let place = home.join(part.name);
+        if part.url.ends_with(".zip") {
+            let new = work.join("new");
+            std::fs::create_dir_all(&new).map_err(|error| error.to_string())?;
+            unpack(&file, &new)?;
+            starts(&new.join(part.starts))?;
+            settle(&new, &place)?;
+            let _ = std::fs::remove_file(&file);
+        } else {
+            settle(&file, &place)?;
+        }
+        setup.before.fetch_add(part.size, Ordering::Relaxed);
+        setup.progress.loaded.store(0, Ordering::Relaxed);
+        if setup.progress.stop.load(Ordering::Relaxed) { Err(String::new()) } else { Ok(()) }
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    done
+}
+
+/// A program that Windows blocks, or that lacks something, is better found now.
+fn starts(cli: &Path) -> Result<(), String> {
+    const NO_LIBRARY: i32 = 0xC000_0135_u32 as i32;
+    let out = Command::new(cli).arg("--help").creation_flags(CREATE_NO_WINDOW).output();
+    match out.map(|out| out.status) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) if status.code() == Some(NO_LIBRARY) => {
+            Err("This needs the Visual C++ package of Microsoft, which this PC does not have. Get it from https://aka.ms/vs/17/release/vc_redist.x64.exe and try again.".into())
+        }
+        Ok(status) => Err(format!("It was loaded, but it does not run on this PC ({status}).")),
+        Err(error) => Err(format!("It was loaded, but Windows does not let it run: {error}")),
+    }
+}
+
 #[test]
 fn a_program_that_is_packed_once_more_comes_out_whole() {
     let folder = tempfile::tempdir().unwrap();

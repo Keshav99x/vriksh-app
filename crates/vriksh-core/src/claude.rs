@@ -11,16 +11,11 @@ use std::collections::HashMap;
 use std::process::Command;
 
 pub const MODES: &[Mode] = &[
-    mode("default", "Ask", "Asks before changing files or running commands"),
-    mode("acceptEdits", "Accept edits", "Changes files freely, asks before most commands"),
+    mode("default", LEVELS[0], "Asks before changing files or running commands"),
+    mode("acceptEdits", LEVELS[1], "Changes files freely, asks before most commands"),
+    no_checks("bypassPermissions"),
     mode("plan", "Plan", "Looks and plans, changes nothing"),
     mode("auto", "Auto", "Claude Code checks each step itself and asks when unsure"),
-    Mode {
-        id: "bypassPermissions",
-        label: "No checks",
-        description: "Does everything without asking",
-        unsafe_mode: true,
-    },
 ];
 
 pub struct Claude {
@@ -434,6 +429,9 @@ impl Adapter for Claude {
                 .args(["--tools=Read,Grep,Glob", "--strict-mcp-config", "--disable-slash-commands"])
                 .arg(format!("--system-prompt={}", launch.brief));
         } else {
+            if launch.only_talks {
+                command.args(["--tools=Read,Grep,Glob", "--strict-mcp-config"]);
+            }
             // They have no use in a window of Vriksh, and their descriptions are about 3,700 tokens at the start of each chat.
             command.arg("--disallowedTools=Workflow,ScheduleWakeup,ListAgents,ReportFindings");
             if !launch.brief.is_empty() {
@@ -618,6 +616,10 @@ impl Adapter for Claude {
     fn stop(&mut self) {
         self.stopping = true;
         self.control(json!({ "subtype": "interrupt" }));
+    }
+
+    fn only_talks(&self) -> bool {
+        self.launch.only_talks
     }
 
     fn outgoing(&mut self) -> Vec<String> {
