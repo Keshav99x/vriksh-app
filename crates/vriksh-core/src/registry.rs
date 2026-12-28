@@ -95,7 +95,7 @@ pub fn sort(all: &mut [Found], asked: &str) {
 }
 
 /// A value the user has to give, as it stands in a command.
-fn gap(name: &str) -> String {
+pub(crate) fn gap(name: &str) -> String {
     let name: String = name.trim_start_matches('-').chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(40).collect();
     format!("<{}>", if name.is_empty() { "value".into() } else { name.to_lowercase() })
 }
@@ -120,8 +120,10 @@ fn fill(value: &str, about: &Value, needs: &mut Vec<Need>) -> String {
     let mut rest = value;
     while let Some((before, after)) = rest.split_once('{') {
         let Some((name, more)) = after.split_once('}') else { break };
+        // "{NAME:-value}" brings its own value.
+        let (name, usual) = name.split_once(":-").map_or((name, None), |(name, usual)| (name, Some(usual)));
         out.push_str(before);
-        match about[name]["value"].as_str().or(about[name]["default"].as_str()) {
+        match about[name]["value"].as_str().or(about[name]["default"].as_str()).or(usual) {
             Some(known) => out.push_str(known),
             None => {
                 let gap = gap(name);
@@ -196,7 +198,7 @@ fn remote(remote: &Value) -> Option<Way> {
 }
 
 /// An address in letters that only look like the usual ones could belong to somebody else.
-fn good(command: &str, address: bool) -> bool {
+pub(crate) fn good(command: &str, address: bool) -> bool {
     match read_how(command) {
         Ok(How::Address(url)) => address && url.is_ascii(),
         Ok(How::Program { .. }) => !address,
@@ -219,7 +221,7 @@ impl Way {
 }
 
 /// The parts as one line that is split into the same parts again.
-fn line(args: &[String]) -> Option<String> {
+pub(crate) fn line(args: &[String]) -> Option<String> {
     // What cannot be seen must not be in a command that is shown for a yes.
     if args.iter().any(|a| a.contains(['"', '\n', '\r', '\0']) || visible(a) != *a) {
         return None;
@@ -250,6 +252,13 @@ pub fn of_plugin(said: &Value) -> Vec<(String, Way)> {
             let value = value.as_str().unwrap_or_default();
             if value.contains("PLUGIN_ROOT") {
                 return None;
+            }
+            let mut open = Vec::new();
+            // Only "${" asks for something. Other brackets belong to the value.
+            let known = if value.contains("${") { fill(&value.replace("${", "{"), &Value::Null, &mut open) } else { value.to_owned() };
+            if open.is_empty() && !known.is_empty() {
+                way.plain.push((visible(key), visible(&known)));
+                continue;
             }
             let about = if value.contains("${") { format!("It has the form {}", visible(&first_line(value, 200))) } else { String::new() };
             way.needs.push(Need { name: visible(key), about, required: true, inside: false });
@@ -372,12 +381,13 @@ mod tests {
     #[test]
     fn a_plugin_brings_its_servers() {
         let all = of_plugin(&json!({ "mcpServers": {
-            "Docs": { "command": "npx", "args": ["-y", "docs@1.0.0", "${ROOT}"], "env": { "KEY": "${KEY}" } },
+            "Docs": { "command": "npx", "args": ["-y", "docs@1.0.0", "${ROOT}", "${PORT:-80}"], "env": { "KEY": "${KEY}", "MODE": "safe", "LEVEL": "${LEVEL:-high}" } },
             "web": { "type": "http", "url": "https://a.example/mcp" },
             "own": { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/run.js"] },
         } }));
         assert_eq!(all.len(), 2);
-        assert_eq!((all[0].0.as_str(), all[0].1.command.as_str(), all[0].1.needs.len()), ("docs", "npx -y docs@1.0.0 <root>", 2));
+        assert_eq!((all[0].0.as_str(), all[0].1.command.as_str(), all[0].1.needs.len()), ("docs", "npx -y docs@1.0.0 <root> 80", 2));
+        assert_eq!(all[0].1.plain, [("LEVEL".into(), "high".into()), ("MODE".into(), "safe".into())]);
         assert_eq!(all[1].1.command, "https://a.example/mcp");
         assert_eq!(missing("a < b <no> <y"), Some("<no>"));
         assert_eq!(missing("a <b c> <"), None);

@@ -77,6 +77,23 @@ fn resolve(name: &str, models: &[Model], (model, effort): &(Option<String>, Opti
     Ok((model.as_ref().and(found).map(|m| m.id.clone()), effort))
 }
 
+/// The agents whose whole names stand after an @ in a message.
+pub(crate) fn called_in(text: &str, all: &[Account]) -> Vec<Account> {
+    let text = text.to_lowercase();
+    let mut names: Vec<(String, &Account)> = all.iter().map(|a| (a.name.to_lowercase(), a)).collect();
+    // "Codex 12" is not "Codex 1".
+    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    let mut found: Vec<Account> = Vec::new();
+    for (at, _) in text.match_indices('@').filter(|(at, _)| !text[..*at].ends_with(char::is_alphanumeric)) {
+        let rest = &text[at + 1..];
+        let whole = |name: &str| rest.strip_prefix(name).is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || "/-_@".contains(c)));
+        if let Some((_, account)) = names.iter().find(|(name, _)| whole(name)).filter(|(_, a)| found.iter().all(|f| f.id != a.id)) {
+            found.push((*account).clone());
+        }
+    }
+    found
+}
+
 impl Tab {
     /// The agent that is helping right now.
     pub fn helping(&self) -> Option<&str> {
@@ -86,6 +103,11 @@ impl Tab {
     /// Whether this chat uses an account right now, for itself or for its helper.
     pub fn uses(&self, account: &str) -> bool {
         self.busy && (self.chat.account == account || self.helper.as_ref().is_some_and(|h| h.account == account))
+    }
+
+    /// Whom the user has named and nobody has asked yet.
+    pub fn called_in(&self) -> &[String] {
+        &self.called_in
     }
 
     /// Whether agents may ask each other in this chat without asking the user first.
@@ -109,17 +131,23 @@ impl Tab {
         } else {
             None
         };
-        let (None, Some(Account { kind, name, .. })) = (&refused, account) else {
+        let (None, Some(Account { id, kind, name, .. })) = (&refused, account) else {
             return call.reply.send(Err(refused.unwrap_or_default()));
         };
         // Once an account has run out, using another one of its kind is always the user's choice.
         let must_ask = self.ran_out.contains(&kind);
-        if self.auto_calls && !must_ask {
+        let changes_freely = self.asks_first() && !asks_first(kind, first_mode(kind));
+        // The user has named it themselves, so a second yes would say nothing new.
+        let called_in = self.called_in.iter().position(|called| *called == id).filter(|_| !must_ask && !changes_freely);
+        if let Some(at) = called_in {
+            self.called_in.remove(at);
+        }
+        if self.auto_calls && !must_ask || called_in.is_some() {
             return self.help(store, programs, tell, call);
         }
         let model = call.model.clone().unwrap_or_else(|| format!("the model that is set in {name}"));
         let effort = call.effort.as_deref().map_or(String::new(), |e| format!(", {e} effort"));
-        let free = if self.asks_first() && !asks_first(kind, first_mode(kind)) { format!(" {name} changes files in this project without asking.") } else { String::new() };
+        let free = if changes_freely { format!(" {name} changes files in this project without asking.") } else { String::new() };
         let ask = Ask::Permission {
             title: format!("Let {} ask {name} for help", self.agent_name()),
             detail: call.task.clone(),
@@ -370,5 +398,17 @@ impl Tab {
             let errand = self.errand(&helper.task);
             helper.session.with(|a| a.send(&errand));
         }
+    }
+}
+
+#[test]
+fn only_whole_names_call_someone_in() {
+    let one = |id: &str, name: &str| Account { id: id.into(), name: name.into(), kind: AgentKind::Codex, folder: None, program: None, leaves_out: false, removed: false };
+    let all = [one("codex-1", "Codex 1"), one("codex-12", "Codex 12"), one("open", "OpenCode")];
+    let named = |text: &str| called_in(text, &all).into_iter().map(|a| a.id).collect::<Vec<_>>();
+    assert_eq!(named("Let @codex 12 and @Codex 1, then @Codex 1 look"), ["codex-12", "codex-1"]);
+    assert_eq!(named("@OpenCode."), ["open"]);
+    for text in ["me@opencode", "@opencode/sdk", "@opencodes", "@codex", "Codex 1", "@"] {
+        assert!(named(text).is_empty(), "{text}");
     }
 }

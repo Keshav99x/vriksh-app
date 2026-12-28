@@ -114,6 +114,34 @@ fn the_user_is_asked_and_the_answer_comes_back() {
 }
 
 #[test]
+fn an_agent_is_called_in_with_an_at() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path());
+    app(&mut h).tabs[0].draft = "Look at it with @cod".into();
+    h.run_steps(3);
+    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.run_steps(5);
+    h.get_by_label("Codex 2");
+    assert!(h.query_by_label("Codex 1").is_some() && h.query_by_label("OpenCode").is_none());
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}call-in.png")).unwrap();
+    }
+    h.key_press(egui::Key::Enter);
+    h.run_steps(5);
+    assert_eq!(app(&mut h).tabs[0].draft, "Look at it with @Codex 1 ");
+    assert!(h.query_by_label("Codex 2").is_none() && !app(&mut h).tabs[0].started());
+    // Who writes the name has said yes, once.
+    std::fs::write(folder.path().join("given.txt"), "").unwrap();
+    send(&mut h, "call claude look at it @Claude Code");
+    assert!(finished(&mut h).starts_with("answer: did look at it"));
+    assert!(app(&mut h).tabs[0].called_in().is_empty());
+    let said = given(folder.path());
+    assert!(said[0].contains("the user calls Claude Code (\"claude\") into this. Ask with ask_another_agent"), "{said:?}");
+    asked(&mut h, "call claude look at it, not at a@claude code");
+    click(&mut h, "Deny");
+}
+
+#[test]
 fn automatic_is_a_choice_for_one_chat_and_is_kept() {
     let folder = tempfile::tempdir().unwrap();
     let mut h = open(folder.path());
@@ -377,7 +405,7 @@ fn after_a_switch_the_next_agent_is_told_once_even_behind_a_command() {
     }
     let said = &given(dir.path())[before..];
     assert_eq!((said[0].as_str(), said[2].as_str()), ("/review now", "Thanks"));
-    assert!(said[1].starts_with("<project>\n") && said[1].contains("The intro is half done") && said[1].ends_with("Current user request:\nFinish it"), "{said:?}");
+    assert!(said[1].starts_with("<project>\n") && said[1].contains("The intro is half done") && said[1].contains("Current user request:\nFinish it\n\n[Vriksh: no notes of the last turn"), "{said:?}");
     assert_eq!(said[1].matches("Read project.md").count(), 0);
 }
 

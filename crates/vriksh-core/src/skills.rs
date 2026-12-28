@@ -9,6 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod servers;
 pub mod shared;
 
 const FILE: &str = "SKILL.md";
@@ -151,13 +152,16 @@ pub struct Theirs {
     pub skills: Vec<String>,
 }
 
+/// A settings file in JSON, which may have lines that are comments. Nothing if it cannot be read.
+fn settings(path: &Path) -> Value {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let text: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
 /// `user` is the folder of the Windows user, and `own` the folder of an account that has its own.
 pub fn theirs(kind: AgentKind, user: &Path, own: Option<&Path>) -> Theirs {
-    let json = |path: PathBuf| -> Value {
-        let text = fs::read_to_string(path).unwrap_or_default();
-        let text: String = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-        serde_json::from_str(&text).unwrap_or_default()
-    };
+    let json = |path: PathBuf| settings(&path);
     let names = |value: &Value| -> Vec<String> { value.as_object().into_iter().flatten().filter(|(_, v)| !matches!(v, Value::Bool(false))).map(|(n, _)| n.clone()).collect() };
     let skills = |folders: &[PathBuf]| {
         let mut all: Vec<String> = folders.iter().flat_map(|f| list(f)).map(|s| s.name).collect();

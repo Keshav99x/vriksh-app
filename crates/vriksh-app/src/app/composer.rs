@@ -5,23 +5,70 @@ use crate::tab::queue::Place;
 use crate::controls::{choice, hint, icon_at, picker, popup, submenu, under, HEIGHT, TEXT_AT};
 use egui::{emath::GuiRounding, pos2, Popup, Rect, RectAlign, Stroke};
 
+/// With more models than this, one can search in them.
+const MANY: usize = 12;
+
+/// What the user looks for in the list of models. The words go when the list closes, and the rest stays.
+#[derive(Clone, Default)]
+struct Wanted {
+    words: String,
+    only_free: bool,
+    seen: u64,
+}
+
+fn models(ui: &mut Ui, t: &Tab, acts: &mut Vec<Act>) {
+    let all: Vec<&Model> = t.choices().collect();
+    if all.is_empty() {
+        return controls::caption(ui, "The agent has not named its models yet");
+    }
+    let (many, free) = (all.len() > MANY, all.iter().filter(|m| t.is_free(m)).count());
+    let (key, now) = (egui::Id::unique("wanted models"), ui.ctx().cumulative_pass_nr());
+    let mut wanted: Wanted = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+    if wanted.seen + 2 < now || !many {
+        wanted.words.clear();
+    }
+    wanted.seen = now;
+    if many {
+        ui.add(controls::field(&mut wanted.words, "Search").desired_width(230.));
+    }
+    let some = free > 0 && free < all.len();
+    if some {
+        ui.add_space(4.);
+        look::switch(ui, &mut wanted.only_free, "Only free ones");
+        ui.add_space(4.);
+    }
+    let words: Vec<String> = wanted.words.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let on = t.model().map(|m| &m.id);
+    let mut shown = 0;
+    for m in all {
+        let is_free = t.is_free(m);
+        let text = format!("{} {}", m.name, m.id).to_lowercase();
+        if some && wanted.only_free && !is_free || !words.iter().all(|word| text.contains(word)) {
+            continue;
+        }
+        shown += 1;
+        let about = format!("{}\n{}", m.description, if m.real.is_empty() { &m.id } else { &m.real });
+        let mut row = Row::new(plain_name(m)).mark((on == Some(&m.id)).then_some(Icon::Check));
+        if is_free {
+            row = row.note("Free");
+        }
+        if hint(row.show(ui), about.trim()).clicked() {
+            acts.push(Act::Model(if m.id == "default" { &m.real } else { &m.id }.clone()));
+            ui.close();
+        }
+    }
+    if shown == 0 {
+        controls::caption(ui, "No model has these words");
+    }
+    ui.data_mut(|d| d.insert_temp(key, wanted));
+}
+
 fn model_picker(ui: &mut Ui, t: &Tab, acts: &mut Vec<Act>) {
     let model = t.model_shown();
     let r = picker(ui, "Model", None, &model, !t.busy);
-    popup(&r, RectAlign::TOP_END, 230., false, |ui| {
-        submenu(ui, Row::new("Models"), &first_line(&model, 23), |ui| {
-            let mut listed = t.choices().peekable();
-            if listed.peek().is_none() {
-                controls::caption(ui, "The agent has not named its models yet");
-            }
-            let on = t.model().map(|m| &m.id);
-            for m in listed {
-                let about = format!("{}\n{}", m.description, if m.real.is_empty() { &m.id } else { &m.real });
-                if hint(choice(ui, plain_name(m), on == Some(&m.id)), about.trim()).clicked() {
-                    acts.push(Act::Model(if m.id == "default" { &m.real } else { &m.id }.clone()))
-                }
-            }
-        });
+    // A click into the field for searching must not close it.
+    popup(&r, RectAlign::TOP_END, 230., true, |ui| {
+        controls::submenu_to_use(ui, Row::new("Models"), &first_line(&model, 23), |ui| models(ui, t, acts));
         let Some(model) = t.model().filter(|m| !m.efforts.is_empty()) else { return };
         let effort = t.effort_shown();
         submenu(ui, Row::new("Effort"), effort.unwrap_or_default(), |ui| {

@@ -24,6 +24,7 @@ fn main() {
         link: None,
         side: false,
         only_talks: false,
+        local: Vec::new(),
     };
     let (tell, events) = std::sync::mpsc::channel();
     let start = Instant::now();

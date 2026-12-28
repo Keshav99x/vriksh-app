@@ -5,6 +5,42 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.34.0 - 2026-12-28
+
+### Added
+- **Git beside the chat.** See which files changed since the last save and their lines, tick what belongs together, write one sentence, and save or send it. **Put aside** clears the project for a
+  moment and loses nothing. Vriksh warns before a file goes in that looks like it holds a key. It uses the Git of your PC with its own sign-in.
+- **A terminal beside the chat,** in the folder of the project. **Ctrl+`** opens it. **Give to the agent** puts what it shows into your draft. It asks before it takes several pasted lines.
+- **Free models,** in **Settings > Free models**: which services have some, their limits, and whether they learn from what you send. OpenCode asks for the key in its own window.
+- **Models on your own PC** with Ollama: see which one fits your graphics card, get it with one click, and switch it on for OpenCode.
+- Free models have the word **Free** in the list of models. A long list has a search, and can show only the free ones.
+
+### Fixed
+- In a very large project, or on a busy PC, the notes of a task could be left out of the memory when Vriksh could not look at all files in time. Now the word of the agent counts then.
+
+## 0.33.0 - 2026-12-28
+
+### Added
+- **Call an agent with @.** Write **@** in a message and pick an agent. The present one asks it for help, and you are not asked again, because you named it yourself.
+- **What an agent is doing** stands at the end of the chat while it works, also when it made no to-do list.
+- **"Continue" after a break** is enough. After three hours the agent gets the open tasks of the chat along with your message.
+- **Servers that you set up in one agent** can be taken over for all agents, in **Settings > Tools**. Keys are not read, so you type each one once.
+- **Tools that only read** work while an agent plans or may only look. Vriksh asks before each use.
+- **A skill that fits your message** and is off in the chat is named above the message box.
+- **More files:** LibreOffice, RTF, notebooks, Word, Excel and PowerPoint from before 2007, TIFF, BMP and SVG.
+- The agent can choose from drop-down lists on web pages.
+
+### Changed
+- **The memory finds more.** Notes that were moved to the older files are found again, and fitting notes come with later messages too, not only at the start. A new chat starts with fewer old errors, so it uses less.
+- After a turn that was cut off, the next agent is asked for the notes that are missing.
+
+### Fixed
+- Notes and facts that an agent wrote in a damaged form are repaired instead of lost.
+- News from another chat counts as told only when the agent has answered.
+- A server on the web that has forgotten the connection is greeted again, and the use goes on.
+- A recording that is still being written down reaches its own chat when you switch to another one.
+- Models that OpenCode sorts into groups are offered and can be chosen.
+
 ## 0.32.2 - 2026-12-28
 
 ### Changed

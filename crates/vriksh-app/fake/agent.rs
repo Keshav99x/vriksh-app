@@ -110,6 +110,12 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "auth") {
         return auth(&args[2]);
     }
+    // What OpenCode offers.
+    if args.get(1).is_some_and(|a| a == "models") {
+        let about = |id: &str, cost: u32| println!("{id}\n{}", serde_json::to_string_pretty(&json!({ "id": id, "cost": { "input": cost, "output": cost }, "capabilities": { "toolcall": true } })).unwrap());
+        about("opencode/big-pickle", 0);
+        return about("opencode/claude-opus-5-6", 5);
+    }
     let mut config = None;
     let model = args.iter().find_map(|a| a.strip_prefix("--model=")).unwrap_or("usual").to_owned();
     let mode = args.iter().position(|a| a == "--permission-mode").map(|at| args[at + 1].clone()).unwrap_or_default();

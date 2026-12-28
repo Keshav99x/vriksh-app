@@ -236,7 +236,7 @@ mod tests {
             out.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
             out.write_all(text.as_bytes()).unwrap();
         }
-        out.set_comment("0123456789012345678901234567890123456789");
+        out.set_comment("0123456789012345678901234567890123456789").unwrap();
         out.finish().unwrap()
     }
 

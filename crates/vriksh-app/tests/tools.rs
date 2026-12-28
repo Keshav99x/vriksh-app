@@ -235,7 +235,12 @@ fn a_plan_or_a_switch_takes_the_tools_away() {
     click(&mut h, "Allow");
     assert!(reply(&mut h).contains("hello"));
     app(&mut h).tabs[0].chat.mode = "plan".into();
+    // One that says it changes nothing still asks, each time that it was not allowed for the chat.
     begin(&mut h, r#"browse fake_say {"text":"hello"}"#);
+    assert!(asked(&mut h).2.contains("This chat may only look"));
+    click(&mut h, "Allow");
+    assert!(reply(&mut h).contains("hello"));
+    begin(&mut h, r#"browse fake_execute_code {"code":"1"}"#);
     assert!(reply(&mut h).contains("no such tool"));
     app(&mut h).tabs[0].chat.mode = "bypassPermissions".into();
     begin(&mut h, r#"browse fake_say {"text":"hello"}"#);
@@ -307,6 +312,34 @@ fn a_skill_reaches_the_agent_where_it_is_on() {
 }
 
 #[test]
+fn a_skill_that_fits_the_message_is_named_and_waits_for_a_yes() {
+    let all = tempfile::tempdir().unwrap();
+    let from = all.path().join("small-reports");
+    fs::create_dir_all(&from).unwrap();
+    fs::write(from.join("SKILL.md"), "---\nname: small-reports\ndescription: Writes short reports\n---\nText").unwrap();
+    let mut h = open(all.path());
+    app(&mut h).add_skill(&from);
+    let words = "Your skill “small-reports” may fit this.";
+    app(&mut h).tabs[0].draft = "Rename the button".into();
+    h.run_steps(5);
+    assert!(!sees(&h, words));
+    app(&mut h).tabs[0].draft = "Write a short report about sales".into();
+    h.run_steps(5);
+    assert!(sees(&h, words) && app(&mut h).tabs[0].kit.skills.is_empty());
+    assert!(h.get_by_label("Send").rect().top() - h.get_by_label(words).rect().bottom() < 80., "it is one line above the message box");
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}fitting-skill.png")).unwrap();
+    }
+    click(&mut h, "Not here");
+    assert!(!sees(&h, words));
+    app(&mut h).tabs[0].unwanted.clear();
+    h.run_steps(20);
+    click(&mut h, "Use it");
+    assert_eq!(app(&mut h).tabs[0].kit.skills[0].name, "small-reports");
+    assert!(!sees(&h, words));
+}
+
+#[test]
 fn names_from_the_agents_own_settings_and_nothing_else() {
     let all = tempfile::tempdir().unwrap();
     fs::create_dir_all(all.path().join("user/.codex")).unwrap();
@@ -326,6 +359,32 @@ fn names_from_the_agents_own_settings_and_nothing_else() {
     assert_eq!(starts(all.path()), 0);
     click(&mut h, "Plugins");
     assert!(sees(&h, "From Codex 1: pdf@shop"));
+    assert_eq!(fs::read_to_string(all.path().join("user/.codex/config.toml")).unwrap(), settings);
+}
+
+#[test]
+fn a_server_of_one_agent_is_taken_over_without_its_key() {
+    let all = tempfile::tempdir().unwrap();
+    fs::create_dir_all(all.path().join("user/.codex")).unwrap();
+    let settings = "[mcp_servers.Notes]\ncommand = \"npx\"\nargs = [\"-y\", \"notes@1.0.0\"]\n[mcp_servers.Notes.env]\nNOTES_TOKEN = \"made-up-secret\"\n";
+    fs::write(all.path().join("user/.codex/config.toml"), settings).unwrap();
+    let mut h = open(all.path());
+    click(&mut h, "Settings");
+    click(&mut h, "Tools");
+    assert!(sees(&h, "npx -y notes@1.0.0"));
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}take-over.png")).unwrap();
+    }
+    tick(&mut h, "Take over notes");
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}take-over-form.png")).unwrap();
+    }
+    let form = app(&mut h).added.page.as_ref().unwrap().form.as_ref().unwrap();
+    assert_eq!((form.name.as_str(), form.command.as_str(), form.keys[0].name.as_str(), form.keys[0].value.as_str()), ("notes", "npx -y notes@1.0.0", "NOTES_TOKEN", ""));
+    write(&mut h, "Value of key 1", KEY);
+    click(&mut h, "Save");
+    assert_eq!(app(&mut h).added.servers.len(), 1);
+    assert!(!sees(&h, "Take one over"), "it is there now");
     assert_eq!(fs::read_to_string(all.path().join("user/.codex/config.toml")).unwrap(), settings);
 }
 

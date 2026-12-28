@@ -55,6 +55,10 @@ mod updates;
 mod usage_box;
 mod glide;
 pub mod jobs;
+mod at;
+mod free_page;
+mod git_view;
+mod terminal_page;
 mod todo;
 mod voice;
 pub mod message;
@@ -119,6 +123,10 @@ pub enum News {
     Copied(i64, jobs::Copied),
     /// What the agents of a job made.
     Compared(i64, u64, jobs::Found),
+    /// The Git of a project has done something, or was looked at.
+    Git(String, Box<git_view::Answer>),
+    /// About models that cost nothing.
+    Free(free_page::Said),
     /// The folders of projects that are not there.
     Missing(HashSet<String>),
 }
@@ -264,6 +272,8 @@ enum Act {
     ShowBrowser(bool),
     /// Opens or closes the panel with the side chat.
     ShowSide(bool),
+    /// Shows another part of that panel.
+    ShowPart(beside::Part),
     /// Something in the side chat of the chat on screen.
     Side(Box<Act>),
     /// Sends this question in the side chat.
@@ -310,6 +320,7 @@ pub struct VrikshApp {
     /// Search in each project that was open since the start.
     pub finding: HashMap<String, find::State>,
     extras: extras::Extras,
+    free: free_page::Free,
     trials: trials::Trials,
     sender: Sender<News>,
     /// Who each account belongs to, as far as its agent has said.
@@ -383,6 +394,8 @@ pub struct VrikshApp {
     /// The side chat of each chat that had one since the start.
     pub sides: HashMap<i64, Tab>,
     beside: beside::Beside,
+    pub git: git_view::GitView,
+    pub terminals: terminal_page::Terminals,
     jobs: jobs::Jobs,
     /// The memory of all projects. Tests that are not about it have none.
     memory: Option<Arc<Everywhere>>,
@@ -401,6 +414,7 @@ impl VrikshApp {
             glass.strength = Strength::named(&strength);
         }
         programs.short_style = short_style(&store);
+        programs.local = free_page::saved(&store);
         rich::Rich::of(ctx).set_reader(programs.own.clone());
         let (sender, news) = channel::<News>();
         let (calls, repaint) = (sender.clone(), ctx.clone());
@@ -464,6 +478,8 @@ impl VrikshApp {
             browsing: Default::default(),
             sides: HashMap::new(),
             beside: beside::Beside::new(ctx),
+            git: Default::default(),
+            terminals: Default::default(),
             jobs: jobs::Jobs::load(&store, programs.data.as_deref()),
             memory,
             snapshots: None,
@@ -477,6 +493,7 @@ impl VrikshApp {
             links: None,
             finding: HashMap::new(),
             extras: Default::default(),
+            free: Default::default(),
             trials: Default::default(),
             sender: finder,
             accounts: HashMap::new(),
@@ -714,7 +731,11 @@ impl VrikshApp {
                     self.versions.push((kind, version.clone()));
                     self.try_version(kind, &version);
                 }
-                News::WindowClosed(id) => _ = self.windows_open.remove(&id),
+                News::WindowClosed(id) => {
+                    self.windows_open.remove(&id);
+                    self.key_window_closed(&id);
+                }
+                News::Free(said) => self.free_said(said),
                 News::Got(kind, got) => self.got_program(kind, got),
                 News::Removed(id, deleted) => self.removed(&id, deleted),
                 News::Tried(id, event) => self.tried(&id, event),
@@ -740,6 +761,7 @@ impl VrikshApp {
                 News::Files(told) => self.told_files(told),
                 News::Copied(chat, said) => self.copied(chat, said),
                 News::Compared(job, run, found) => self.compared(job, run, found),
+                News::Git(project, answer) => self.git_says(&project, *answer),
                 News::Browse(wish) => self.browse(wish),
                 News::Browser(run, view) => self.browser_says(run, view),
                 News::Release(said, asked) => self.release_said(said, asked),
@@ -1018,10 +1040,15 @@ impl VrikshApp {
         let ctx = ui.ctx().clone();
         self.take_news(&ctx);
         self.try_waiting_notes(&ctx);
+        self.mark_free();
         self.pictures(&ctx);
         self.files_read(&ctx);
         self.follow_look(&ctx);
         self.glass.draw(ui);
+        if self.settings.is_none() && self.modal.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Backtick)) {
+            let shown = self.layout.beside() && self.beside.part == beside::Part::Terminal && self.browsing.big.is_none();
+            self.acts.push(if shown { Act::ShowSide(false) } else { Act::ShowPart(beside::Part::Terminal) });
+        }
         // Before anything else that Escape may do.
         if !self.voice.idle() && ctx.input(|i| i.key_pressed(Key::Escape)) && self.voice.cancel() {
             ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -1147,6 +1174,10 @@ impl VrikshApp {
                 ui.push_id(("propose", id), |ui| memory_page::propose(ui, *id, line, acts));
             }
         });
+        if let Some(name) = self.added.fitting(tab).filter(|_| tab.asks.is_empty()) {
+            notices::fitting_skill(&mut dock, &name, &mut tab.unwanted, acts);
+        }
+        at::choices(&mut dock, tab, &self.store.accounts.all());
         self.voice.words(&mut dock, id);
         composer::compose(&mut dock, tab, acts, &self.limits, &self.accounts, &mut self.voice);
         let h = dock.min_rect().height();

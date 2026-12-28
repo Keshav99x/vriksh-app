@@ -44,6 +44,11 @@ impl Tab {
         self.models.iter().filter(move |m| m.id != "default" || (!m.real.is_empty() && !named(&m.real)))
     }
 
+    /// Whether this model costs nothing.
+    pub fn is_free(&self, model: &Model) -> bool {
+        self.chat.agent == AgentKind::OpenCode && (vriksh_core::free::is_here(&model.id) || self.free.contains(&model.id))
+    }
+
     /// The effort that counts, if the model has any to choose from.
     pub fn effort_shown(&self) -> Option<&str> {
         let model = self.model().filter(|m| !m.efforts.is_empty())?;

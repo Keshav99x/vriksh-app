@@ -369,6 +369,9 @@ pub const MUCH: usize = 14_000;
 /// Text of the user's own in `project.md` goes along up to this length.
 const MOST_OWN: usize = 3_000;
 
+/// So many errors go along at the start of a conversation.
+const MOST_FAILED: usize = 12;
+
 /// What an agent gets once, in front of the first message of a conversation: the project, and all of `project.md` but
 /// the parts of other chats. `context.md` is only named here.
 pub fn opening(name: &str, primary: &str, others: &[&str], chat: i64) -> String {
@@ -399,7 +402,8 @@ pub(crate) fn rules(page: &str) -> String {
     ["instructions", "preferences", "limits"].map(|key| body(page, key)).join("\n")
 }
 
-/// All of the page, because an agent that knows only a part of it does the wrong thing.
+/// All of the page, because an agent that knows only a part of it does the wrong thing. Only of the errors the older
+/// ones are left out: they come when they fit a message.
 fn handed(pages: &Pages, chat: i64, name: &str) -> String {
     let page = &pages.project;
     let mut said = String::new();
@@ -411,7 +415,10 @@ fn handed(pages: &Pages, chat: i64, name: &str) -> String {
     }
     for section in SECTIONS[..FIRST_OF_CONTEXT].iter().filter(|s| s.key != "chats") {
         let text = body(page, section.key);
-        if !text.is_empty() {
+        let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with(OLDER)).collect();
+        if section.key == "failed" && lines.len() > MOST_FAILED {
+            said.push_str(&format!("\n{} (the newest {MOST_FAILED} of {}):\n{}", section.title, lines.len(), lines[..MOST_FAILED].join("\n")));
+        } else if !text.is_empty() {
             said.push_str(&format!("\n{}:\n{text}", section.title));
         }
     }
@@ -546,18 +553,35 @@ pub fn too_long(project: &Path, chat: i64) -> Option<TooLong> {
     (sent > MUCH).then_some(TooLong::Sent(sent * 2 / 7))
 }
 
-/// The parts of `context.md`, for choosing those that fit a task.
+/// So much of each file with older lines is looked at, in bytes. The newest are at its top.
+const MOST_OLDER: usize = 200_000;
+
+/// The older lines of a section, which went out of the pages.
+fn older(project: &Path, key: &str) -> Vec<String> {
+    let text = fs::read_to_string(project.join(folder_name(project)).join(format!("{key}-archive.md"))).unwrap_or_default();
+    text[..text.floor_char_boundary(MOST_OLDER)].lines().filter(|line| line.starts_with("- ") && !line.starts_with("- No longer: ")).map(str::to_owned).collect()
+}
+
+/// What an agent does not get at the start: the parts of `context.md`, older lines and older errors. For choosing those that fit a task.
 pub fn context_pieces(project: &Path) -> Vec<Piece> {
     let pages = Pages::to_tell(project).0;
     // What no longer holds would only mislead, and the log repeats what the user asked. The newest stand first in a list, and the last of equals is chosen.
-    SECTIONS[FIRST_OF_CONTEXT..].iter().filter(|s| s.key != "log").flat_map(|section| {
+    let errors: Vec<String> = body(&pages.project, "failed").lines().filter(|l| !l.starts_with(OLDER)).skip(MOST_FAILED).map(str::to_owned).collect();
+    let failed = SECTIONS.iter().find(|s| s.key == "failed").map_or("", |s| s.title);
+    let errors = errors.into_iter().rev().map(|text| Piece { place: failed.into(), text, weight: 1.0 });
+    let gone = SECTIONS.iter().filter(|s| s.key != "log" && KEPT.iter().any(|(key, _)| *key == s.key)).flat_map(|section| {
+        let weight = if section.key == "done" { 0.5 } else { 0.9 };
+        older(project, section.key).into_iter().rev().map(move |text| Piece { place: format!("{}, older", section.title), text, weight })
+    });
+    let now = SECTIONS[FIRST_OF_CONTEXT..].iter().filter(|s| s.key != "log").flat_map(|section| {
         let text = body(&pages.context, section.key);
         let mut parts = if section.key == "old" { relevant::split(&text) } else { text.lines().filter(|l| !l.starts_with(OLDER) && !l.starts_with("- No longer: ")).map(str::to_owned).collect() };
         if section.key != "old" {
             parts.reverse();
         }
         parts.into_iter().map(|text| Piece { place: section.title.into(), text, weight: if section.key == "done" { 0.6 } else { 1.0 } }).collect::<Vec<_>>()
-    }).collect()
+    });
+    gone.chain(errors).chain(now).collect()
 }
 
 /// The open tasks of a chat, to look for when a message says nearly nothing.
@@ -918,9 +942,11 @@ pub fn split_notes(reply: &str) -> (String, Option<Notes>) {
     let shown = if after.is_empty() { shown } else { format!("{shown}\n\n{after}") };
     let json = body[..end].trim();
     let json = if close != "```" { json.trim_start_matches("```json").trim_matches('`').trim() } else { json };
-    let Ok(value) = serde_json::from_str::<Value>(json) else { return (shown, None) };
+    let Some(value) = serde_json::from_str::<Value>(json).or_else(|_| serde_json::from_str(&mended(json))).ok().filter(Value::is_object) else { return (shown, None) };
+    // Agents sometimes give one text where a list was asked for.
     let list_in = |value: &Value, key: &str| -> Vec<String> {
-        let items = value[key].as_array().into_iter().flatten();
+        let one = std::slice::from_ref(&value[key]);
+        let items = value[key].as_array().map_or(one, Vec::as_slice).iter();
         items.filter_map(Value::as_str).map(one_line).filter(|item| !item.is_empty()).collect()
     };
     let list = |key: &str| list_in(&value, key);
@@ -962,6 +988,26 @@ pub fn split_notes(reply: &str) -> (String, Option<Notes>) {
     (shown, Some(notes))
 }
 
+/// What agents most often get wrong in JSON: words around it, a comma after the last item, and text with real line breaks.
+fn mended(json: &str) -> String {
+    let inside = json.find('{').zip(json.rfind('}')).filter(|(from, to)| from < to).map_or("", |(from, to)| &json[from..=to]);
+    let (mut out, mut quoted, mut escaped) = (String::with_capacity(inside.len()), false, false);
+    for c in inside.chars() {
+        if quoted {
+            quoted = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            out.push(if c.is_control() { ' ' } else { c });
+            continue;
+        }
+        if matches!(c, '}' | ']') && out.trim_end().ends_with(',') {
+            out.truncate(out.trim_end().len() - 1);
+        }
+        quoted = c == '"';
+        out.push(c);
+    }
+    out
+}
+
 /// Whether a whole reply has a notes block that cannot be read, so that nothing of it was saved.
 pub fn broken_notes(reply: &str) -> bool {
     notes_at(reply).is_some() && split_notes(reply).1.is_none()
@@ -971,7 +1017,12 @@ pub fn broken_notes(reply: &str) -> bool {
 fn read_facts(value: &Value) -> Vec<(String, String)> {
     let one = |name: &str, value: &str| Some((one_line(name), one_line(value))).filter(|(name, value)| !name.is_empty() && !value.is_empty());
     if let Some(all) = value.as_object() {
-        let text = |value: &Value| value.as_str().map_or_else(|| if value.is_number() { value.to_string() } else { String::new() }, str::to_owned);
+        let text = |value: &Value| match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(on) => if *on { "yes" } else { "no" }.to_owned(),
+            _ => String::new(),
+        };
         return all.iter().filter_map(|(name, value)| one(name, &text(value))).collect();
     }
     let lines = value.as_array().into_iter().flatten().filter_map(Value::as_str);
@@ -1065,6 +1116,7 @@ const LONGEST: usize = 220;
 /// The same in `project.md`. A longer line stands there shortened, and whole in `context.md`.
 const LONGEST_RULE: usize = 300;
 const LONGEST_FACT: usize = 200;
+const LONG_VALUE: usize = 12;
 const LONGEST_STATE: usize = 320;
 /// All key facts together, in bytes: about 1,000 tokens.
 const MOST_FACTS: usize = 3500;
@@ -1102,10 +1154,18 @@ fn put_facts(page: &mut String, facts: &[(String, String)]) -> (Vec<String>, Vec
     let now = body(page, "facts");
     let mut lines: Vec<String> = now.lines().map(str::to_owned).collect();
     let name_of = |line: &str| line.trim_start_matches("- ").split_once(": ").map(|(name, value)| (plain(name), value.trim().to_owned()));
+    // A long value, such as an address, under another name is the same fact again. A short one, such as a port, need not be.
+    let said = |lines: &[String], key: &str, value: &str| {
+        let known: Vec<_> = lines.iter().filter_map(|line| name_of(line)).collect();
+        match known.iter().find(|(name, _)| name == key) {
+            Some((_, now)) => now == value,
+            None => value.len() >= LONG_VALUE && known.iter().any(|(_, now)| now == value),
+        }
+    };
     for (name, value) in facts {
         let name = tidy(&name.replace(':', " "), 40);
         let (value, key) = (tidy(value, LONGEST_FACT), plain(&name));
-        if key.is_empty() || value.is_empty() || lines.iter().filter_map(|l| name_of(l)).any(|(_, known)| known == value) {
+        if key.is_empty() || value.is_empty() || said(&lines, &key, &value) {
             continue;
         }
         let line = format!("- {name}: {value}");
@@ -1270,8 +1330,10 @@ fn write_page(project: &Path, task: &Task, notes: &Notes, recipe_file: &mut Opti
         saved.parts.push(chat);
     }
     let made = find(&pages.project, "facts").is_none();
-    let (came, went, mut no_room) = put_facts(&mut pages.project, &notes.facts);
-    if !came.is_empty() {
+    let mut went: Vec<String> = notes.outdated.iter().filter_map(|start| take_line(&mut pages.project, "facts", start)).collect();
+    let (came, replaced, mut no_room) = put_facts(&mut pages.project, &notes.facts);
+    went.extend(replaced);
+    if !came.is_empty() || !went.is_empty() {
         aside.extend(went.iter().map(|line| format!("No longer: {}", line.trim_start_matches("- "))));
         saved.parts.push(Part { key: "facts".into(), chat: None, made, added: came, gone: went });
     }
@@ -1305,9 +1367,13 @@ fn write_page(project: &Path, task: &Task, notes: &Notes, recipe_file: &mut Opti
         let longest = if in_context(key) { LONGEST } else { LONGEST_RULE };
         let known: Vec<String> = body(pages.of(key), key).lines().map(plain).collect();
         let mut new: Vec<String> = Vec::new();
-        for item in items.iter().filter(|item| !item.trim().is_empty()).take(most) {
+        for (at, item) in items.iter().filter(|item| !item.trim().is_empty()).enumerate() {
             let short = tidy(item, longest);
             if known.contains(&plain(&short)) {
+                continue;
+            }
+            if at >= most {
+                aside.push(format!("Also: {short}"));
                 continue;
             }
             let whole = tidy(item, 4000);

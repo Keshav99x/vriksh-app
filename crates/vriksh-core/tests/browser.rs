@@ -17,7 +17,7 @@ use vriksh_core::browse::{Browser, Download, Hand, Level, Stage, Tab, User, View
 use vriksh_core::session::Jobs;
 
 const SHOP: &str = r#"<title>Shop</title><h1>Kittens</h1>
-<label>Name <input id=n></label>
+<label>Name <input id=n></label> <label>Colour <select><option value=r>Red<option value=b>Deep blue</select></label>
 <form onsubmit="event.preventDefault(); document.title='signed in'"><label>Password <input type=password name=p></label><button>Go</button></form>
 <button onclick="document.title='bought'">Buy now</button>
 <button onclick="document.querySelector('#m').textContent='more here'">Show more</button><p id=m></p>
@@ -178,6 +178,11 @@ fn the_real_browser_keeps_to_what_the_user_allowed() {
     t.run("type", json!({ "ref": name, "text": "Kim" }))
         .unwrap();
     assert_eq!(t.asked(), [""; 0]);
+
+    let list = t.reference("combobox \"Colour\"");
+    t.run("type", json!({ "ref": list, "text": "deep blue" })).unwrap();
+    assert!(t.run("read", json!({})).unwrap().contains("option \"Deep blue\" [selected]"));
+    assert!(t.run("type", json!({ "ref": list, "text": "Green" })).unwrap_err().contains("It has: Red, Deep blue"));
 
     // Only the user types a password, and nobody else reads it.
     let field = t.reference("textbox \"Password\"");

@@ -174,6 +174,8 @@ Steps that follow each other are one section, closed at first: "Running commands
 commands" with how many failed. Questions stay outside of it. A command is shown without the shell around it, and its
 details have all of it. Another agent that was asked keeps a card of its own, because its answer matters.
 
+While the agent works, an agent without a plan of its own shows its last six steps as short points at the end of the chat. They come from its steps, so they cost no tokens.
+
 ## project.md
 
 Notes go into labelled sections between hidden markers, and only sections with something in them are made. Text outside
@@ -221,6 +223,8 @@ that is outdated, and the new one takes its place. The user's own rules and wish
 the files, and only what differs goes along: new lines below the title of their section, and lines that no longer hold. Without a difference nothing
 is added. What the agent wrote itself is no news to it, and neither is the part of another chat. A line that only moved is not taken back, and
 neither is a page that is gone, as in another branch of Git. The lines count as known once the agent has answered.
+
+**After a break** of three hours a message such as "continue" says nothing that lines could be looked up with. So the open tasks of the chat and the project come along, if the agent was not told them before.
 
 **After an agent shortened its conversation**, its next message brings all of the opening again, also when Vriksh was closed in between. Claude Code
 (`compact_boundary`), Codex (`contextCompaction`), OpenCode and Grok Build each tell it in their own way. The command `/compact` counts too, because not every
@@ -318,6 +322,8 @@ The app offers each agent one tool, "ask another agent", over MCP.
   show in the same chat. A chat that may only look gets a helper that may only look.
   When the chat asks before files change and the helper does not, the question says so.
 - **Stop ends the helper too.**
+- **@ and the name** of an agent in a message calls that agent (`at.rs`). Only whole names count. The present agent is told to ask it, and the question is left out once, because
+  the user just named it. It still comes when that account has run out, or when the helper would change files more freely than the chat.
 - **No silent change of account.** At a limit the caller is told to leave the choice to the user. Once a Codex
   account has run out in a chat, calls to any Codex account need a yes again, also when set to automatic.
   The app forgets this when it is closed.
@@ -468,7 +474,8 @@ MCP servers and skills that the user adds once. `servers.rs`, `skills.rs` and `c
 - **One question for one use.** Vriksh's card has the server, the tool and the whole input. The agent's own question is left out for the server
   `vriksh` only, and for nothing else.
 - **"Allow in this chat"** counts for one tool, and ends with the chat, a change of agent, another command, another description or other inputs. For tools that run
-  code the card says what it means. Whether a tool runs code is seen by its words, so this is a help and no guarantee. **No checks** does not ask. While an agent plans, the tools are not there.
+  code the card says what it means. Whether a tool runs code is seen by its words, so this is a help and no guarantee. **No checks** does not ask. While an agent plans or may only look, it gets
+  only the tools of which the server says that they change nothing. That is only a claim, so each use is asked about, and the card says so.
 - **A server runs outside the sandbox of the agents**, with the rights of the user. The first run shows the whole command and asks. An exact version
   belongs in the command, so that a newer one is a new question. Later starts of `uvx` and `npx` are told not to load anything.
 - **Off in a new chat**, because the descriptions are part of every message. The page counts about three and a half letters for a token. New or changed tools lose their tick until the user looks.
@@ -478,6 +485,8 @@ MCP servers and skills that the user adds once. `servers.rs`, `skills.rs` and `c
 - **Ends with the chat and the app**, in the same job of Windows as the agents. A crash, or a start that takes too long, ends with a message.
 - **Blender:** `mcp-for-blender` 2.7.0, one in the whole app, with `DISABLE_TELEMETRY=true`. Another chat is told who has it. Tools that load or make things online are not
   ticked at first. If a Codex has a server for Blender in its own settings, it is left out in a chat with Vriksh's own. Its settings are never written.
+- **Servers from the settings of one agent** are listed and can be taken over (`skills/servers.rs`). Only the names of their keys are read, never the values, so the user types each key once. The settings of that agent stay as they are.
+- **A fitting skill** that is off in the chat is named in one line above the message box. That is decided on the PC, by the words of the message, and nothing is switched on by itself.
 - **An address** goes through the `curl` of Windows. Signing in to a server over the web is not offered.
 - **Skills** are copied, and a removed one is moved to `removed-skills`. **Plugins** are made for one kind of agent, so their names are only shown.
 
@@ -609,8 +618,11 @@ and goes with its main chat.
 
 ## Files that are added
 
-`office.rs` in the core takes the text out of Word, Excel, PowerPoint and e-books, and `tab/reading.rs` calls it in a process of its own. The message names the file and the copy of its text. Photos of iPhones
+`office.rs` in the core takes the text out of Word, Excel, PowerPoint, LibreOffice, RTF, notebooks and e-books, and `tab/reading.rs` calls it in a process of its own. The message names the file and the copy of its text. Photos of iPhones
 become JPEG. `heic-decoder` was chosen because it reads all kinds that were tried, also those with 10 bits.
+
+The files of Office from before 2007 are read in `office/older.rs`: `cfb` opens them, `calamine` reads the tables, and Word and PowerPoint are read by about a hundred lines each, because no
+small library in Rust does it. A drawing (SVG) is added as a file and as a picture. AVIF pictures are only named, because reading them would need a large library in C.
 
 ## Several agents on one job
 
@@ -632,6 +644,37 @@ become JPEG. `heic-decoder` was chosen because it reads all kinds that were trie
 `todo_list`, with one text of a few words for each point. The instructions ask for it only from three steps on. Points are
 drawn, and never sent back. With the next message the old list goes away.
 
+## Git beside the chat
+
+`git.rs` in the core and `app/git_view.rs`. Vriksh runs the Git of the PC, so its settings, hooks and sign-in count as everywhere else, and Vriksh never sees a password.
+
+- **Only what is ticked is saved,** and nothing is thrown away: there is no button that deletes changes. "Put aside" is a stash of Git with the new files too, and comes back with one click.
+- **Sending never overwrites.** When both sides have something new, the page says so, and the user or an agent joins them. A force push does not exist here.
+- **Files that look like they hold keys** are named before they are saved or sent. The user may go on, because the check can be wrong.
+- **It looks again** every few seconds while the page is open, and less often when Git takes long, because a large project keeps it busy.
+
+## The terminal
+
+`terminal.rs` and `app/terminal_page.rs`. Windows runs it (ConPTY), and `alacritty_terminal` keeps what is on the screen. Vriksh paints it.
+
+- **It belongs to the project** and not to the chat, so it goes on when a chat is closed. It ends with Vriksh, with all that was started in it.
+- **Agents do not see it.** Only "Give to the agent" puts its last lines into the draft, with keys hidden, and the user still has to send it.
+- **Several pasted lines** are shown first, because each line would run at once.
+
+## Free models
+
+`free.rs` in the core, and `ollama.rs` and `app/free_page.rs` in the app.
+
+- **Only through OpenCode.** The other agents use the models of their makers. Their programs could be led to other servers, but nobody promises that this goes on working.
+- **"Free" needs two signs:** OpenCode says that a model costs nothing, and its service is known for free models. A cost of 0 alone also stands beside models that a subscription pays for. Models of
+  Google get no mark, because the same key costs money once billing is on.
+- **The words about limits and data** are written by hand with the day they were checked, and each service has a link. No list of a third party decides what the user reads about their own data.
+- **Groq and Cerebras are left out.** An empty chat of OpenCode already sends about 8,000 tokens, which is all that Groq allows in a minute (measured on 28 December 2026). Cerebras only gives credits that end.
+- **The key** is typed in OpenCode's own window (`opencode auth login --provider`), so Vriksh never has it.
+- **Ollama is asked only while the page is open,** and only at 127.0.0.1. A model gets to OpenCode only after a click. Ollama gives a model little room by default, and OpenCode cannot ask for more. So
+  Vriksh makes a copy with a larger one, named `vriksh-…`, which shares the large files. The model of the user stays as it is.
+- **The provider is called `this-pc`** and not `ollama`, so that settings of the user's own stay as they are.
+
 ## Left for later
 
-A terminal, an editor and a Git view.
+An editor.

@@ -55,7 +55,12 @@ const SHAPES: [(&str, usize); 18] = [
     ("glpat-", 16), ("xoxb-", 16), ("xoxp-", 16), ("AIza", 20), ("AKIA", 16), ("hf_", 20), ("xai-", 20), ("eyJ", 24),
 ];
 
-fn found(text: &str, look: Look) -> Vec<Range<usize>> {
+/// Whether a text holds something that has the shape of a known key. Names such as "password" are normal in code and do not count.
+pub fn surely_holds_one(text: &str) -> bool {
+    !shaped(text).is_empty()
+}
+
+fn shaped(text: &str) -> Vec<Range<usize>> {
     let mut places = Vec::new();
     let mut from = 0;
     while let Some(at) = text[from..].find(KEY_HEAD).map(|at| from + at) {
@@ -75,6 +80,11 @@ fn found(text: &str, look: Look) -> Vec<Range<usize>> {
             }
         }
     }
+    places
+}
+
+fn found(text: &str, look: Look) -> Vec<Range<usize>> {
+    let mut places = shaped(text);
     // A long number in a text that speaks of checksums is one.
     let sums = ["sha", "hash", "checksum", "digest", "md5", "commit"].iter().any(|word| text.contains(word));
     let mut start = 0;

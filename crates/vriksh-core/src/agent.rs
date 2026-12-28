@@ -102,6 +102,8 @@ pub struct Launch {
     pub side: bool,
     /// Its version did not pass the trial, so it may read and talk, and change nothing. See `trial.rs`.
     pub only_talks: bool,
+    /// Models on this PC, which only OpenCode can use.
+    pub local: Vec<crate::free::Local>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

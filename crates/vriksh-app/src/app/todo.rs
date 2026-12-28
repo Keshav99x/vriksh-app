@@ -38,7 +38,9 @@ fn row(ui: &mut Ui, point: &Point, busy: bool, gone: bool) {
 }
 
 pub(super) fn show(ui: &mut Ui, tab: &Tab, acts: &mut Vec<Act>) {
-    let points = &tab.plan;
+    // Without a list of its own, one is made of what the agent does, for as long as it works.
+    let made = if tab.plan.is_empty() && tab.busy { crate::steps::as_points(&tab.messages[tab.turn_from().min(tab.messages.len())..]) } else { Vec::new() };
+    let points = if tab.plan.is_empty() { &made } else { &tab.plan };
     if points.is_empty() {
         return;
     }
@@ -48,7 +50,9 @@ pub(super) fn show(ui: &mut Ui, tab: &Tab, acts: &mut Vec<Act>) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 9.0;
         if !tab.plan_folded {
-            points.iter().take(MOST).for_each(|point| row(ui, point, tab.busy, point.status == Some(ToolStatus::Done)));
+            points.iter().take(MOST).for_each(|point| row(ui, point, tab.busy, made.is_empty() && point.status == Some(ToolStatus::Done)));
+        } else if let Some(last) = made.last() {
+            row(ui, last, tab.busy, false);
         } else if done == points.len() {
             row(ui, &Point { text: format!("All {done} points are done"), status: Some(ToolStatus::Done) }, false, false);
         } else if let Some(now) = points.iter().find(|p| p.status == Some(ToolStatus::Running)).or(points.iter().find(|p| p.status.is_none())) {
@@ -63,6 +67,7 @@ pub(super) fn show(ui: &mut Ui, tab: &Tab, acts: &mut Vec<Act>) {
             ui.add_space(WORDS - ui.spacing().button_padding.x);
             let words = match tab.plan_folded {
                 false => "Show less".to_owned(),
+                true if !made.is_empty() => "Show all".into(),
                 true if done == points.len() => "Show all".into(),
                 true => format!("Show all, {done} of {} done", points.len()),
             };

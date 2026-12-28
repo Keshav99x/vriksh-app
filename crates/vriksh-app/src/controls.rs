@@ -56,6 +56,7 @@ pub enum Icon {
     Reload,
     Bell,
     Load,
+    Leaf,
 }
 
 impl Icon {
@@ -83,6 +84,11 @@ impl Icon {
                 closed([(-5.5, 3.5), (-4.0, 1.0), (-4.0, -1.5), (-2.6, -4.6), (0.0, -5.8), (2.6, -4.6), (4.0, -1.5), (4.0, 1.0), (5.5, 3.5)].iter().map(|p| at(p.0, p.1)).collect()),
                 line(&[(-1.6, 6.0), (1.6, 6.0)]),
             ],
+            Self::Leaf => {
+                let edge = |out: f32| (0..=12).map(move |n| n as f32 / 12.0).map(move |t| (-4.5 + 10.0 * t + out * (t * std::f32::consts::PI).sin(), 4.5 - 10.0 * t + out * (t * std::f32::consts::PI).sin()));
+                let both: Vec<Pos2> = edge(-3.6).chain(edge(3.6).collect::<Vec<_>>().into_iter().rev()).map(|p| at(p.0, p.1)).collect();
+                vec![closed(both), line(&[(-6.5, 6.5), (1.5, -1.5)])]
+            }
             Self::Load => vec![line(&[(0.0, -6.0), (0.0, 2.5)]), line(&[(-3.2, -0.7), (0.0, 2.5), (3.2, -0.7)]), line(&[(-5.5, 3.0), (-5.5, 6.0), (5.5, 6.0), (5.5, 3.0)])],
             Self::Close => vec![line(&[(-4.5, -4.5), (4.5, 4.5)]), line(&[(-4.5, 4.5), (4.5, -4.5)])],
             Self::Minimise => vec![line(&[(-5.0, 0.0), (5.0, 0.0)])],
@@ -603,9 +609,20 @@ pub fn submenu(ui: &mut Ui, row: Row<'_>, value: &str, options: impl FnOnce(&mut
     self::options(ui, &r, options);
 }
 
+/// The same, and it stays open after a click inside, for a menu that stays too. What is picked must close it.
+pub fn submenu_to_use(ui: &mut Ui, row: Row<'_>, value: &str, options: impl FnOnce(&mut Ui)) {
+    let r = row.note(value).mark(Some(Icon::Right)).show(ui);
+    let config = egui::containers::menu::MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    more(ui, &r, egui::containers::menu::SubMenu::new().config(config), options);
+}
+
 /// More lines beside a button in a menu.
 pub fn options(ui: &mut Ui, r: &Response, options: impl FnOnce(&mut Ui)) {
-    egui::containers::menu::SubMenu::new().show(ui, r, |ui| {
+    more(ui, r, egui::containers::menu::SubMenu::new(), options);
+}
+
+fn more(ui: &mut Ui, r: &Response, menu: egui::containers::menu::SubMenu, options: impl FnOnce(&mut Ui)) {
+    menu.show(ui, r, |ui| {
         menu_look(ui);
         ui.set_min_width(210.0);
         use crate::look::OverlayScroll;

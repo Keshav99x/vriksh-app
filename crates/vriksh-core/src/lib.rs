@@ -12,6 +12,8 @@ pub mod codex;
 pub mod copies;
 pub mod earlier;
 pub mod everywhere;
+pub mod free;
+pub mod git;
 pub mod grok;
 pub mod images;
 pub mod link;

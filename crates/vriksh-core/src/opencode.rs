@@ -53,6 +53,9 @@ impl Maker for Own {
         if !launch.skills.is_empty() {
             config["skills"] = json!({ "paths": launch.skills.iter().map(Kept::root).collect::<Vec<_>>() });
         }
+        if !launch.local.is_empty() {
+            config["provider"] = crate::free::provider(&launch.local);
+        }
         command
             .arg("acp")
             .current_dir(&launch.project)

@@ -268,7 +268,7 @@ impl VrikshApp {
 }
 
 /// The form for a server that was found. The user still sees and saves it, and is asked before it runs.
-fn form(name: String, way: &Way) -> Form {
+pub(super) fn form(name: String, way: &Way) -> Form {
     let needed = way.needs.iter().filter(|n| n.required && !n.inside);
     Form {
         name,

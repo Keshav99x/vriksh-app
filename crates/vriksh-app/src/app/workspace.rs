@@ -360,7 +360,7 @@ impl VrikshApp {
         let open = self.layout.prefs.beside && !self.tabs.is_empty();
         let shown = look::moved(ui.ctx(), egui::Id::unique("beside"), open, 0.24);
         let shown = shown * shown * (3. - 2. * shown);
-        let page = self.browsing.big.is_some();
+        let page = self.browsing.big.is_some() || self.beside.part != beside::Part::Side;
         let paged = look::moved(ui.ctx(), egui::Id::unique("beside page"), page, 0.24);
         let room = (all.width() - beside::CHAT).max(0.);
         let wide = |own: f32, usual: f32, least: f32| {
@@ -534,6 +534,13 @@ impl VrikshApp {
                     });
                     if let Some(about) = finding.filter(|f| f.on).and_then(|f| f.summary.as_ref()) {
                         caption(ui, &format!("{} documents, {} passages", about.files, about.passages));
+                    }
+                    ui.separator();
+                    for (words, part) in [("Open Git", beside::Part::Git), ("Open the terminal", beside::Part::Terminal)] {
+                        if (part != beside::Part::Git || !tab.chat.project.is_empty()) && Row::new(words).show(ui).clicked() {
+                            acts.push(Act::ShowPart(part));
+                            ui.close();
+                        }
                     }
                     Self::browser_menu(ui, self.extras.busy(crate::extras::Extra::Browser), acts);
                     Self::tools_menu(ui, &self.added.switches(), &tab.on, !tab.chat.project.is_empty(), acts);

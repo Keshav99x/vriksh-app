@@ -91,6 +91,10 @@ fn every_line_leads_to_the_message_that_it_came_from() {
     let all = a.store.points(a.tabs[0].chat.id).unwrap();
     assert_eq!(all.iter().filter(|p| p.kind == PointKind::Decided).count(), 2, "nothing stands there twice");
     assert_eq!(all.iter().find(|p| p.line.contains("SQLite")).unwrap().message, proposal);
+    // The same line in other words takes its place, and is not lost.
+    turn(&mut h, "Do not use SQLite for the plants", "Then a file.", r#"{"chat":{"decisions":["Do not use SQLite for the plants"]}}"#);
+    assert_eq!(lines(&mut h, PointKind::Decided), ["Paint the gate blue", "Do not use SQLite for the plants"]);
+    turn(&mut h, "Use SQLite for the plants again", "Yes.", r#"{"chat":{"decisions":["Use SQLite for the plants"]}}"#);
     turn(&mut h, "Is the lamp in?", "The lamp is in.", r#"{"chat":{"done":["Add a small lamp"]}}"#);
     assert!(lines(&mut h, PointKind::Open).is_empty());
 

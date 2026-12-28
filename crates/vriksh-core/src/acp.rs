@@ -55,12 +55,12 @@ pub trait Maker: Default + Send + 'static {
         true
     }
 
-    /// Whether this is a tool of Vriksh itself, which needs no question.
     /// Whether it keeps a text for the agent alone out of what it shows.
     fn hides(&self) -> bool {
         false
     }
 
+    /// Whether this is a tool of Vriksh itself, which needs no question.
     fn is_own_tool(&self, _call: &Value) -> bool {
         false
     }
@@ -191,7 +191,7 @@ impl<M: Maker> Acp<M> {
             let Some(value) = self.wanted(id) else { continue };
             let offered = self.option(id).is_some_and(|option| {
                 option["currentValue"] != value.as_str()
-                    && array(&option["options"]).iter().any(|choice| choice["value"] == value.as_str())
+                    && offers(option).any(|choice| choice["value"] == value.as_str())
             });
             if offered {
                 let params = json!({ "sessionId": session, "configId": id, "value": value });
@@ -245,15 +245,9 @@ impl<M: Maker> Acp<M> {
         // Only the efforts of the chosen model are known.
         let efforts: Vec<String> = self
             .option(self.maker.effort())
-            .map(|effort| array(&effort["options"]).iter().map(|choice| text(choice, "value")).collect())
+            .map(|effort| offers(effort).map(|choice| text(choice, "value")).collect())
             .unwrap_or_default();
-        let models = array(&models["options"])
-            .iter()
-            // Models may come in groups, one for each provider.
-            .flat_map(|choice| match choice["options"].as_array() {
-                Some(group) => group.as_slice(),
-                None => std::slice::from_ref(choice),
-            })
+        let models = offers(models)
             .map(|choice| {
                 let chosen = choice["value"] == *current;
                 Model {
@@ -546,6 +540,14 @@ impl<M: Maker> Adapter for Acp<M> {
     fn outgoing(&mut self) -> Vec<String> {
         std::mem::take(&mut self.out)
     }
+}
+
+/// What there is to choose. It may come in groups, such as one for each provider of models.
+fn offers(option: &Value) -> impl Iterator<Item = &Value> {
+    array(&option["options"]).iter().flat_map(|choice| match choice["options"].as_array() {
+        Some(group) => group.as_slice(),
+        None => std::slice::from_ref(choice),
+    })
 }
 
 fn chosen(choices: &[Value], kind: &str) -> Value {

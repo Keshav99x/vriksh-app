@@ -94,6 +94,35 @@ fn steps_are_one_closed_section_that_opens() {
 }
 
 #[test]
+fn an_agent_without_a_list_shows_what_it_does_while_it_works() {
+    let data = tempfile::tempdir().unwrap();
+    let mut h = open(data.path());
+    let a = app(&mut h);
+    a.tabs[0].sent(&a.store, "Make the button blue".into());
+    tell(&mut h, step(0, "Read a file", "src/button.rs", ToolStatus::Done));
+    assert!(h.query_by_label("Show less").is_none(), "one thing needs no list");
+    tell(&mut h, step(1, "Read a file", "src/look.rs", ToolStatus::Done));
+    tell(&mut h, step(2, "Change a file", "src/button.rs\n- red\n+ blue", ToolStatus::Done));
+    tell(&mut h, step(3, "Run a command", "cargo test", ToolStatus::Running));
+    for point in ["Read files in 2 steps", "Changed button.rs", "Running cargo test"] {
+        h.get_by_label(point);
+    }
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}live-list.png")).unwrap();
+    }
+    click(&mut h, "Show less");
+    assert!(h.query_by_label("Changed button.rs").is_none() && h.query_by_label("Running cargo test").is_some());
+    click(&mut h, "Show all");
+    // Its own list is better, and nothing of this is left when it is done.
+    tell(&mut h, Event::Plan(vec![Point { text: "Paint it".into(), status: None }]));
+    assert!(h.query_by_label("Changed button.rs").is_none() && h.query_by_label("Paint it").is_some());
+    tell(&mut h, Event::Plan(Vec::new()));
+    h.get_by_label("Changed button.rs");
+    tell(&mut h, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() });
+    assert!(h.query_by_label("Changed button.rs").is_none());
+}
+
+#[test]
 fn what_was_saved_opens_and_is_taken_back() {
     let data = tempfile::tempdir().unwrap();
     let mut h = open(data.path());

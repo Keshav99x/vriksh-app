@@ -27,8 +27,12 @@ fn end(path: &Path) -> String {
     path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
 }
 
-/// Whether it is a photo in a format that agents and this window cannot show.
+/// Whether it is a picture in a format that agents and this window cannot show.
 pub fn is_photo(path: &Path) -> bool {
+    is_heic(path) || matches!(end(path).as_str(), "tif" | "tiff" | "bmp" | "ico")
+}
+
+fn is_heic(path: &Path) -> bool {
     matches!(end(path).as_str(), "heic" | "heif" | "hif")
 }
 
@@ -123,10 +127,10 @@ fn free(folder: &Path, name: &str, end: &str) -> PathBuf {
 /// What the reader process does: a photo becomes a JPEG, a diagram or a picture of a reply a PNG, and a document its text. Returns its exit code.
 pub fn read_one(from: &Path, to: &Path) -> i32 {
     let kind = end(from);
-    let picture = matches!(kind.as_str(), rich::DARK | rich::LIGHT | rich::ANY | "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg");
+    let picture = matches!(kind.as_str(), rich::DARK | rich::LIGHT | rich::ANY | "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "tif" | "tiff" | "bmp" | "ico");
     let made = catch_unwind(|| match picture {
         true => rich::read_picture(from),
-        false if is_photo(from) => photo(from),
+        false if is_heic(from) => photo(from),
         false => vriksh_core::search::text_of(from).map(String::into_bytes),
     });
     let made = made.unwrap_or_else(|_| Err("It is damaged or of an unusual kind.".into()));

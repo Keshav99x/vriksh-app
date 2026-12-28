@@ -10,6 +10,7 @@ pub enum Section {
     Look,
     Background,
     Agents,
+    Free,
     Memory,
     Files,
     Tools,
@@ -20,7 +21,7 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 10] = [Self::Look, Self::Background, Self::Agents, Self::Memory, Self::Files, Self::Tools, Self::Extras, Self::Dictation, Self::Browser, Self::About];
+    pub const ALL: [Self; 11] = [Self::Look, Self::Background, Self::Agents, Self::Free, Self::Memory, Self::Files, Self::Tools, Self::Extras, Self::Dictation, Self::Browser, Self::About];
 
     /// Its name in the list, the title of its page, and what the page is for.
     pub fn words(self) -> (&'static str, &'static str, &'static str) {
@@ -28,6 +29,7 @@ impl Section {
             Self::Look => ("Look", "Look of the window", "How Vriksh looks on your screen."),
             Self::Background => ("Background", "While you do something else", "What Vriksh does when you are not looking at it."),
             Self::Agents => ("Agents", "Agents and accounts", "Who can work for you, and which account each of them uses."),
+            Self::Free => ("Free models", "Models that cost nothing", "Work without a subscription: with free models on the internet, or with a model on your own PC."),
             Self::Memory => ("Memory", "Memory of all projects", "What agents know about you and your other projects."),
             Self::Files => ("Files", "File changes", "See what an agent changed in your project, and undo it."),
             Self::Tools => ("Tools", "Tools for all agents", "Add a tool once, and every agent can use it."),
@@ -43,6 +45,7 @@ impl Section {
             Self::Look => Icon::Contrast,
             Self::Background => Icon::Bell,
             Self::Agents => Icon::Person,
+            Self::Free => Icon::Leaf,
             Self::Memory => Icon::Book,
             Self::Files => Icon::Folder,
             Self::Tools => Icon::Blocks,
@@ -102,6 +105,7 @@ impl VrikshApp {
     pub(super) fn open_settings(&mut self, section: Section) {
         match section {
             Section::Agents => self.look_up_accounts(),
+            Section::Free => self.open_free(),
             Section::Memory => self.open_memory(),
             Section::Tools => self.open_tools(),
             _ => {}
@@ -198,6 +202,7 @@ impl VrikshApp {
             Section::Look => self.look_part(ui),
             Section::Background => self.background_part(ui),
             Section::Agents => self.agents_part(ui),
+            Section::Free => self.free_part(ui),
             Section::Memory => self.memory_part(ui),
             Section::Files => self.files_part(ui),
             Section::Tools => self.tools_part(ui),

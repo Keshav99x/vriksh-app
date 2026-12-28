@@ -38,6 +38,20 @@ impl Job {
         }
     }
 
+    /// Holds a program that runs already, with everything that it starts from now on.
+    pub fn around(pid: u32) -> io::Result<Job> {
+        let job = Job::new()?;
+        unsafe {
+            let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if h.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let h = OwnedHandle::from_raw_handle(h);
+            check(AssignProcessToJobObject(job.0.as_raw_handle(), h.as_raw_handle()))?;
+        }
+        Ok(job)
+    }
+
     /// Ends everything in the job at once.
     pub fn end(&self) -> io::Result<()> {
         unsafe { check(TerminateJobObject(self.0.as_raw_handle(), 1)) }

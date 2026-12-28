@@ -45,7 +45,17 @@ struct Press {
     top: f32,
 }
 
+/// What the panel shows when it is not the browser.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Part {
+    #[default]
+    Side,
+    Git,
+    Terminal,
+}
+
 pub(super) struct Beside {
+    pub part: Part,
     /// Where the messages of the chat and of its side chat are, and which part of the window shows them.
     pub marks: Vec<(usize, Rect)>,
     pub over: Rect,
@@ -66,6 +76,7 @@ impl Beside {
     pub fn new(ctx: &egui::Context) -> Self {
         ctx.add_plugin(Selected::default());
         Self {
+            part: Part::Side,
             marks: Vec::new(),
             over: Rect::NOTHING,
             side_marks: Vec::new(),
@@ -182,10 +193,19 @@ impl VrikshApp {
             return;
         }
         self.show_browser(false);
+        self.beside.part = Part::Side;
         self.layout.open_beside(on);
         self.persist();
         if on {
             self.focus_side();
+        }
+    }
+
+    /// The Git of the project or a terminal, in the panel.
+    pub(super) fn show_part(&mut self, part: Part) {
+        self.show_side(true);
+        if part != Part::Side && self.main().is_some() {
+            (self.beside.part, self.beside.focus) = (part, None);
         }
     }
 
@@ -205,6 +225,7 @@ impl VrikshApp {
         // The first page of a chat opens the panel. After that it is the user's choice.
         let Some(chat) = self.main() else { return };
         if self.browsing.pages.get(&chat).is_some_and(|page| !page.url().is_empty()) && self.beside.seen_pages.insert(chat) && !self.layout.beside() {
+            self.beside.part = Part::Side;
             self.layout.open_beside(true);
             self.persist();
         }
@@ -311,21 +332,20 @@ impl VrikshApp {
         let head = Rect::from_min_size(area.min + vec2(8., 4.), vec2(area.width() - 14., HEIGHT + 4.));
         let mut row = ui.new_child(egui::UiBuilder::new().id_salt("panel head").max_rect(head).layout(Layout::left_to_right(Align::Center)));
         row.spacing_mut().item_spacing.x = 4.;
-        for (words, browser) in [("Side chat", false), ("Browser", true)] {
-            if browser && !page {
+        let git = self.tabs.get(self.active).is_some_and(|tab| !tab.chat.project.is_empty());
+        if self.beside.part == Part::Git && !git {
+            self.beside.part = Part::Side;
+        }
+        let part = self.beside.part;
+        for (words, shows, there) in [("Side chat", Some(Part::Side), true), ("Git", Some(Part::Git), git), ("Terminal", Some(Part::Terminal), true), ("Browser", None, page)] {
+            if !there {
                 continue;
             }
-            let chosen = large == browser;
+            let chosen = if large { shows.is_none() } else { shows == Some(part) };
             let text = RichText::new(words).color(if chosen { ink() } else { dim() });
-            // With nothing to switch to, it is only a title.
-            if !page {
-                row.add_space(controls::PAD);
-                row.add(Label::new(text).selectable(false));
-                continue;
-            }
             let button = if chosen { Button::new(text).fill(look::chosen()) } else { quiet(text) };
             if row.add(button).clicked() && !chosen {
-                self.acts.push(Act::ShowBrowser(browser));
+                self.acts.push(shows.map_or(Act::ShowBrowser(true), Act::ShowPart));
             }
         }
         row.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -333,7 +353,7 @@ impl VrikshApp {
                 self.acts.push(Act::ShowSide(false));
             }
             let started = self.sides.get(&main).is_some_and(Tab::started);
-            if !large && started && icon(ui, Icon::Plus, "New side chat").clicked() {
+            if !large && part == Part::Side && started && icon(ui, Icon::Plus, "New side chat").clicked() {
                 self.acts.push(Act::NewSide);
             }
         });
@@ -342,7 +362,11 @@ impl VrikshApp {
             if large {
                 self.browsing.large(ui, main, &mut self.acts);
             } else {
-                self.side_chat(ui, main);
+                match part {
+                    Part::Side => self.side_chat(ui, main),
+                    Part::Git => self.git_page(ui),
+                    Part::Terminal => self.terminal_page(ui),
+                }
             }
         });
     }

@@ -86,6 +86,11 @@ pub(super) fn add_file(tab: &mut Tab, programs: &Programs, path: &Path, ctx: &eg
         return tab.add_photo(programs, path, move || ctx.request_repaint());
     }
     let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    // A drawing is a text that an agent can change, and also something to look at.
+    if ext == "svg" {
+        let ctx = ctx.clone();
+        tab.add_photo(programs, path, move || ctx.request_repaint());
+    }
     if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
         // Non-image documents are shared by reference, never as image bytes.
         return tab.add_document(programs, path, move || ctx.request_repaint());

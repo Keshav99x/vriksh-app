@@ -19,6 +19,7 @@ fn launch(mode: &str) -> Launch {
         link: None,
         side: false,
         only_talks: false,
+        local: Vec::new(),
     }
 }
 
@@ -415,6 +416,20 @@ fn opencode_chooses_the_model_before_its_effort_and_both_before_the_prompt() {
     assert_eq!(turn["method"], "session/prompt");
     assert_eq!(turn["params"]["prompt"][0]["text"], "Read project.md");
     assert_eq!(turn["params"]["prompt"][1]["text"], "hello");
+}
+
+#[test]
+fn opencode_chooses_a_model_that_is_listed_in_a_group() {
+    let grouped = json!({ "id": "model", "currentValue": "x/a", "options": [
+        { "group": "x", "name": "X", "options": [{ "value": "x/a", "name": "A" }] }, { "group": "y", "name": "Y", "options": [{ "value": "y/b", "name": "B" }] },
+    ] });
+    let mut opencode = OpenCode::new(Launch { settings: Settings { model: Some("y/b".into()), effort: None, mode: "ask".into() }, ..launch("ask") });
+    opencode.start();
+    hear(&mut opencode, json!({ "id": 1, "result": {} }));
+    said(&mut opencode);
+    hear(&mut opencode, json!({ "id": 2, "result": { "sessionId": "s", "configOptions": [grouped] } }));
+    let model = &said(&mut opencode)[0];
+    assert_eq!((&model["method"], &model["params"]["value"]), (&json!("session/set_config_option"), &json!("y/b")));
 }
 
 #[test]
@@ -912,4 +927,19 @@ fn an_agent_that_may_only_talk_has_no_tools_to_write() {
     assert_eq!(serde_json::from_str::<Value>(&config).unwrap()["permission"]["edit"], "deny");
     assert!(claude.only_talks() && codex.only_talks() && OpenCode::new(talks("ask")).only_talks() && Grok::new(talks("ask")).only_talks());
     assert!(!Grok::new(launch("ask")).only_talks());
+}
+
+#[test]
+fn opencode_gets_the_models_of_this_pc_only_when_there_are_some() {
+    let config = |local: Vec<vriksh_core::free::Local>| -> Value {
+        let command = OpenCode::new(Launch { local, ..launch("ask") }).command();
+        let given = command.get_envs().find(|(name, _)| *name == "OPENCODE_CONFIG_CONTENT").and_then(|(_, value)| value).unwrap();
+        serde_json::from_str(given.to_str().unwrap()).unwrap()
+    };
+    assert!(config(Vec::new()).get("provider").is_none());
+    let with = config(vec![vriksh_core::free::Local { name: "someone/garden:9b".into(), room: 32_768 }]);
+    let here = &with["provider"]["this-pc"];
+    assert_eq!(here["options"]["baseURL"], "http://127.0.0.1:11434/v1");
+    assert_eq!(here["models"]["vriksh-someone-garden:9b"]["limit"]["context"], 32_768);
+    assert_eq!(with["permission"]["edit"], "ask", "the rules stay");
 }

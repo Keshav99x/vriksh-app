@@ -21,7 +21,47 @@ const EMPTY: &str = " the and for you your are was were this that these those wi
     please let lets let's talk make made does did done doing get got give want need now new use used using one some more \
     continue carry going next yes okay sure thanks thank fix start proceed ahead work works working thing things ";
 
-/// The words that count, in small letters and without the s of a plural. The name of a file stays whole.
+/// A word without its ending, so that "deploy" also finds "deployed" and "exports". It need not be a real word.
+fn stem(word: &str) -> &str {
+    if word.len() <= 3 || !word.is_ascii() {
+        return word;
+    }
+    let word = word.trim_end_matches('s');
+    let cut = ["ment", "ing", "ed"].iter().find_map(|end| word.strip_suffix(end).filter(|rest| rest.len() > 3));
+    let short = cut.unwrap_or(word).trim_end_matches('e');
+    let bytes = short.as_bytes();
+    // "stopped" is "stop".
+    let double = cut.is_some() && bytes.len() > 3 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] && !matches!(bytes[bytes.len() - 1], b'l' | b's' | b'z');
+    if double { &short[..short.len() - 1] } else { short }
+}
+
+/// Whether a line says that something is not to be. The words for that say nothing about what it is about.
+fn denies(line: &str) -> bool {
+    line.to_lowercase().replace('\u{2019}', "'").split(|c: char| !(c.is_alphanumeric() || c == '\'')).any(|word| matches!(word, "not" | "no" | "never" | "without" | "none" | "cannot") || word.ends_with("n't"))
+}
+
+/// How a new line stands to one that is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Likeness {
+    Other,
+    /// Nearly the same words, but not the same: the new one says it otherwise, or now says something else.
+    Near,
+    Same,
+}
+
+pub fn likeness(new: &str, old: &str) -> Likeness {
+    let (a, b): (HashSet<String>, HashSet<String>) = (words(new).into_iter().collect(), words(old).into_iter().collect());
+    let share = |line: &HashSet<String>| a.intersection(&b).count() as f64 / line.len().max(1) as f64;
+    if share(&a) < 0.8 || share(&b) < 0.8 {
+        Likeness::Other
+    } else if a == b && denies(new) == denies(old) {
+        Likeness::Same
+    } else {
+        Likeness::Near
+    }
+}
+
+/// The words that count, in small letters and without the ending of a plural or a verb. The name of a file stays whole.
 fn words(text: &str) -> Vec<String> {
     let text = text.to_lowercase();
     let mut all = Vec::new();
@@ -33,7 +73,7 @@ fn words(text: &str) -> Vec<String> {
         }
         for part in inside {
             if (part.chars().count() > 2 || part.chars().all(|c| c.is_ascii_digit())) && !EMPTY.contains(&format!(" {part} ")) {
-                all.push(if part.len() > 3 { part.trim_end_matches('s') } else { part }.to_owned());
+                all.push(stem(part).to_owned());
             }
         }
     }
@@ -50,6 +90,16 @@ pub fn alike(line: &str, text: &str) -> f64 {
     let line: HashSet<String> = words(line).into_iter().collect();
     let text: HashSet<String> = words(text).into_iter().collect();
     if line.is_empty() { 0.0 } else { line.intersection(&text).count() as f64 / line.len() as f64 }
+}
+
+/// How well a skill fits a message, or nothing if it may not. One wrong hint costs more trust than ten right ones earn, so
+/// a word of its name has to be there, and one more of what it is for.
+pub fn fits(name: &str, about: &str, message: &str) -> Option<usize> {
+    let set = |text: &str| words(text).into_iter().collect::<HashSet<_>>();
+    let (name, asked) = (set(&name.replace('-', " ")), set(message));
+    let all: HashSet<String> = set(about).union(&name).cloned().collect();
+    let shared = all.intersection(&asked).count();
+    (shared > 1 && name.intersection(&asked).next().is_some()).then_some(shared)
 }
 
 /// Cuts a long text where a heading begins, and at the end of a line where there is none. Each part says under which heading it stood.
@@ -79,6 +129,18 @@ pub fn split(text: &str) -> Vec<String> {
     }
     close(&mut now);
     parts
+}
+
+/// The same, but only those that share two words with the message, or the name of a file.
+pub fn pick_sure(pieces: &[Piece], message: &str, most: usize) -> Vec<usize> {
+    let asked: HashSet<String> = words(message).into_iter().collect();
+    let sure = |piece: &Piece| {
+        let shared: HashSet<String> = words(&piece.text).into_iter().filter(|word| asked.contains(word)).collect();
+        shared.iter().any(|word| word.contains('.') || word.contains('/')) || shared.iter().filter(|word| !word.chars().all(|c| c.is_ascii_digit())).count() > 1
+    };
+    let places: Vec<usize> = (0..pieces.len()).filter(|at| sure(&pieces[*at])).collect();
+    let some: Vec<Piece> = places.iter().map(|at| pieces[*at].clone()).collect();
+    pick(&some, message, most).into_iter().map(|at| places[at]).collect()
 }
 
 /// The places of the parts that fit the message best, in the order in which they stand. Together they are not longer than `most`.
@@ -127,6 +189,15 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_is_only_named_when_it_surely_fits() {
+        let pdf = ("pdf-forms", "Fills in forms in PDF files. Use it when the user asks to complete a form.");
+        assert!(fits(pdf.0, pdf.1, "Please fill in the form in application.pdf").is_some());
+        assert!(fits(pdf.0, pdf.1, "Rename these files").is_none());
+        assert!(fits(pdf.0, pdf.1, "What is a pdf?").is_none());
+        assert!(fits("small-reports", "Writes short reports", "Make the small button blue").is_none());
+    }
+
+    #[test]
     fn the_parts_that_a_message_is_about_come_and_the_others_do_not() {
         let answer = "# Checklist\nThe agent must know the goal.\n\n### Layer 1\nAlways sent.\n\n### Layer 2\nSent by relevance.\n\n### Layer 3\nThe whole history.\n\n# Marketing\nPost a video on YouTube and X in 3 weeks.";
         let pieces: Vec<Piece> = split(answer).iter().map(|text| piece(text)).collect();
@@ -142,6 +213,34 @@ mod tests {
         assert_eq!(pick(&pieces, "why does handover.rs cut the page", 60), [30]);
         assert!(pick(&pieces, "page button", 200).iter().map(|at| pieces[*at].text.len()).sum::<usize>() <= 200);
         assert!(is_vague("continue") && is_vague("yes go ahead") && !is_vague("make the timer red"));
+    }
+
+    #[test]
+    fn a_word_is_found_in_its_other_forms() {
+        for (one, other) in [("deploy", "deployed"), ("exports", "exporting"), ("stopped", "stop"), ("change", "changing"), ("install", "installing"), ("theme", "themes"), ("render", "rendering"), ("deployment", "deploys")] {
+            assert_eq!(stem(one), stem(other));
+        }
+        for (one, other) in [("string", "stream"), ("speed", "special"), ("red", "ring"), ("class", "clean")] {
+            assert_ne!(stem(one), stem(other));
+        }
+    }
+
+    #[test]
+    fn a_line_that_now_says_something_else_is_not_the_same() {
+        assert_eq!(likeness("Use blue for the buttons", "Use blue for the button"), Likeness::Same);
+        assert_eq!(likeness("Do not use blue for the buttons", "Use blue for the buttons"), Likeness::Near);
+        assert_eq!(likeness("Timer colour in the header of the exam page is blue", "Timer colour in the header of the exam page is red"), Likeness::Near);
+        assert_eq!(likeness("Use Rust", "Write tests for the parser"), Likeness::Other);
+    }
+
+    /// What goes along with a later message has to be sure to fit.
+    #[test]
+    fn with_a_later_message_only_what_surely_fits_comes() {
+        let mut pieces: Vec<Piece> = (0..30).map(|n| piece(&format!("The page number {n} has a button"))).collect();
+        pieces.push(piece("The export is zipped by pack.rs"));
+        assert_eq!(pick_sure(&pieces, "why is the zipped export so large?", 900), [30]);
+        assert!(pick_sure(&pieces, "make the export faster", 900).is_empty() && pick_sure(&pieces, "continue", 900).is_empty());
+        assert_eq!(pick_sure(&pieces, "look at pack.rs", 900), [30], "a file is sure");
     }
 
     #[test]

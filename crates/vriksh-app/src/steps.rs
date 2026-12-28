@@ -2,9 +2,11 @@
 
 use crate::tab::Shown;
 use std::collections::BTreeSet;
-use vriksh_core::agent::{first_line, ToolStatus};
+use vriksh_core::agent::{first_line, Point, ToolStatus};
 
 const COMMAND: &str = "Run a command";
+/// The older ones stand in the chat above.
+const MOST_POINTS: usize = 6;
 
 /// Whether a step with this title is one that changes a file.
 pub(crate) fn changes_files(title: &str) -> bool {
@@ -63,6 +65,53 @@ pub(crate) fn summary(steps: &[Shown]) -> (String, usize) {
         first.make_ascii_uppercase();
     }
     (said, failed)
+}
+
+/// What an agent without a list of its own has done in this turn, in a few points: steps of one kind after each other are one.
+pub(crate) fn as_points(turn: &[Shown]) -> Vec<Point> {
+    let kind = |title: &str| if changes_files(title) { "Changed" } else if title == COMMAND { "Ran" } else if title == "Read a file" { "Read" } else { "" };
+    let mut groups: Vec<Vec<&Shown>> = Vec::new();
+    for shown in turn.iter().filter(|m| m.is_step()) {
+        let title = |m: &Shown| m.text.lines().next().unwrap_or_default().to_owned();
+        let (now, before) = (title(shown), groups.last().and_then(|group| group.last()).map(|m| title(m)));
+        let same = before.is_some_and(|before| if kind(&now).is_empty() { now == before } else { kind(&now) == kind(&before) });
+        match groups.last_mut().filter(|_| same) {
+            Some(group) => group.push(shown),
+            None => groups.push(vec![shown]),
+        }
+    }
+    if groups.len() < 2 {
+        return Vec::new();
+    }
+    let from = groups.len().saturating_sub(MOST_POINTS);
+    let point = |group: &Vec<&Shown>| {
+        let last = group[group.len() - 1];
+        let (title, about) = parts(last);
+        let did = kind(title);
+        let name = about.rsplit(['/', '\\']).next().unwrap_or_default();
+        let running = group.iter().any(|m| m.status == Some(ToolStatus::Running));
+        let failed = group.iter().filter(|m| m.status == Some(ToolStatus::Failed)).count();
+        let mut text = match (did, group.len()) {
+            ("Ran", 1) if running => format!("Running {}", first_line(&about, 70)),
+            ("Ran", many) if running => format!("Running {}, command {many}", first_line(&about, 70)),
+            ("Changed", _) if running => format!("Changing {name}"),
+            ("Read", _) if running => format!("Reading {name}"),
+            ("", 1) if about.is_empty() => title.to_owned(),
+            ("", 1) => format!("{title}: {}", first_line(&about, 70)),
+            ("", many) => format!("{title}, {many} times"),
+            ("Ran", 1) => format!("Ran {}", first_line(&about, 70)),
+            ("Ran", many) => format!("Ran {many} commands"),
+            // One step can change several files, and then says so in its title.
+            (_, 1) if title.ends_with(" files") => title.replacen("Change ", "Changed ", 1),
+            (_, 1) => format!("{did} {name}"),
+            (_, many) => format!("{did} files in {many} steps"),
+        };
+        if failed > 0 {
+            text.push_str(&format!(", {failed} failed"));
+        }
+        Point { text, status: Some(if running { ToolStatus::Running } else { ToolStatus::Done }) }
+    };
+    groups[from..].iter().map(point).collect()
 }
 
 /// The command itself, without the shell that runs it. What cannot be read for sure stays as it is.

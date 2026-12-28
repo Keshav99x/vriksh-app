@@ -108,6 +108,11 @@ impl Tool {
         })
     }
 
+    /// Whether a chat may use it that must not change anything. Only the server can say that, so the user is asked too.
+    fn may_look(&self) -> bool {
+        self.only_reads && !self.runs_code()
+    }
+
     /// Whether it may run code or commands. This goes by its words alone, so it can miss one.
     pub fn runs_code(&self) -> bool {
         const WORDS: [&str; 15] =
@@ -159,6 +164,13 @@ impl Server {
     /// Whether agents can get it.
     pub fn is_ready(&self) -> bool {
         self.is_agreed() && !self.tools.is_empty()
+    }
+
+    /// The same server with only the tools that a chat may use in which nothing is changed.
+    #[must_use]
+    pub fn only_reading(mut self) -> Self {
+        self.off.extend(self.tools.iter().filter(|t| !t.may_look()).map(|t| t.name.clone()));
+        self
     }
 
     pub fn is_on(&self, tool: &str) -> bool {
@@ -471,13 +483,18 @@ impl Runner {
         let Some(known) = server.tools.iter().find(|t| t.name == tool).filter(|_| server.is_ready() && server.is_on(tool)) else {
             return Err("The user does not offer this tool any more.".into());
         };
-        if user.level == Level::Look {
-            return Err("Tools of added servers are not used in this mode.".into());
+        let looks = user.level == Level::Look;
+        if looks && !known.may_look() {
+            return Err("In this mode only tools of added servers are used that change nothing.".into());
         }
         self.free_for(chat, server, user)?;
         let allowed: Allowed = (chat, server.id, server.whole(), known.clone());
         if user.level != Level::Free && !lock(&self.state).allowed.contains(&allowed) {
-            match (user.ask)(question(server, known, given, user.agent, user.warning)) {
+            let mut warning = user.warning.to_owned();
+            if looks {
+                warning.push_str("\nThis chat may only look. The server says that this tool changes nothing, but Vriksh cannot check that.");
+            }
+            match (user.ask)(question(server, known, given, user.agent, warning.trim())) {
                 Answer::Allow => {}
                 Answer::AllowForChat => lock(&self.state).allowed.push(allowed),
                 _ => return Err("The user said no to this. Do not try it in another way.".into()),

@@ -209,6 +209,30 @@ fn until_done(store: &Store, tab: &mut Tab, programs: &Programs, tell: &Tell, ne
 }
 
 #[test]
+fn what_no_agent_has_answered_is_told_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab, programs, tell, news) = with_agent(folder.path());
+    tab.draft = "one".into();
+    assert!(tab.send(&store, &programs, &tell));
+    until_done(&store, &mut tab, &programs, &tell, &news);
+    let first = tab.messages.iter().position(|m| m.role == Role::Agent).unwrap();
+    tab.like(&store, first, true);
+    // The agent ends before it has said anything, as at a limit.
+    tab.draft = "two".into();
+    assert!(tab.send(&store, &programs, &tell));
+    tab.apply(&store, Event::Exited { stderr: "a limit".into(), code: Some(1) });
+    assert!(!tab.busy && !tab.messages[first].told);
+    tab.draft = "three".into();
+    assert!(tab.send(&store, &programs, &tell));
+    let said = until_done(&store, &mut tab, &programs, &tell, &news);
+    assert!(said.contains("The user liked"), "{said}");
+    assert!(tab.messages[first].told);
+    tab.draft = "four".into();
+    assert!(tab.send(&store, &programs, &tell));
+    assert!(!until_done(&store, &mut tab, &programs, &tell, &news).contains("The user liked"));
+}
+
+#[test]
 fn likes_are_told_once_with_the_next_message_and_can_be_taken_back() {
     let folder = tempfile::tempdir().unwrap();
     let (store, mut tab, programs, tell, news) = with_agent(folder.path());
@@ -830,6 +854,47 @@ fn an_open_chat_learns_a_decision_of_another_one_once() {
     other.undo_saved(&store, at);
     let said = say(&mut tab, "Five");
     assert!(said.contains("No longer holds:\n- Use PostgreSQL]"), "{said}");
+}
+
+#[test]
+fn a_line_of_the_memory_that_fits_comes_once_with_a_later_message() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab, programs, tell, news) = with_agent(folder.path());
+    let say = |tab: &mut Tab, words: &str| {
+        tab.draft = words.into();
+        assert!(tab.send(&store, &programs, &tell));
+        until_done(&store, tab, &programs, &tell, &news)
+    };
+    let mut other = second_chat(&store, folder.path());
+    turn(&store, &mut other, "Go", r#"{"why": "learned", "how": ["The export is zipped by pack.rs", "The menu reads flowers.json"]}"#, || {});
+    assert!(!say(&mut tab, "Hello there").contains("zipped"));
+    let said = say(&mut tab, "Why is the zipped export so large?");
+    assert!(said.contains("[How it works now] - The export is zipped by pack.rs") && !said.contains("flowers.json"), "{said}");
+    assert!(!say(&mut tab, "And why is the zipped export slow?").contains("[How it works now]"), "it knows it");
+    assert!(say(&mut tab, "Which menu has flowers.json?").contains("The menu reads flowers.json"));
+    // What it wrote itself is no news to it.
+    turn(&store, &mut tab, "Go", r#"{"why": "learned", "how": ["The timer lives in clock.rs"]}"#, || {});
+    assert!(!say(&mut tab, "Show the timer of clock.rs").contains("[How it works now]"));
+}
+
+#[test]
+fn going_on_after_a_break_brings_what_is_open() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab, programs, tell, news) = with_agent(folder.path());
+    let say = |tab: &mut Tab, words: &str| {
+        tab.draft = words.into();
+        assert!(tab.send(&store, &programs, &tell));
+        until_done(&store, tab, &programs, &tell, &news)
+    };
+    say(&mut tab, "Hello there");
+    turn(&store, &mut tab, "Go", r#"{"why": "decision", "decisions": ["The gate is green"], "chat": {"todo": ["Paint the gate"]}}"#, || {});
+    assert!(!say(&mut tab, "continue").contains("Paint the gate"), "it has just said so");
+    let hours_ago = |tab: &mut Tab, hours: i64| tab.messages.iter_mut().for_each(|m| m.at -= hours * 3600);
+    hours_ago(&mut tab, 5);
+    let said = say(&mut tab, "continue");
+    assert!(said.contains("Still open from this chat") && said.contains("- To do: Paint the gate") && !said.contains("<!--"), "{said}");
+    hours_ago(&mut tab, 5);
+    assert!(!say(&mut tab, "Why is the sky so blue today?").contains("Still open"), "it is about something else");
 }
 
 #[test]

@@ -6,6 +6,7 @@ use crate::install::{self, Source};
 use crate::keys::Keys;
 use vriksh_core::accounts::Account;
 use vriksh_core::agent::{use_account, AgentKind};
+use vriksh_core::registry::Way;
 use vriksh_core::{grok, skills::{self, Theirs}};
 use std::ffi::OsStr;
 use std::os::windows::process::CommandExt;
@@ -82,6 +83,10 @@ pub struct Programs {
     pub only_talks: Vec<AgentKind>,
     /// Whether an unknown version is tried. Tests say so when they are about that.
     pub tries: bool,
+    /// Where Ollama answers. Tests have none, or a stand-in.
+    pub ollama: String,
+    /// The models of this PC that the user gave to OpenCode.
+    pub local: Vec<vriksh_core::free::Local>,
     /// The folder of the Windows user, to see what the agents have by their own settings. Tests name their own.
     pub user: Option<PathBuf>,
 }
@@ -198,6 +203,8 @@ impl Programs {
             short_style: false,
             only_talks: Vec::new(),
             tries: true,
+            ollama: vriksh_core::free::OLLAMA.into(),
+            local: Vec::new(),
             // Trying things out must not touch the real one either.
             memory: Some(std::env::var_os("VRIKSH_DATA").map_or(home, PathBuf::from).join(vriksh_core::everywhere::FOLDER)).filter(|folder| folder.is_absolute()),
         }
@@ -236,6 +243,15 @@ impl Programs {
     /// Where the skills are kept that the user added for all agents.
     pub fn skills(&self) -> Option<PathBuf> {
         self.data.as_ref().map(|data| data.join("tools").join("skills"))
+    }
+
+    /// The servers in the settings of an agent, for adding them for all agents.
+    pub fn servers_of(&self, account: &Account) -> Vec<(String, Way)> {
+        let own = account.folder.as_ref().and_then(|folder| Some(self.data.as_ref()?.join(folder)));
+        match &self.user {
+            Some(user) if account.folder.is_none() || own.is_some() => skills::servers::servers(account.kind, user, own.as_deref()),
+            _ => Vec::new(),
+        }
     }
 
     /// What an agent has by its own settings, by name only.
@@ -303,6 +319,17 @@ impl Cli {
     pub fn sign_in(&self) -> std::io::Result<Child> {
         let asks: &[&str] = if self.kind == AgentKind::Grok { &["login"] } else { &["auth", "login"] };
         self.command(asks, self.own_window()).spawn()
+    }
+
+    /// OpenCode asks for the key of this service in a window of its own. Vriksh never sees it.
+    pub fn add_key(&self, service: &str) -> std::io::Result<Child> {
+        self.command(&["auth", "login", "--provider", service], self.own_window()).spawn()
+    }
+
+    /// The models that OpenCode offers, with what they cost. It asks no model.
+    pub fn models(&self) -> Option<Vec<vriksh_core::free::Listed>> {
+        let out = self.command(&["models", "--verbose"], CREATE_NO_WINDOW).stdin(std::process::Stdio::null()).output().ok()?;
+        out.status.success().then(|| vriksh_core::free::listed(&String::from_utf8_lossy(&out.stdout)))
     }
 
     /// Whether the agent's own program says that somebody is signed in, and as whom. It uses no limits.

@@ -1,6 +1,7 @@
 //! What the next agent of a chat is told of what came before.
 
 use super::*;
+use std::collections::HashSet;
 use vriksh_core::relevant::{self, Piece};
 
 impl Tab {
@@ -48,6 +49,8 @@ impl Tab {
         };
         if self.needs_rules() || lacks {
             parts.push(self.fitting(&turns, text));
+        } else {
+            parts.push(self.fitting_later(text));
         }
         if lacks {
             parts.push(match since {
@@ -169,6 +172,37 @@ impl Tab {
         format!("Earlier parts that fit this request. Newer words of the user count more:\n{}", lines.join("\n"))
     }
 
+    /// The few lines of the memory beyond `project.md` that surely fit a later message, unless this agent knows them.
+    fn fitting_later(&self, now: &str) -> String {
+        if self.chat.project.is_empty() {
+            return String::new();
+        }
+        if relevant::is_vague(now) {
+            return self.open_after_a_break();
+        }
+        let mut pieces = memory::context_pieces(Path::new(&self.chat.project));
+        // What was saved from this chat its agent wrote itself.
+        let own: HashSet<&str> = self.messages.iter().filter_map(|m| m.page.as_ref()).flat_map(|page| &page.parts).flat_map(|part| &part.added).map(|line| line.trim()).collect();
+        pieces.retain(|piece| !own.contains(piece.text.trim()) && !self.known.contains(&*hide(&piece.text)));
+        let lines: Vec<String> = relevant::pick_sure(&pieces, now, MOST_LATER).iter().map(|at| format!("[{}] {}", pieces[*at].place, hide(&pieces[*at].text))).collect();
+        if lines.is_empty() { String::new() } else { format!("[Vriksh: from the project's memory, because it may fit. The user's words and the files count more.\n{}]", lines.join("\n")) }
+    }
+
+    /// "Go on", hours or days later: the user may no longer know with what, and the agent has a long chat to look through.
+    fn open_after_a_break(&self) -> String {
+        let last = self.messages.iter().rev().map(|m| m.at).find(|at| *at > 0).unwrap_or(0);
+        if last == 0 || now_seconds() - last < BREAK {
+            return String::new();
+        }
+        let open = memory::open_tasks(Path::new(&self.chat.project), self.chat.id);
+        let mut size = 0;
+        let lines: Vec<&str> = open.lines().map(memory::readable).filter(|line| !self.known.contains(*line)).take_while(|line| {
+            size += line.len() + 1;
+            size <= MOST_LATER
+        }).collect();
+        if lines.is_empty() { String::new() } else { format!("[Vriksh: the user was away for a while. Still open from this chat, by the project's memory. Say in one line where you go on:\n{}]", hide(&lines.join("\n"))) }
+    }
+
     /// Each request with the end of its reply. With all that was said and done if it was cut off and nobody finished it since.
     pub(super) fn turns(&self, messages: &[Shown], now: &str) -> Vec<Turn> {
         let mut turns = self.turns_in(messages, now, self.left_out);
@@ -249,6 +283,10 @@ const MOST_STEPS: usize = 60;
 const MOST_LISTED: usize = 40;
 /// All that is chosen because it fits, in bytes: about 1,000 tokens.
 const MOST_FITTING: usize = 3500;
+/// So long without a message, in seconds, is a break.
+const BREAK: i64 = 3 * 3600;
+/// The same for each later message: about 200 tokens.
+const MOST_LATER: usize = 700;
 
 /// Several agents in a row may have reached their limits. What the last one finished is not told in all its steps.
 fn only_the_last_is_open(turns: &mut [Turn]) {

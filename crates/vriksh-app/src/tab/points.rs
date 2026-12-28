@@ -3,7 +3,7 @@
 
 use super::*;
 use vriksh_core::points::PointKind;
-use vriksh_core::relevant::alike;
+use vriksh_core::relevant::{alike, likeness, Likeness};
 
 /// How much of a line must stand in a message for it to be where the line came from.
 const FITS: f64 = 0.5;
@@ -30,13 +30,18 @@ impl Tab {
             .chain(refused.into_iter().flatten().map(|line| (PointKind::Refused, line)))
             .chain(open.into_iter().flatten().map(|line| (PointKind::Open, line)));
         for (kind, line) in all {
-            let same = |other: &str| alike(line, other) >= SAME && alike(other, line) >= SAME;
-            if known.iter().any(|p| p.kind == kind && same(&p.line)) {
+            if known.iter().any(|p| p.kind == kind && likeness(line, &p.line) == Likeness::Same) {
                 continue;
             }
             // A line that nobody said in so many words could be made up.
             let Some(message) = self.said_in(line) else { continue };
             if self.keep(store.add_point(self.chat.id, kind, line, message)).is_some() {
+                // What is said anew in nearly the same words takes the place of the old. What came with these notes stands beside it.
+                let (old, rest): (Vec<_>, Vec<_>) = known.into_iter().partition(|p| p.id != 0 && p.kind == kind && likeness(line, &p.line) == Likeness::Near);
+                known = rest;
+                for point in old {
+                    self.keep(store.drop_point(point.id));
+                }
                 known.push(vriksh_core::points::Point { id: 0, kind, line: line.clone(), message });
             }
         }

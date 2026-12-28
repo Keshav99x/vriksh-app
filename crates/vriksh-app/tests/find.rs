@@ -367,4 +367,17 @@ fn an_added_document_brings_its_text_and_a_photo_becomes_a_picture() {
     assert_eq!(picture.dimensions(), (320, 240));
     let [red, blue] = [(20, 20), (300, 20)].map(|(x, y)| picture.get_pixel(x, y).0);
     assert!(red[0] > 180 && red[2] < 90 && blue[2] > 160 && blue[0] < 90, "{red:?} {blue:?}");
+
+    // Scans and old pictures come the same way, and a drawing is there as a text, too.
+    let scan = elsewhere.join("scan.tif");
+    image::RgbImage::from_pixel(40, 30, image::Rgb([250, 0, 0])).save(&scan).unwrap();
+    let drawing = elsewhere.join("logo.svg");
+    std::fs::write(&drawing, r#"<svg xmlns="http://www.w3.org/2000/svg" width="50" height="20"><rect width="50" height="20" fill="blue"/></svg>"#).unwrap();
+    for (file, count, size) in [(&scan, 2, (40, 30)), (&drawing, 3, (50, 20))] {
+        drop_in(&mut h, file);
+        wait_for(&mut h, "the picture", |a| a.tabs[0].reading.is_empty());
+        let added = app(&mut h).tabs[0].images.clone();
+        assert_eq!((added.len(), image::image_dimensions(&added[count - 1]).unwrap()), (count, size), "{}", file.display());
+    }
+    assert!(app(&mut h).tabs[0].draft.trim_end().ends_with("logo.svg\""));
 }

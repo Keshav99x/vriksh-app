@@ -186,6 +186,7 @@ impl VrikshApp {
             Act::LeaveOut(id, on) => self.leave_out(&id, on),
             Act::AskRemove(id) => self.ask_remove(&id),
             Act::ShowSide(on) => self.show_side(on),
+            Act::ShowPart(part) => self.show_part(part),
             Act::Side(act) => self.act_beside(*act, ctx),
             Act::AskBeside(question) => self.ask_beside(question),
             Act::NewSide => self.new_side(),

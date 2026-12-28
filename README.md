@@ -9,7 +9,7 @@ the official command-line programs with your own sign-ins.
 
 ## Get it
 
-You need Windows 10 or 11 (64-bit) and an account for at least one of the agents. OpenCode also has free models without an account.
+You need Windows 10 or 11 (64-bit) and an account for at least one of the agents. OpenCode also has free models without an account, and can use a model on your own PC.
 
 1. Download **Vriksh-Setup.exe** from the [newest release](https://github.com/Keshav99x/vriksh-app/releases/latest) and open it. It needs no administrator. If you want no installation, take
    **Vriksh.zip**, unpack it where it can stay, such as `C:\`, and open `Vriksh.exe` in the folder.
@@ -63,11 +63,11 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
 - What an agent may do without asking is shown below the message box. Claude Code, OpenCode and Grok Build begin by asking before they change a file.
   Codex begins with **Edit freely**: it changes files in the project without asking, and asks before it goes outside it or online. With **Ask first** it asks before that too.
 - Use **+** for files or slash commands. Pictures are saved in `pasted-images` in the chat's working folder. Other files are added to the draft by path.
-- Add Word, Excel, PowerPoint, PDF and e-book files, and photos of an iPhone. Vriksh gives the agent their text, or a picture that it can open.
+- Add Word, Excel, PowerPoint, LibreOffice, RTF, PDF, notebook and e-book files, also those of Office from before 2007, and photos of an iPhone, scans (TIFF) and drawings (SVG). Vriksh gives the agent their text, or a picture that it can open.
 - Formulas and Mermaid diagrams in replies are drawn. A picture from the internet loads only when you click it.
 - **Settings > Look** has a light and a dark window, the size of everything (also **Ctrl** and **+** or **-**), and other letters.
 - Right-click a chat and choose **Save as a file** for a page that opens in any browser, or for Markdown.
-- The microphone transcribes locally with Whisper, and shows the first words while you speak. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats discards unfinished dictation.
+- The microphone transcribes locally with Whisper, and shows the first words while you speak. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats while you speak discards the recording. What is already being written down still goes to its own chat.
 - Press the middle mouse button in a chat and move the pointer up or down to scroll. The farther, the faster.
 - Point at a chat on the left for its full name and the day it was last used.
 - Stop ends the agent and everything it started. The next message carries on the same chat.
@@ -76,11 +76,15 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
   word means. Select a part of an answer and press **Ask about this**. The side chat only reads, and never disturbs the main one.
 - Give one job to **several agents** (press **+**, then **Several agents on one job**). Up to four work side by side, each in its own copy of the project. **Compare** shows what each changed, and you choose
   file by file what comes into your project. You can undo it. Each agent uses its own limits, so four agents use about four times as much.
+- **Git** and a **terminal** stand beside the chat, behind the bubble in the title bar or in the **•••** menu. In Git you see what changed since the last save, tick files, write one sentence, and save or send them.
+  **Put aside** clears the project for a moment and loses nothing. The terminal works in the folder of the project, and **Give to the agent** puts what it shows into your draft. **Ctrl+`** opens it.
+- **Settings > Free models** shows which services have free models, their limits, and whether they learn from what you send. It also gets a model for your own PC with [Ollama](https://ollama.com), and says
+  which one fits your graphics card. Free models work through OpenCode and have the word **Free** beside them.
 - Below each reply you see which files the agent changed. Click for the list and for the lines that came and went, and press **Undo** for one file or for all
   of them. **Put back** takes an undo back. The notes in `project.md` about these files go and come with them. It works for 30 days, without Git, and not for files above 10 MB, files that hold keys or what Git ignores.
   **Settings > Files** turns it off.
-- In a long task the agent keeps a to-do list, and you see in the chat what is done and what is left.
-- Agents can ask each other for help. You are asked each time, or you set a chat to automatic.
+- In a long task the agent keeps a to-do list, and you see in the chat what is done and what is left. Without a list you see its last steps.
+- Agents can ask each other for help. You are asked each time, or you set a chat to automatic. Write **@** and pick an agent to call it yourself.
 - Like or dislike a reply, and the agent learns it with your next message. How a liked result was made is saved as a recipe.
 - Point at your own message to copy it, or to change it and send it again.
 - Turn on **Search in this project** in the title bar’s **•••** menu, and agents can search its PDFs, long texts and code on
@@ -91,14 +95,14 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
   Chrome of this PC with a profile of its own. Vriksh asks before it gets Playwright, and Node.js if you have none.
 - Private notes such as `project.md` and `context.md` stay out of the Git repository of a project by themselves.
 - Add MCP servers and skills once for all agents in **Settings > Tools**, and switch them on for a chat or a project. Vriksh shows the whole
-  command before a server runs for the first time, asks before each use, and keeps keys in the Credential Manager of Windows. **Add Blender** has the steps for Blender.
+  command before a server runs for the first time, asks before each use, and keeps keys in the Credential Manager of Windows. Servers that you set up in one agent before can be taken over for all. **Add Blender** has the steps for Blender.
 - **Find a server** looks in the official list of MCP servers, and **Find skills** loads the skills of Anthropic, OpenAI or another place at GitHub, also those inside a plugin. You see what each one
   holds and does before you add it. At servers that want it you sign in with your own browser.
 - The program of an agent in a new version is tried against a stand-in on your PC first. If it does not ask before it changes a file, you can only chat with it, unless you say otherwise.
 - `project.md` in each project is kept up to date when something is worth saving, in labelled sections, and each new agent gets all
   of it but the parts of other chats. `context.md` holds the rest, and an agent gets what fits your message.
 - Change the agent in the middle of a chat, and the new one gets your first and last messages, the newest answer, the open tasks,
-  the changed files and what failed. It can look up the rest. **Hands over about … tokens** shows its size, and a click shows all of it.
+  the changed files and what failed. It can look up the rest. After a break, "continue" is enough: the open tasks come along. **Hands over about … tokens** shows its size, and a click shows all of it.
   You can change it there for this one time.
 - **An agent that comes back** to a chat goes on with its own conversation and gets only what is new, if that uses fewer tokens than a new start.
 - **Decisions and open points** (right click on a chat) lists what was decided, refused and left open, and leads to the message. Agents can also look into the other chats of the same project.
@@ -113,6 +117,10 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
   Any chat can use `recall` to look up those notes when you refer to an earlier conversation.
 
 ![The files that an agent changed](docs/screenshots/files-changed.png)
+
+![Git beside the chat](docs/screenshots/git.png)
+
+![Free models, and models on your own PC](docs/screenshots/free-models.png)
 
 ![The limits and the tokens of a chat](docs/screenshots/usage-box.png)
 

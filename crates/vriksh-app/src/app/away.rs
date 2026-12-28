@@ -162,6 +162,9 @@ impl VrikshApp {
     /// Opens the chat with its question, also when it is beside another one or was closed.
     fn go_to(&mut self, id: i64) {
         let main = self.sides.iter().find(|(_, side)| side.chat.id == id).map(|(main, _)| *main);
+        if main.is_some() {
+            self.beside.part = beside::Part::Side;
+        }
         if main.is_some() && !self.layout.beside() {
             self.layout.open_beside(true);
             self.persist();

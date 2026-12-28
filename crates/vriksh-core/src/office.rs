@@ -1,6 +1,6 @@
-//! Reads the text of Word, Excel, PowerPoint and e-book files.
+//! Reads the text of Word, Excel, PowerPoint, LibreOffice, RTF, notebook and e-book files.
 //!
-//! All of them are zip files with XML inside. A file from somewhere else can be damaged, or made to fill the memory, so
+//! Most of them are zip files with XML inside. The others are read in `older.rs`. A file from somewhere else can be damaged, or made to fill the memory, so
 //! everything has a limit, and Vriksh reads them only in a process of its own.
 
 use quick_xml::events::{BytesStart, Event};
@@ -9,7 +9,11 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-pub const ENDS: [&str; 7] = ["docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "epub"];
+mod older;
+
+pub const ENDS: [&str; 21] = [
+    "docx", "docm", "dotx", "xlsx", "xlsm", "xltx", "pptx", "pptm", "ppsx", "potx", "epub", "doc", "xls", "xlsb", "ppt", "pps", "odt", "ods", "odp", "rtf", "ipynb",
+];
 /// The most that one part inside may have, and the most text that comes out, in bytes.
 const LONGEST_PART: u64 = 200 << 20;
 const LONGEST_TEXT: usize = 20 << 20;
@@ -26,9 +30,10 @@ pub struct Part {
 /// What the parts of such a file are called.
 pub fn unit(name: &str) -> &'static str {
     match end(name).as_str() {
-        "xlsx" | "xlsm" => "sheet",
-        "pptx" | "pptm" => "slide",
+        "xlsx" | "xlsm" | "xltx" | "xls" | "xlsb" | "ods" => "sheet",
+        "pptx" | "pptm" | "ppsx" | "potx" | "ppt" | "pps" | "odp" => "slide",
         "epub" => "chapter",
+        "ipynb" => "cell",
         _ => "paragraph",
     }
 }
@@ -43,15 +48,23 @@ fn end(name: &str) -> String {
 
 /// The text of a file, by its parts.
 pub fn read(name: &str, bytes: &[u8]) -> Result<Vec<Part>, String> {
-    if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
-        return Err("It is locked with a password, or of the kind that Office made before 2007.".into());
-    }
-    let mut file = Zipped::open(bytes)?;
-    let parts = match unit(name) {
-        "sheet" => sheets(&mut file),
-        "slide" => slides(&mut file),
-        "chapter" => chapters(&mut file),
-        _ => word(&mut file),
+    let parts = match (unit(name), end(name).as_str()) {
+        ("cell", _) => older::notebook(bytes),
+        _ if older::is_old(bytes) => older::old(bytes),
+        // Many programs call such a file .doc.
+        ("paragraph", _) if bytes.starts_with(b"{\\rtf") => older::rich_text(bytes),
+        (_, "xlsb") => older::tables::<calamine::Xlsb<_>>(bytes),
+        (_, "ods") => older::tables::<calamine::Ods<_>>(bytes),
+        (unit, kind) => {
+            let mut file = Zipped::open(bytes)?;
+            match unit {
+                _ if matches!(kind, "odt" | "odp") => older::open_document(&mut file, unit == "slide"),
+                "sheet" => sheets(&mut file),
+                "slide" => slides(&mut file),
+                "chapter" => chapters(&mut file),
+                _ => word(&mut file),
+            }
+        }
     }?;
     if parts.iter().all(|part| part.text.trim().is_empty()) {
         return Err("There is no text in it.".into());
@@ -562,7 +575,7 @@ mod tests {
     #[test]
     fn a_file_that_is_damaged_or_locked_says_so() {
         assert!(read("a.docx", b"nothing").unwrap_err().contains("damaged"));
-        assert!(read("a.docx", &[0xd0, 0xcf, 0x11, 0xe0, 1, 2]).unwrap_err().contains("password"));
+        assert!(read("a.docx", &[0xd0, 0xcf, 0x11, 0xe0, 1, 2]).unwrap_err().contains("damaged"));
         assert!(read("a.docx", &made(&[("other.xml", "<a/>")])).unwrap_err().contains("missing"));
         assert!(read("a.docx", &made(&[("word/document.xml", "<w:document><w:p/></w:document>")])).unwrap_err().contains("no text"));
         // Cut off in the middle, it gives what is there or an error, and never ends the program.

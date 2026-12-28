@@ -22,6 +22,9 @@ Vriksh runs on your PC. It has no server of its own, no account, no advertising 
 | Downloads of a new version, an agent, the extra tools, dictation or skills | GitHub, Anthropic, npm, Node.js, Python's store (PyPI) or Hugging Face | Only after you click |
 | The question which version of an agent is the newest | The maker of the agent, or the store where it publishes | Only after you click **Look for a newer one** |
 | The words you search for in the list of servers | The official list of MCP servers, registry.modelcontextprotocol.io | Only after you click **Search** |
+| The saves of your project, and its branches | The place where you keep it, such as GitHub | Only after you click **Send** or **Get** in Git |
+| Your messages to a free model | The service that you picked. **Settings > Free models** says which ones learn from it | When you send a message |
+| The name of a model for your own PC | Ollama, which loads it from ollama.com | Only after you click |
 | Your sign-in at an added server | That server, and the place where it lets you sign in | When you sign in, and when an agent uses it |
 | The address of a picture that is named in a reply | The website where the picture is | Only after you click **Load picture** |
 | What a website or an added tool gets | That website or tool | When an agent uses the browser, or a tool that you switched on |

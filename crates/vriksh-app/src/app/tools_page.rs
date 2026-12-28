@@ -150,7 +150,38 @@ impl VrikshApp {
                 *wish = Some(Wish::AddBlender);
             }
         });
+        self.their_servers(ui, wish);
         self.their_part(ui, "MCP servers", |theirs| &theirs.servers);
+    }
+
+    /// Servers from the settings of the agents that can be added here with a click.
+    fn their_servers(&self, ui: &mut Ui, wish: &mut Option<Wish>) {
+        let new: Vec<_> = self.added.their_servers.iter().enumerate().filter(|(_, theirs)| {
+            // What the user had to fill in is different there.
+            let begins = theirs.way.command.split('<').next().unwrap_or_default();
+            !self.added.servers.iter().any(|s| s.command().starts_with(begins))
+        }).collect();
+        if new.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.label(RichText::new("Use for all agents").strong());
+        words(ui, "One agent has these by itself. Take one over, and every agent can use it. You see the command first, and nothing runs yet. Vriksh does not copy the values of keys, so you type them again.", dim());
+        for (at, theirs) in new {
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let button = ui.button("Take over");
+                    ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("Take over {}", theirs.name)));
+                    if button.clicked() {
+                        *wish = Some(Wish::TakeOver(at));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new(&theirs.name).strong());
+                        controls::cut(ui, RichText::new(format!("{}   {}", theirs.from.join(", "), servers::visible(&theirs.way.command))).color(dim()));
+                    });
+                });
+            });
+        }
     }
 
     /// One line about how a server is doing.
@@ -221,7 +252,7 @@ impl VrikshApp {
             switches.show(ui, &server_item(server.id), &server.name, acts);
             ui.separator();
             ui.label(RichText::new(format!("Tools: about {} tokens in each message", server.total())).strong());
-            words(ui, "Agents get only the ticked ones. Each use asks you first, unless you allow a tool for the chat or work without checks.", dim());
+            words(ui, "Agents get only the ticked ones. Each use asks you first, unless you allow a tool for the chat or work without checks. A chat that may only look gets those that only read.", dim());
             for tool in &server.tools {
                 ui.push_id(&tool.name, |ui| {
                     let mut on = server.is_on(&tool.name);

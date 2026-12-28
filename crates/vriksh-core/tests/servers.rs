@@ -127,8 +127,14 @@ fn each_call_asks_until_it_is_allowed_for_the_chat() {
     assert!(desk.call(1, &server, "look", json!({}), Level::Ask).unwrap_err().contains("said no"));
     let asked = desk.asked.borrow().len();
     desk.call(1, &server, "look", json!({}), Level::Free).unwrap();
-    assert!(desk.call(1, &server, "look", json!({}), Level::Look).is_err());
     assert_eq!(desk.asked.borrow().len(), asked);
+    assert!(desk.call(1, &server, "execute_code", json!({ "code": "1" }), Level::Look).unwrap_err().contains("change nothing"));
+    assert_eq!(desk.asked.borrow().len(), asked);
+    let mut quiet = server.clone();
+    quiet.id = 9;
+    *desk.answer.borrow_mut() = Answer::Allow;
+    desk.call(1, &quiet, "look", json!({}), Level::Look).unwrap();
+    assert!(desk.asked.borrow().last().unwrap().2.contains("Vriksh cannot check that"));
 }
 
 #[test]
@@ -240,7 +246,7 @@ fn web(answers: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}/mcp", listener.local_addr().unwrap().port());
     let heads = std::thread::spawn(move || {
-        let (mut heads, mut ended) = (Vec::new(), true);
+        let (mut heads, mut ended, mut lost) = (Vec::new(), true, true);
         for _ in 0..answers {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -271,6 +277,7 @@ fn web(answers: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
                 "tools/call" if message["params"]["arguments"]["text"] == "away" => "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
                 "tools/call" if message["params"]["arguments"]["text"] == "in" => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
                 "tools/call" if message["params"]["arguments"]["text"] == "late" && std::mem::take(&mut ended) => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                "tools/call" if message["params"]["arguments"]["text"] == "again" && std::mem::take(&mut lost) => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
                 "tools/call" => json(answer(json!({ "content": [{ "type": "text", "text": message["params"]["arguments"]["text"] }] }))),
                 _ => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
             };
@@ -284,9 +291,9 @@ fn web(answers: usize) -> (String, std::thread::JoinHandle<Vec<String>>) {
 #[test]
 fn a_server_at_an_address_works_the_same() {
     let desk = desk();
-    let (url, heads) = web(11);
+    let (url, heads) = web(15);
     let mut server = Server::new("web", read_how(&url).unwrap());
-    (server.id, server.keys) = (2, vec!["FAKE_KEY".into()]);
+    (server.id, server.keys, server.plain) = (2, vec!["FAKE_KEY".into()], vec![("X-Mode".into(), "safe".into())]);
     server.agree();
     server.look_again(desk.runner.test(&server, secrets(), &|| false).unwrap());
     let odd = "a \"b\" \\n ü\nline";
@@ -296,7 +303,11 @@ fn a_server_at_an_address_works_the_same() {
     assert!(desk.say(1, &server, "in").unwrap_err().contains("wants a sign-in"));
     desk.renews.set(true);
     assert!(desk.say(1, &server, "late").unwrap().text.contains("late"), "a sign-in that has ended is renewed once");
+    assert!(desk.say(1, &server, "again").unwrap().text.contains("again"), "a connection that was forgotten is made anew");
     let heads = heads.join().unwrap();
+    assert!(heads.iter().all(|h| h.contains("X-Mode: safe")), "{heads:?}");
+    // The new connection begins without the old name.
+    assert!(!heads[12].contains("Mcp-Session-Id") && heads[14].contains("Mcp-Session-Id: s1"), "{heads:?}");
     assert!(heads.iter().all(|h| h.contains(&format!("FAKE_KEY: {KEY}"))) && heads[1].contains("Mcp-Session-Id: s1"), "{heads:?}");
     let error = desk.say(3, &server, "x").unwrap_err();
     assert!(error.contains("could not be reached") && !error.contains(KEY), "{error}");

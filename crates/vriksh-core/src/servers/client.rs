@@ -6,7 +6,7 @@ type Waiting = Arc<Mutex<Option<HashMap<u64, Sender<Value>>>>>;
 
 enum Wire {
     Program { lines: Sender<String>, waiting: Waiting, tree: Box<dyn Tree>, complaints: Arc<Mutex<VecDeque<String>>> },
-    Address { url: String, session: Mutex<Option<String>>, curl: PathBuf },
+    Address { url: String, session: Mutex<Option<String>>, curl: PathBuf, plain: Vec<(String, String)> },
 }
 
 /// One running server.
@@ -70,7 +70,7 @@ impl Client {
         let wire = match &server.how {
             How::Address(url) => {
                 let root = std::env::var_os("SYSTEMROOT").map(PathBuf::from).unwrap_or_default();
-                Wire::Address { url: url.clone(), session: Mutex::default(), curl: root.join("System32").join("curl.exe") }
+                Wire::Address { url: url.clone(), session: Mutex::default(), curl: root.join("System32").join("curl.exe"), plain: server.plain.clone() }
             }
             How::Program { program, args } => {
                 let found = on_path(program).ok_or(format!("{name} could not be started: “{}” was not found on this PC.", visible(program)))?;
@@ -88,14 +88,22 @@ impl Client {
         };
         let client = Self { name, wire, next: AtomicU64::new(1), secrets: Mutex::new(secrets), tools: Mutex::default(), changed };
         let limit = if first { FIRST_START } else { START };
-        let about = json!({ "protocolVersion": VERSION, "capabilities": {}, "clientInfo": { "name": "vriksh", "version": env!("CARGO_PKG_VERSION") } });
-        let hello = client.request("initialize", about, limit, gone)?;
-        if !hello["capabilities"]["tools"].is_object() {
+        if !client.hello(limit, gone)?["capabilities"]["tools"].is_object() {
             return Err(format!("{} started, but it offers no tools.", client.name));
         }
         client.notify("notifications/initialized", json!({}));
         client.list(gone)?;
         Ok(client)
+    }
+
+    fn hello(&self, limit: Duration, gone: &dyn Fn() -> bool) -> Result<Value, String> {
+        let about = json!({ "protocolVersion": VERSION, "capabilities": {}, "clientInfo": { "name": "vriksh", "version": env!("CARGO_PKG_VERSION") } });
+        self.request("initialize", about, limit, gone)
+    }
+
+    /// What is said when an address does not know this connection any more.
+    fn forgotten(&self) -> String {
+        format!("{} has forgotten this chat. Try again.", self.name)
     }
 
     pub(super) fn list(&self, gone: &dyn Fn() -> bool) -> Result<(), String> {
@@ -141,7 +149,15 @@ impl Client {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let answer = match &self.wire {
-            Wire::Address { .. } => self.post(&message, Some(id), limit, gone)?,
+            Wire::Address { .. } => match self.post(&message, Some(id), limit, gone) {
+                // It did nothing with the message, so that can be sent again on a new connection.
+                Err(why) if why == self.forgotten() => {
+                    self.hello(START, gone)?;
+                    self.notify("notifications/initialized", json!({}));
+                    self.post(&message, Some(id), limit, gone)?
+                }
+                said => said?,
+            },
             Wire::Program { lines, waiting, .. } => {
                 let (sender, answer) = channel();
                 match &mut *lock(waiting) {
@@ -188,7 +204,7 @@ impl Client {
     /// Sends one message to an address, with the curl of Windows. What it needs goes in through its input, so no key
     /// is on a command line. It follows no other address.
     pub(super) fn post(&self, message: &Value, id: Option<u64>, limit: Duration, gone: &dyn Fn() -> bool) -> Result<Value, String> {
-        let Wire::Address { url, session, curl } = &self.wire else { return Err(String::new()) };
+        let Wire::Address { url, session, curl, plain } = &self.wire else { return Err(String::new()) };
         let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', ""));
         let mut settings = String::from("silent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\nconnect-timeout = 20\nproto = \"=http,https\"\n");
         settings.push_str(&format!("url = {}\nmax-time = {}\n", quoted(url), limit.as_secs()));
@@ -199,6 +215,7 @@ impl Client {
         if let Some(session) = &*lock(session) {
             header("Mcp-Session-Id", session);
         }
+        plain.iter().for_each(|(name, value)| header(name, value));
         lock(&self.secrets).0.iter().for_each(|(name, value)| header(name, value));
         settings.push_str(&format!("header = \"Expect:\"\ndata-raw = {}\n", quoted(&message.to_string())));
         let mut command = Command::new(curl);
@@ -231,7 +248,7 @@ impl Client {
             401 => Err(wants_sign_in(&self.name)),
             403 => Err(format!("{} does not allow this with your sign-in or key.", self.name)),
             300..=399 => Err(format!("{} sends to another address. Add that address instead, if you trust it.", self.name)),
-            404 if lock(session).take().is_some() => Err(format!("{} has forgotten this chat. Try again.", self.name)),
+            404 if lock(session).take().is_some() => Err(self.forgotten()),
             200..=299 if id.is_none() => Ok(Value::Null),
             200..=299 => reply.message.ok_or(format!("{} gave no answer.", self.name)),
             status => Err(format!("{} answered with the error {status}.", self.name)),

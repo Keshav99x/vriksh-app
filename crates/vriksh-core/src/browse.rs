@@ -184,7 +184,7 @@ const DOES: [&str; 9] = ["open", "read", "click", "type", "key", "tabs", "pictur
 const HELP: &str = "\nHow the browser works: read gives the text of the page, and [ref=e12] marks what click and type take. open \
     goes on in the same tab, or in another with new=true. tabs lists the tabs, shows one with tab=2, and closes it with close=true. \
     download saves the file at url, or the one the tab shows. A click can start a download too. The user is asked where a file goes, so do \
-    not ask that yourself. wait takes text, or waits for a download. picture costs more than read, so only for how something looks. \
+    not ask that yourself. type also chooses in a list, by its words. wait takes text, or waits for a download. picture costs more than read, so only for how something looks. \
     Refuse cookie banners where you can.";
 
 /// What does something on a page, and not only looks.

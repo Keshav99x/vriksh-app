@@ -1,7 +1,7 @@
 use vriksh_core::agent::AgentKind;
 use vriksh_core::memory::{record, split_notes, undo, Entry, Notes, Recipe, Task};
 use vriksh_core::store::{Chat, Role, Store};
-use vriksh_core::{images, memory};
+use vriksh_core::{images, memory, relevant};
 use std::fs;
 use std::path::Path;
 
@@ -333,6 +333,74 @@ fn key_facts_stay_until_the_same_thing_gets_a_new_value() {
     let list = said.split("Key facts:\n").nth(1).unwrap().split("This chat:").next().unwrap();
     assert!(list.len() < 3700 && list.contains("Goal") && list.contains("180 minutes"), "{} {list}", list.len());
     assert!((context(project) + &fs::read_to_string(project.join(".vriksh/changes-archive.md")).unwrap_or_default()).contains("Choice 39"));
+}
+
+fn noted(json: &str) -> Notes {
+    split_notes(&format!("Done.\n```vriksh-notes\n{json}\n```")).1.unwrap_or_else(|| panic!("not read: {json}"))
+}
+
+#[test]
+fn two_facts_may_have_the_same_value_and_a_wrong_one_can_go() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    record(project, &task("a"), &noted(r#"{"facts": {"Dev port": "3000", "Prod port": "8080", "Test site": "https://test.example.app", "Old site": "https://old.example.app"}}"#)).unwrap();
+    record(project, &task("b"), &noted(r#"{"facts": {"Prod port": "3000", "Spare port": 3000, "Old site": "https://test.example.app"}}"#)).unwrap();
+    let said = started(project);
+    for line in ["- Dev port: 3000\n", "- Prod port: 3000\n", "- Spare port: 3000\n", "- Old site: https://test.example.app\n"] {
+        assert!(said.contains(line), "{line}{said}");
+    }
+    let saved = record(project, &task("c"), &noted(r#"{"facts": {"Dev port": "4000"}, "outdated": ["Spare port", "Old site: https"]}"#)).unwrap();
+    let said = started(project);
+    assert!(said.contains("- Dev port: 4000\n") && !said.contains("Spare port") && !said.contains("Old site"), "{said}");
+    // It is told and can be taken back like everything else.
+    let part = saved.parts.iter().find(|p| p.title() == "Key facts").unwrap();
+    assert_eq!((part.added.len(), part.gone.len()), (1, 3));
+    assert!(context(project).contains("No longer: Spare port: 3000"));
+}
+
+#[test]
+fn notes_in_a_slightly_other_form_are_not_lost() {
+    let notes = noted(r#"{"decisions": "Use blue", "facts": {"Dark theme": true, "Beta": false, "Port": 80}, "chat": {"todo": "Write tests"}}"#);
+    assert_eq!((notes.decisions.as_slice(), notes.chat.todo.as_slice()), (["Use blue".to_owned()].as_slice(), ["Write tests".to_owned()].as_slice()));
+    let has = |name: &str, value: &str| notes.facts.contains(&(name.to_owned(), value.to_owned()));
+    assert!(has("Dark theme", "yes") && has("Beta", "no") && has("Port", "80"), "{:?}", notes.facts);
+    // Commas too many, a line that breaks inside of the words, and words around it.
+    let notes = noted("Here they are:\n{\"decisions\": [\"Use blue, }\",\n],\n\"state\": \"One\ntwo, ]\",\n}");
+    assert_eq!((notes.decisions[0].as_str(), notes.state.as_str()), ("Use blue, }", "One two, ]"));
+    assert!(split_notes("```vriksh-notes\n{\"decisions\": [\n```").1.is_none());
+}
+
+#[test]
+fn older_lines_are_not_sent_but_found_when_they_fit() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    for n in 0..45 {
+        let failed = if n == 1 { "The parser choked on umlauts, reading as UTF-8 fixed it".to_owned() } else { format!("Error {n} came up") };
+        let changes = if n == 2 { "Exports are zipped by pack.rs".to_owned() } else { format!("Change {n}") };
+        record(project, &task("a"), &Notes { failed: vec![failed], changes: vec![changes], ..Notes::default() }).unwrap();
+    }
+    let said = started(project);
+    let errors = |said: &str| said.lines().filter(|line| line.starts_with("- Error ")).count();
+    assert!(errors(&said) == 12 && said.contains("Error 44 ") && said.contains("Errors and resolutions (the newest 12 of 30):"), "{said}");
+    // Both went out of the pages long ago.
+    let pieces = memory::context_pieces(project);
+    let found = |message: &str| relevant::pick(&pieces, message, 600).into_iter().map(|at| format!("{}: {}", pieces[at].place, pieces[at].text)).collect::<Vec<_>>().join("\n");
+    assert!(found("why does the parser fail with umlauts?").contains("Errors and resolutions, older: - The parser choked"));
+    assert!(found("zip the exported files").contains("Changes, older: - Exports are zipped"));
+    // Those on the page that were not sent are found too.
+    assert!(found("error 20").contains("Error 20 "));
+}
+
+#[test]
+fn many_lines_of_one_task_are_kept_beside() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let many = |word: &str| (0..5).map(|n| format!("{word} number {n}")).collect::<Vec<_>>();
+    record(project, &task("a"), &Notes { changes: many("Change"), worked: many("Way"), ..Notes::default() }).unwrap();
+    let shown = context(project);
+    for line in ["Change number 2", "Also: Change number 3", "Also: Change number 4", "Way number 2", "Also: Way number 4"] {
+        assert!(shown.contains(&format!("- {line} (")), "{line}: {shown}");
+    }
 }
 
 #[test]

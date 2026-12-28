@@ -149,12 +149,10 @@ where
         .map_err(|e| e.to_string())
 }
 impl Voice {
+    /// Nobody is recorded in a chat that is not seen. What was recorded to its end still goes to its own chat.
     pub fn leave_other_chats(&mut self, active: Option<i64>) {
         if self.recording.as_ref().is_some_and(|r| Some(r.chat) != active) {
             self.recording = None;
-        }
-        if self.pending.as_ref().is_some_and(|(id, _)| Some(*id) != active) {
-            self.pending = None;
         }
     }
     pub fn idle(&self) -> bool {
@@ -711,6 +709,18 @@ mod tests {
         h.state_mut().1.pending = Some((1, channel().1));
         h.run_steps(3);
         h.render().unwrap().save(folder.join("reading.png")).unwrap();
+    }
+
+    #[test]
+    fn a_finished_recording_goes_to_its_chat_although_the_user_left_it() {
+        let (_store, tab) = tab();
+        let (sender, read) = channel();
+        let mut voice = Voice { pending: Some((1, read)), ..Voice::default() };
+        voice.leave_other_chats(Some(2));
+        sender.send(Read { text: Ok("Make it slower".into()), took: None }).unwrap();
+        let mut tabs = [tab];
+        voice.poll(&mut tabs, &egui::Context::default());
+        assert_eq!(tabs[0].draft, "Make it slower");
     }
 
     #[test]

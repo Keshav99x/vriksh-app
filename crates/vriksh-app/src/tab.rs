@@ -256,6 +256,18 @@ pub struct Kit {
     pub blender: bool,
 }
 
+/// What the user did since the last message, as it was told to the agent.
+#[derive(Default)]
+struct News {
+    likes: Vec<(i64, bool)>,
+    undone: String,
+    /// It was asked for the notes that it owes.
+    notes: bool,
+    /// All that Vriksh said, and whether that begins a conversation.
+    said: String,
+    anew: bool,
+}
+
 pub struct Tab {
     pub(crate) accounts: Accounts,
     pub chat: Chat,
@@ -371,10 +383,20 @@ pub struct Tab {
     pub kit: Kit,
     /// Which switches of added tools and skills are on.
     pub on: BTreeSet<String>,
+    /// Skills that the user did not want here when they were named.
+    pub unwanted: BTreeSet<String>,
+    /// The skill that fits a draft, and for which draft that was looked up.
+    pub fitting: (String, Option<String>),
     /// The skills that Grok Build was told about.
     skills_told: Vec<String>,
     /// Whether the running agent was started with the tools for searching.
     offered: (bool, Kit, bool),
+    /// The models of this PC that the running OpenCode was started with.
+    local: Vec<vriksh_core::free::Local>,
+    /// The names of the models that cost nothing, as far as OpenCode has said.
+    pub free: Arc<std::collections::HashSet<String>>,
+    /// Whom the user called into their last message with an @. Each may be asked once without another question.
+    pub(crate) called_in: Vec<String>,
     /// Agents may ask each other here without asking the user first.
     pub auto_calls: bool,
     /// An account of these kinds ran out in this chat, so another one is only used when the user says so.
@@ -404,6 +426,10 @@ pub struct Tab {
     rules: Option<Told>,
     /// The same in a message that it has not answered yet.
     telling_rules: Option<Told>,
+    /// The same for what the user did since the last message.
+    telling_news: Option<News>,
+    /// What Vriksh has said in this conversation since it was opened, so that no line of the memory comes twice.
+    known: String,
     asked_images: Vec<PathBuf>,
     turn_from: usize,
     /// When the user sent the message of this turn, by the clock that files have.
@@ -509,8 +535,13 @@ impl Tab {
             in_git: Default::default(),
             kit: Kit::default(),
             on: BTreeSet::new(),
+            unwanted: BTreeSet::new(),
+            fitting: Default::default(),
+            called_in: Vec::new(),
             skills_told: Vec::new(),
             offered: Default::default(),
+            local: Vec::new(),
+            free: Default::default(),
             auto_calls,
             ran_out: Vec::new(),
             waiting: None,
@@ -526,6 +557,8 @@ impl Tab {
             telling: None,
             rules: None,
             telling_rules: None,
+            telling_news: None,
+            known: String::new(),
             asked_images: Vec::new(),
             turn_from: 0,
             begun_at: SystemTime::now(),
@@ -672,6 +705,7 @@ impl Tab {
             skills: self.kit.skills.clone(),
             side: self.side.is_some(),
             only_talks,
+            local: programs.local.clone(),
         };
         Ok(match kind {
             AgentKind::Claude => Agent::Claude(claude::Claude::new(launch)),
@@ -740,6 +774,7 @@ impl Tab {
             }
         }
         self.offered = (self.search, self.kit.clone(), programs.short_style);
+        self.local.clone_from(&programs.local);
         self.recalls = self.may_recall();
         let about = if self.memory.is_some() { everywhere::ABOUT_BRIEF } else { "" };
         let memory_brief = if no_project { everywhere::STANDALONE_BRIEF } else { memory::BRIEF };
@@ -831,7 +866,7 @@ impl Tab {
         }
         self.problem = None;
         self.limit = None;
-        if (self.search, &self.kit, programs.short_style) != (self.offered.0, &self.offered.1, self.offered.2) || self.recalls != self.may_recall() {
+        if (self.search, &self.kit, programs.short_style) != (self.offered.0, &self.offered.1, self.offered.2) || self.recalls != self.may_recall() || self.chat.agent == AgentKind::OpenCode && self.local != programs.local {
             // An agent learns about its tools and how to work only when it starts.
             self.disconnect();
         }
@@ -859,6 +894,7 @@ impl Tab {
         };
         add(&likes);
         add(&undone);
+        let mut news = News { likes: if likes.is_empty() { Vec::new() } else { self.new_likes() }, undone, anew: self.needs_rules(), ..News::default() };
         // Until an agent has answered, the chat has only the first words of the user as its name.
         let naming = !command && self.side.is_none() && !self.messages.iter().any(|m| m.role == Role::Agent && !m.is_nothing());
         if naming {
@@ -871,22 +907,24 @@ impl Tab {
             if let Some(ask) = memory::unsorted(Path::new(&self.chat.project)) {
                 add(&ask);
             }
-            if std::mem::take(&mut self.owes_notes) {
+            if self.owes_notes {
                 add(memory::NOTES_AGAIN);
+                news.notes = true;
             }
         }
+        let called_in = if command || self.side.is_some() || self.links.is_none() { Vec::new() } else { crate::calls::called_in(&text, &self.accounts.all()) };
+        if !called_in.is_empty() {
+            let names: Vec<String> = called_in.iter().map(|a| format!("{} (\"{}\")", a.name, a.id)).collect();
+            said.push_str(&format!("\n\n[Vriksh: with the @ the user calls {} into this. Ask with {}: give it the part that is for it, with all it needs to know, and use its answer.]", names.join(" and "), vriksh_core::link::TOOL));
+        }
         let prompt = Prompt { before, text: said, images };
+        news.said.clone_from(&prompt.before);
         let Some(session) = &self.session else { return false };
         session.with(|a| a.send(&prompt));
 
         let alone = self.lacks_the_chat() && self.is_command(&text);
-        if !likes.is_empty() {
-            self.likes_told(store);
-        }
-        if !undone.is_empty() {
-            self.undone_told();
-        }
         self.sent(store, text);
+        self.called_in = called_in.into_iter().map(|a| a.id).collect();
         self.naming = naming;
         self.given = prompt;
         self.telling = telling;
@@ -894,6 +932,7 @@ impl Tab {
             side.sent();
         }
         self.telling_rules = rules.filter(|_| !command);
+        self.telling_news = Some(news);
         if self.asked.split_whitespace().next() == Some("/compact") {
             // Not every agent says when it is done.
             self.shortened(store);
@@ -958,14 +997,26 @@ impl Tab {
         if said.is_empty() { said } else { format!("\n\n[Vriksh:{said}]") }
     }
 
-    fn likes_told(&mut self, store: &Store) {
-        let told: Vec<i64> = self.messages.iter_mut().filter(|m| m.liked.is_some() && !m.told).filter_map(|m| {
-            m.told = true;
-            m.id
-        }).collect();
-        for id in told {
-            self.keep(store.set_like_told(id));
+    fn new_likes(&self) -> Vec<(i64, bool)> {
+        self.messages.iter().filter(|m| !m.told).filter_map(|m| m.id.zip(m.liked)).collect()
+    }
+
+    /// The agent has begun to answer, so it knows them. What the user changed meanwhile is news again.
+    fn news_told(&mut self, store: &Store, news: News) {
+        if news.anew {
+            self.known.clear();
         }
+        self.known.push_str(&news.said);
+        for (id, liked) in news.likes {
+            if let Some(shown) = self.messages.iter_mut().find(|m| m.id == Some(id) && m.liked == Some(liked)) {
+                shown.told = true;
+                self.keep(store.set_like_told(id));
+            }
+        }
+        if !news.undone.is_empty() && news.undone == self.undone() {
+            self.undone_told();
+        }
+        self.owes_notes &= !news.notes;
     }
 
     /// Shows and saves the user's message.
@@ -1297,6 +1348,8 @@ impl Tab {
             self.given = Prompt { before, text, images: self.asked_images.clone() };
             self.telling = (!self.is_command(&asked)).then(|| self.folders());
             self.telling_rules = self.rules_now().filter(|_| !self.is_command(&asked));
+            // They are not in it, so they come with the next message.
+            self.telling_news = None;
             let prompt = self.given.clone();
             match &self.session {
                 Some(session) => session.with(|a| a.send(&prompt)),
@@ -1326,6 +1379,9 @@ impl Tab {
             if let Some(rules) = self.telling_rules.take().filter(|rules| self.rules.as_ref() != Some(rules)) {
                 self.rules = Some(rules);
                 self.save_rules(store);
+            }
+            if let Some(news) = self.telling_news.take() {
+                self.news_told(store, news);
             }
             if let Some(id) = self.begun.take() {
                 self.keep(store.forget_own_chat(self.chat.id, &self.chat.account));
@@ -1484,7 +1540,8 @@ impl Tab {
         self.unwritten = None;
         self.keep(store.drop_setting(&turn_setting(self.chat.id)));
         let cut_off = outcome != Outcome::Finished && self.this_turn().iter().any(|m| m.role == Role::Tool || m.role == Role::Agent && !m.is_nothing());
-        self.owes_notes = notes.is_none() && (broken || cut_off);
+        // One that was asked for them and never answered still owes them.
+        self.owes_notes |= notes.is_none() && (broken || cut_off);
         match outcome {
             Outcome::Finished if self.side.is_some() => {}
             Outcome::Finished => self.take_notes(store, "Finished", notes.take().unwrap_or_default()),
@@ -1635,34 +1692,22 @@ impl Tab {
     /// Whether anything of this turn should be kept: the project's files changed, or the agent says for which other
     /// reason. A plain question leaves nothing behind.
     fn is_worth_it(&self, notes: &mut Notes) -> bool {
-        const REASONS: [&str; 3] = ["decision", "learned", "asked"];
-        // What the user wants for good is always kept, also when the agent forgets to say why.
-        if notes.why.is_empty() && notes.must_stay() {
-            notes.why = "decision".into();
-        }
-        if self.changed_files() {
-            notes.why = "files".into();
-        } else if notes.recipe.is_some() {
-            notes.why = "liked".into();
-        } else if !REASONS.contains(&notes.why.as_str()) {
-            return false;
-        }
-        let nothing = Notes { why: notes.why.clone(), summary: notes.summary.clone(), about_me: notes.about_me.clone(), elsewhere: notes.elsewhere.clone(), ..Notes::default() };
-        notes.why == "files" || *notes != nothing
+        worth(notes, self.changed_files())
     }
 
     /// Looks at the times of the files, because a command may have changed them. An agent's own word counts too.
-    fn changed_files(&self) -> bool {
+    /// `None` when there are too many files to look at all of them.
+    fn changed_files(&self) -> Option<bool> {
         let turn = self.this_turn();
         if self.chat.project.is_empty() || !turn.iter().any(|m| m.role == Role::Tool) {
-            return false;
+            return Some(false);
         }
         let folders = self.paths();
         let told = |m: &Shown| {
             let (title, detail) = m.text.split_once('\n').unwrap_or((&m.text, ""));
             m.status == Some(ToolStatus::Done) && m.is_step() && crate::steps::changes_files(title) && changed::inside(&folders, detail.lines().next().unwrap_or_default())
         };
-        turn.iter().any(told) || changed::since(&folders, self.begun_at) == Some(true)
+        if turn.iter().any(told) { Some(true) } else { changed::since(&folders, self.begun_at) }
     }
 
     /// What the user said about the project.md that was there before Vriksh.
@@ -1847,6 +1892,47 @@ impl Tab {
 
     pub(crate) fn keep<T>(&mut self, result: Result<T, impl std::fmt::Display>) -> Option<T> {
         result.map_err(|error| self.problem = Some(format!("This chat could not be saved: {error}"))).ok()
+    }
+}
+
+/// Whether the notes of a turn are kept, and gives them their reason. `changed` tells whether files were changed, if that
+/// could be found out.
+fn worth(notes: &mut Notes, changed: Option<bool>) -> bool {
+    const REASONS: [&str; 3] = ["decision", "learned", "asked"];
+    // What the user wants for good is always kept, also when the agent forgets to say why.
+    if notes.why.is_empty() && notes.must_stay() {
+        notes.why = "decision".into();
+    }
+    let nothing = |notes: &Notes| *notes == Notes { why: notes.why.clone(), summary: notes.summary.clone(), about_me: notes.about_me.clone(), elsewhere: notes.elsewhere.clone(), ..Notes::default() };
+    if changed == Some(true) {
+        notes.why = "files".into();
+        return true;
+    }
+    if notes.recipe.is_some() {
+        notes.why = "liked".into();
+    } else if !REASONS.contains(&notes.why.as_str()) {
+        // Without another reason, agents only write notes when they changed files. In a project that is too large to
+        // look at, their word counts.
+        if changed.is_some() || nothing(notes) {
+            return false;
+        }
+        notes.why = "files".into();
+    }
+    !nothing(notes)
+}
+
+#[test]
+fn notes_are_kept_when_nobody_can_tell_whether_files_changed() {
+    let with = |why: &str| Notes { why: why.into(), changes: vec!["The gate is green".into()], ..Notes::default() };
+    for (mut notes, changed, kept, why) in [
+        (with(""), Some(true), true, "files"),
+        (with(""), None, true, "files"),
+        (with(""), Some(false), false, ""),
+        (with("learned"), Some(false), true, "learned"),
+        (Notes::default(), Some(true), true, "files"),
+        (Notes::default(), None, false, ""),
+    ] {
+        assert_eq!((worth(&mut notes, changed), notes.why.as_str()), (kept, why), "{changed:?}");
     }
 }
 

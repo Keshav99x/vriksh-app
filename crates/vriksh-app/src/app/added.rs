@@ -25,6 +25,8 @@ pub struct Added {
     pub skills: Vec<Kept>,
     /// What each connected agent has of its own.
     pub theirs: Vec<(String, AgentKind, Theirs)>,
+    /// Servers that the agents have by themselves, without the values of their keys.
+    pub their_servers: Vec<TheirServer>,
     pub testing: Option<Testing>,
     /// Something went wrong with a server the last time.
     pub trouble: HashMap<i64, String>,
@@ -67,6 +69,13 @@ pub struct Page {
     pub problem: Option<String>,
 }
 
+pub struct TheirServer {
+    /// The agents that have it.
+    pub from: Vec<String>,
+    pub name: String,
+    pub way: vriksh_core::registry::Way,
+}
+
 #[derive(Default)]
 pub struct Form {
     /// 0 for a new one.
@@ -96,6 +105,8 @@ pub enum Wish {
     NoForm,
     Save,
     AddBlender,
+    /// A server that an agent has by itself, by its place in the list.
+    TakeOver(usize),
     Test(i64),
     StopTest,
     Tick(i64, String, bool),
@@ -120,6 +131,7 @@ impl Added {
             servers,
             skills: programs.skills().map(|f| skills::own(&f)).unwrap_or_default(),
             theirs: Vec::new(),
+            their_servers: Vec::new(),
             testing: None,
             trouble: HashMap::new(),
             page: None,
@@ -128,6 +140,16 @@ impl Added {
 
     pub fn server(&self, id: i64) -> Option<&Server> {
         self.servers.iter().find(|s| s.id == id)
+    }
+
+    /// A skill that is off in this chat and fits what is being written.
+    pub fn fitting(&self, tab: &mut Tab) -> Option<String> {
+        if tab.fitting.0 != tab.draft {
+            let best = self.skills.iter().filter_map(|s| Some((vriksh_core::relevant::fits(&s.name, &s.description, &tab.draft)?, s))).max_by_key(|(fit, _)| *fit);
+            tab.fitting = (tab.draft.clone(), best.map(|(_, s)| s.name.clone()));
+        }
+        let usable = !tab.chat.project.is_empty() && !tab.only_talks;
+        tab.fitting.1.clone().filter(|name| usable && !tab.unwanted.contains(name) && !tab.on.contains(&skill_item(name)))
     }
 
     /// What has a switch: its item, its name, and what it is.
@@ -182,7 +204,7 @@ impl VrikshApp {
             }
             let blender = servers.iter().any(|s| s.is_ready() && servers::is_blender(s));
             // While it only plans, an agent has no use for tools that do things.
-            let tools = if tab.may_write() { servers::together(servers) } else { Vec::new() };
+            let tools = servers::together(servers.into_iter().map(|s| if tab.may_write() { s } else { s.only_reading() }));
             let skills = self.added.skills.iter().filter(|s| on.contains(&skill_item(&s.name))).cloned().collect();
             tab.kit = Kit { tools, skills, blender };
             tab.on = on;
@@ -287,6 +309,17 @@ impl VrikshApp {
         self.added.skills = self.programs.skills().map(|f| skills::own(&f)).unwrap_or_default();
         let accounts = self.store.accounts.all();
         self.added.theirs = accounts.iter().map(|a| (a.name.clone(), a.kind, self.programs.theirs(a))).collect();
+        self.added.their_servers.clear();
+        for account in &accounts {
+            for (name, way) in self.programs.servers_of(account) {
+                // Two agents often have the same one.
+                match self.added.their_servers.iter_mut().find(|known| known.way.command == way.command) {
+                    Some(known) if known.from.contains(&account.name) => {}
+                    Some(known) => known.from.push(account.name.clone()),
+                    None => self.added.their_servers.push(TheirServer { from: vec![account.name.clone()], name, way }),
+                }
+            }
+        }
         self.mark_tools();
     }
 
@@ -320,6 +353,12 @@ impl VrikshApp {
                     plain: s.plain.clone(),
                     about: Vec::new(),
                 }));
+            }
+            Wish::TakeOver(at) => {
+                if let Some(theirs) = self.added.their_servers.get(at) {
+                    let taken: Vec<&str> = self.added.servers.iter().map(|s| s.name.as_str()).collect();
+                    page.form = Some(finding::form(vriksh_core::registry::short(&theirs.name, &taken), &theirs.way));
+                }
             }
             Wish::Save => self.save_form(),
             Wish::AddBlender => {

@@ -481,8 +481,10 @@ const actions = {
   },
   async type(chat, { ref, text, enter }) {
     const page = await current(chat), target = find(page, ref);
-    if ((await target.evaluate(describe, SECRET)).secret) throw new Error('Only the user types here.');
-    await target.fill(text);
+    const about = await target.evaluate(describe, SECRET);
+    if (about.secret) throw new Error('Only the user types here.');
+    if (about.kind === 'select') await choose(target, text);
+    else await target.fill(text);
     if (enter) await target.press('Enter', { noWaitAfter: true });
     await settle(page, chat);
   },
@@ -510,6 +512,15 @@ const actions = {
     else await page.waitForTimeout(timeout);
   },
 };
+
+/** Takes one entry of a list, by its words. */
+async function choose(target, text) {
+  const all = await target.evaluate(e => [...e.options || []].map(o => o.label.trim()));
+  const wanted = text.trim().toLowerCase();
+  const index = all.findIndex(label => label.toLowerCase() === wanted);
+  if (index < 0) throw new Error(`The list has no “${text.slice(0, 60)}”. It has: ${all.slice(0, 40).join(', ')}`.slice(0, 290));
+  await target.selectOption({ index });
+}
 
 async function same(target, name) {
   const now = (await target.evaluate(describe, SECRET)).name;

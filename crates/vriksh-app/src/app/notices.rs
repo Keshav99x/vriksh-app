@@ -407,6 +407,22 @@ pub(super) fn whose_page(ui: &mut Ui, acts: &mut Vec<Act>) {
     });
 }
 
+/// A skill of the user that is off here and fits their draft. Only they switch it on.
+pub(super) fn fitting_skill(ui: &mut Ui, name: &str, unwanted: &mut std::collections::BTreeSet<String>, acts: &mut Vec<Act>) {
+    look::pane(ui, look::card(), Margin::symmetric(14, 6), false, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.add(controls::quiet("Not here")).clicked() {
+                unwanted.insert(name.to_owned());
+            }
+            if hint(ui.button("Use it"), "It is on in this chat from the next message on.").clicked() {
+                acts.push(Act::Item(vriksh_core::chosen::skill_item(name), true, false));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| controls::cut(ui, RichText::new(format!("Your skill “{name}” may fit this."))));
+        }));
+    });
+}
+
 pub(super) fn asking(ui: &mut Ui, asking: &mut Asking, fill: Color32, acts: &mut Vec<Act>) {
     look::pane(ui, fill, Margin::same(16), false, |ui| {
         ui.set_width(ui.available_width());
