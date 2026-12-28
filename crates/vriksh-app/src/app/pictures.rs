@@ -1,6 +1,7 @@
 //! Pictures and files that are pasted, dropped or added to a message.
 
 use super::*;
+use crate::tab::reading;
 
 impl VrikshApp {
     pub(super) fn pictures(&mut self, ctx: &egui::Context) {
@@ -22,7 +23,31 @@ impl VrikshApp {
             }
         }
         for path in dropped {
-            add_file(tab, &self.programs, &path);
+            add_file(tab, &self.programs, &path, ctx);
+        }
+    }
+
+    /// Files that were read since the last look. A message that waits for them goes out.
+    pub(super) fn files_read(&mut self, ctx: &egui::Context) {
+        let (mut projects, mut sends) = (Vec::new(), false);
+        for (at, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.files_read(|tab, photo| add_picture_file(tab, &self.programs, photo)) {
+                projects.push(tab.chat.project.clone());
+            }
+            if tab.reading.is_empty() && std::mem::take(&mut tab.sends_then) && at == self.active && tab.problem.is_none() {
+                sends = true;
+            }
+        }
+        for side in self.sides.values_mut() {
+            side.files_read(|tab, photo| add_picture_file(tab, &self.programs, photo));
+        }
+        if sends {
+            self.acts.push(Act::Send);
+            ctx.request_repaint();
+        }
+        // Their texts can be searched, too.
+        for project in projects.into_iter().filter(|project| !project.is_empty()) {
+            self.update_search(&project, ctx);
         }
     }
 }
@@ -51,17 +76,24 @@ fn add_picture(tab: &mut Tab, programs: &Programs, bytes: &[u8]) {
     }
 }
 
-pub(super) fn add_file(tab: &mut Tab, programs: &Programs, path: &Path) {
+pub(super) fn add_file(tab: &mut Tab, programs: &Programs, path: &Path, ctx: &egui::Context) {
     if !path.is_file() {
         tab.problem = Some("Choose a file to attach.".into());
         return;
     }
+    let ctx = ctx.clone();
+    if reading::is_photo(path) {
+        return tab.add_photo(programs, path, move || ctx.request_repaint());
+    }
     let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
         // Non-image documents are shared by reference, never as image bytes.
-        tab.draft.push_str(&format!("\nAttached file: \"{}\"", path.display()));
-        return;
+        return tab.add_document(programs, path, move || ctx.request_repaint());
     }
+    add_picture_file(tab, programs, path);
+}
+
+fn add_picture_file(tab: &mut Tab, programs: &Programs, path: &Path) {
     match std::fs::read(path) {
         Ok(bytes) => add_picture(tab, programs, &bytes),
         Err(error) => tab.problem = Some(format!("The file could not be read: {error}")),

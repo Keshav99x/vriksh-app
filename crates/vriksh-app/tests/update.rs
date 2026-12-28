@@ -106,3 +106,34 @@ fn only_the_last_copies_for_updates_stay() {
     assert!(kept.len() == 5 && copy.is_file() && kept.contains(&"chats.before-update-00000000007.db".into()), "{kept:?}");
     assert!(p.data.join("chats.before-steps-2026-12-25.db").is_file(), "others are never touched");
 }
+
+#[test]
+fn a_second_start_waits_for_the_first_and_never_opens_beside_it() {
+    use std::cell::Cell;
+    use vriksh_app::update::{alone, Alone};
+    let p = place("good");
+    let moment = Duration::from_millis(300);
+    let Alone::Yes(Some(held)) = alone(&p.data, false, moment, || false) else { panic!("it is the first") };
+    assert!(matches!(alone(&p.data, false, moment, || true), Alone::Shown));
+    assert!(matches!(alone(&p.data, false, moment, || false), Alone::Silent));
+    // The first is just ending.
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(moment);
+        drop(held);
+    });
+    assert!(matches!(alone(&p.data, false, SOON, || false), Alone::Yes(Some(_))));
+    ends.join().unwrap();
+    // While a new version is put in place, a start in between must not take the folder from it.
+    let exchange = fs::File::create(p.data.join("exchange.lock")).unwrap();
+    drop(exchange);
+    use std::os::windows::fs::OpenOptionsExt;
+    let exchange = fs::File::options().write(true).share_mode(0).open(p.data.join("exchange.lock")).unwrap();
+    assert!(matches!(alone(&p.data, false, moment, || false), Alone::Silent));
+    p.ready();
+    assert_eq!(take(&p.app, &p.data, SOON), Taken::Nothing);
+    let Alone::Yes(Some(new)) = alone(&p.data, true, moment, || panic!("it is the new one itself")) else { panic!("the new version goes on") };
+    let looks = Cell::new(0);
+    let shown = || looks.replace(looks.get() + 1) > 2;
+    assert!(matches!(alone(&p.data, false, SOON, shown), Alone::Shown), "it answers once its window is there");
+    drop((exchange, new));
+}

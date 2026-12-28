@@ -8,10 +8,11 @@ impl VrikshApp {
         let Some(modal) = self.modal.clone() else { return };
         let working = self.working();
         let (title, text, yes): (_, String, _) = match &modal {
+            Modal::Leave => ("Keep the agents working?", format!("{} still working. Vriksh can go on as an icon beside the clock and tell you when they are done. It then does this every time you close the window. You can change that in the settings, under Background.", if working == 1 { "One chat is".to_owned() } else { format!("{working} chats are") }), "Stop and quit"),
             Modal::Quit => ("Quit while an agent is working?", format!("{working} chat(s) will be stopped. Their work so far is kept."), "Stop and quit"),
             Modal::Restart => {
                 let stops = if working > 0 { format!("{working} chat(s) will be stopped. Their work so far is kept. ") } else { String::new() };
-                let lost = if self.unsent() { "What you have typed, attached or recorded but not sent will be lost." } else { "" };
+                let lost = if self.unsaved() { "What you are recording, and settings you have changed but not saved, will be lost." } else { "" };
                 ("Restart now?", format!("{stops}{lost}").trim_end().to_owned(), "Restart")
             }
             Modal::CloseTab(_) => ("Close this tab?", "Its agent is still working and will be stopped. The chat is kept.".into(), "Stop and close"),
@@ -67,7 +68,7 @@ impl VrikshApp {
             ),
             Modal::Unread(_, why) => ("Some of your rules cannot be read", format!("{why}\n\nThe agent would start without them."), "Send anyway"),
         };
-        let mut answer = None;
+        let (mut answer, mut stay) = (None, false);
         let shown = egui::Modal::new(egui::Id::unique("dialog")).frame(Frame::popup(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new(title).heading());
@@ -78,8 +79,11 @@ impl VrikshApp {
             });
             ui.add_space(6.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(Button::new(RichText::new(yes).color(ON_WHITE).family(look::bold())).fill(AMBER)).clicked() {
+                if ui.add(Button::new(RichText::new(yes).color(on_accent()).family(look::bold())).fill(amber())).clicked() {
                     answer = Some(true);
+                }
+                if matches!(modal, Modal::Leave) && ui.add(look::primary("Keep working")).clicked() {
+                    (answer, stay) = (Some(true), true);
                 }
                 if ui.button("Cancel").clicked() {
                     answer = Some(false);
@@ -95,7 +99,12 @@ impl VrikshApp {
             return;
         }
         match modal {
-            Modal::Quit => self.quit(ctx),
+            Modal::Leave if stay => {
+                self.layout.set_keep_working(true);
+                self.persist();
+                self.work_without_window(ctx);
+            }
+            Modal::Leave | Modal::Quit => self.quit(ctx),
             Modal::Restart => {
                 self.restart = true;
                 self.quit(ctx);
@@ -127,8 +136,8 @@ impl VrikshApp {
                 }
                 self.connect();
             }
-            Modal::SameFolder(changed) => self.send_with_rules(changed),
-            Modal::Unread(changed, _) => self.send(changed),
+            Modal::SameFolder(what) => self.send_with_rules(what),
+            Modal::Unread(what, _) => self.send(what),
             Modal::UndoFiles(at, which, _) => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     tab.turn_back(at, which, true);
@@ -172,7 +181,7 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
             acts.push(Act::Hide(what, says));
         }
     };
-    let quiet = |text: &str| Label::new(RichText::new(text).color(DIM)).wrap();
+    let quiet = |text: &str| Label::new(RichText::new(text).color(dim())).wrap();
     let account = tab.agent_name();
     if let Some(problem) = &tab.problem {
         warn(ui, "problem", problem.clone(), &mut |ui, _| {
@@ -191,7 +200,7 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
             let said = tab.complaints();
             let last: Vec<&str> = said.lines().rev().take(3).collect();
             for line in last.iter().rev() {
-                ui.add(Label::new(RichText::new(first_line(line, 200)).small().monospace().color(DIM)).wrap());
+                ui.add(Label::new(RichText::new(first_line(line, 200)).small().monospace().color(dim())).wrap());
             }
             ui.horizontal(|ui| {
                 if ui.button("Stop").clicked() {
@@ -290,7 +299,7 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
     if tab.signing_in {
         card(ui, fill, false, false, |ui| {
             let Some(page) = &tab.sign_in_page else {
-                ui.label(RichText::new("Getting the sign-in page").color(DIM));
+                ui.label(RichText::new("Getting the sign-in page").color(dim()));
                 return;
             };
             ui.label(RichText::new("Finish signing in in your browser").strong());
@@ -310,7 +319,7 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
     }
     if tab.unsaved.is_some() && tab.unsaved.as_ref() == tab.hidden.get("notes") {
         let title = if tab.chat.project.is_empty() { "Chat notes are not up to date" } else { "project.md is not up to date" };
-        let text = RichText::new(title).small().color(DIM);
+        let text = RichText::new(title).small().color(dim());
         let reminder = ui.horizontal(|ui| {
             // In one column with the icon below it.
             ui.add_space(8.0 - ui.spacing().item_spacing.x);
@@ -325,7 +334,7 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
 /// One small line. The update can wait.
 pub(super) fn new_version(ui: &mut Ui, acts: &mut Vec<Act>) {
     small_line(ui, acts, |ui, acts| {
-        ui.label(RichText::new("There is an update. Click Restart to update the app.").color(DIM));
+        ui.label(RichText::new("There is an update. Click Restart to update the app.").color(dim()));
         if ui.add(look::primary("Restart")).clicked() {
             acts.push(Act::Restart);
         }
@@ -334,7 +343,7 @@ pub(super) fn new_version(ui: &mut Ui, acts: &mut Vec<Act>) {
 
 /// A line about an update, with a cross.
 pub(super) fn small_line(ui: &mut Ui, acts: &mut Vec<Act>, add: impl FnOnce(&mut Ui, &mut Vec<Act>)) {
-    let closed = look::pane(ui, Color32::from_gray(37), Margin::symmetric(14, 8), false, |ui| {
+    let closed = look::pane(ui, look::raised(), Margin::symmetric(14, 8), false, |ui| {
         ui.set_width(ui.available_width());
         let whole = ui.available_rect_before_wrap();
         ui.vertical(|ui| {
@@ -350,7 +359,7 @@ pub(super) fn small_line(ui: &mut Ui, acts: &mut Vec<Act>, add: impl FnOnce(&mut
 
 /// The folder has a `project.md` that Vriksh did not make.
 pub(super) fn whose_page(ui: &mut Ui, acts: &mut Vec<Act>) {
-    look::pane(ui, Color32::from_gray(37), Margin::same(16), false, |ui| {
+    look::pane(ui, look::raised(), Margin::same(16), false, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.label(RichText::new("This folder already has a project.md").strong());
@@ -381,7 +390,7 @@ pub(super) fn asking(ui: &mut Ui, asking: &mut Asking, fill: Color32, acts: &mut
                 let (title, detail) = asking.covered.as_ref().filter(|_| !asking.uncovered).map_or((title, detail), |(title, detail)| (title, detail));
                 ui.label(RichText::new(format!("{title}?")).strong());
                 if !reason.is_empty() {
-                    ui.add(Label::new(RichText::new(reason).color(DIM)).wrap());
+                    ui.add(Label::new(RichText::new(reason).color(dim())).wrap());
                 }
                 ScrollArea::vertical().id_salt(("ask", &asking.id)).max_height((ui.ctx().content_rect().height() * 0.2).clamp(60.0, 180.0)).overlay_beside(ui, 14.0, |ui| {
                     ui.add(Label::new(RichText::new(detail).monospace()).wrap());
@@ -390,8 +399,8 @@ pub(super) fn asking(ui: &mut Ui, asking: &mut Asking, fill: Color32, acts: &mut
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let place = if asking.uncovered { "shown" } else { "hidden" };
-                        ui.label(RichText::new(format!("What looks like a password or key is {place} here.")).color(DIM));
-                        let show = controls::quiet(RichText::new(if asking.uncovered { "Hide" } else { "Show" }).color(DIM).underline());
+                        ui.label(RichText::new(format!("What looks like a password or key is {place} here.")).color(dim()));
+                        let show = controls::quiet(RichText::new(if asking.uncovered { "Hide" } else { "Show" }).color(dim()).underline());
                         if hint(ui.add(show), "The agent uses it either way. Look at it if you are not sure what it is.").clicked() {
                             asking.uncovered = !asking.uncovered;
                         }

@@ -1,29 +1,41 @@
-//! Local, opt-in dictation. Only buffered speech reaches the bundled CLI, via stdin.
+//! Local, opt-in dictation. Only buffered speech reaches Whisper on this PC, via stdin.
 use super::*;
 use crate::glass::{ASLEEP, AWAY, MINIMISED};
+use crate::whisper::{self, Choice, Engine, How};
 use egui::Rect;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
-    io::Write,
-    os::windows::process::CommandExt,
-    process::{Command, Stdio},
-    sync::{atomic::AtomicU8, mpsc::RecvTimeoutError, Mutex},
+    sync::{atomic::{AtomicBool, AtomicU8}, mpsc::RecvTimeoutError, Mutex},
     time::Instant,
 };
 
 #[derive(Default)]
 pub(super) struct Voice {
     recording: Option<Recording>,
-    pending: Option<(i64, Receiver<Result<String, String>>)>,
+    pending: Option<(i64, Receiver<Read>)>,
     /// When the last recording ended.
     ended: Option<Instant>,
+    pub choice: Choice,
+    /// The app's folder, where the parts for a PC without an NVIDIA card are.
+    pub data: Option<PathBuf>,
+    /// The seconds of the last recording, and how long its text took after it. Only for a PC without a card.
+    pub took: Option<(f32, f32)>,
+    pub setup: Option<(Arc<whisper::Setup>, Receiver<Result<(), String>>)>,
+    pub setup_size: u64,
+    pub setup_problem: Option<String>,
+}
+struct Read {
+    text: Result<String, String>,
+    took: Option<(f32, f32)>,
 }
 /// The longest recording, in seconds.
 const MOST: u64 = 300;
 type Samples = Arc<Mutex<Vec<f32>>>;
 struct Recording {
     chat: i64,
-    small: bool,
+    reader: Reader,
+    card: bool,
+    live: Option<Live>,
     microphone: Microphone,
     /// Why it stopped by itself, and after how many seconds. The sound so far is kept.
     over: Option<(String, u64)>,
@@ -136,15 +148,6 @@ where
         )
         .map_err(|e| e.to_string())
 }
-/// Why this model cannot be used on this PC.
-pub fn ready(small: bool) -> Result<(), String> {
-    paths(small).map(drop)
-}
-fn paths(small: bool) -> Result<(PathBuf, PathBuf), String> {
-    let cli = programs::own_tool("whisper/Release/whisper-cli.exe");
-    let model = programs::own_tool(if small { "whisper/small.bin" } else { "whisper/turbo.bin" });
-    cli.zip(model).ok_or_else(|| "Dictation is not set up on this PC. It needs Whisper, a free program that runs here and sends nothing out. The script get-whisper.ps1 in the source code of Vriksh gets it (1.5 GB). It needs an NVIDIA graphics card.".to_owned())
-}
 impl Voice {
     pub fn leave_other_chats(&mut self, active: Option<i64>) {
         if self.recording.as_ref().is_some_and(|r| Some(r.chat) != active) {
@@ -157,10 +160,16 @@ impl Voice {
     pub fn idle(&self) -> bool {
         self.recording.is_none() && self.pending.is_none()
     }
-    pub fn start(&mut self, chat: i64, small: bool) -> Result<(), String> {
-        paths(small)?;
+    pub fn start(&mut self, chat: i64, ctx: &egui::Context) -> Result<(), String> {
+        let engine = whisper::engine(&self.choice, self.data.as_deref())?;
         let microphone = Microphone::open(Duration::from_secs(MOST), &AWAY, default_microphone)?;
-        self.recording = Some(Recording { chat, small, microphone, over: None });
+        let card = engine.card;
+        let reader = reader(engine, microphone.rate, self.choice.language.clone());
+        let live = (!self.choice.no_live).then(|| {
+            let ctx = ctx.clone();
+            Live::start(reader.clone(), card, microphone.samples.clone(), microphone.rate, move || ctx.request_repaint())
+        });
+        self.recording = Some(Recording { chat, reader, card, live, microphone, over: None });
         Ok(())
     }
     pub fn poll(&mut self, tabs: &mut [Tab], ctx: &egui::Context) {
@@ -177,10 +186,11 @@ impl Voice {
                     ctx.request_repaint_after(Duration::from_millis(125));
                     return;
                 }
-                Err(_) => Err("Transcription stopped.".into()),
+                Err(_) => Read { text: Err("Transcription stopped.".into()), took: None },
             };
+            self.took = result.took.or(self.took);
             if let Some(t) = tabs.iter_mut().find(|t| t.chat.id == *id) {
-                match result {
+                match result.text {
                     Ok(s) => {
                         if !t.draft.is_empty() {
                             t.draft.push(' ')
@@ -210,19 +220,27 @@ impl Voice {
 
     /// Ends the recording and turns it into text, in the background.
     pub fn finish(&mut self) {
-        let Some(Recording { chat, small, microphone, over }) = self.recording.take() else { return };
+        let Some(Recording { chat, reader, card, mut live, microphone, over }) = self.recording.take() else { return };
         self.ended = Some(Instant::now());
         let Microphone { rate, samples, stop, ended, .. } = microphone;
         drop(stop);
         let (tx, rx) = channel();
         self.pending = Some((chat, rx));
+        // The card, or the processor, is now for the whole text only.
+        if let Some(live) = live.as_mut() {
+            live.stop.store(true, Ordering::Relaxed);
+        }
         std::thread::spawn(move || {
+            let begun = Instant::now();
             // The last sound is in once the microphone was let go.
             if over.is_none() {
                 let _ = ended.recv_timeout(Duration::from_secs(5));
             }
-            let result = samples.lock().map_err(|_| "Could not read microphone.".to_string()).and_then(|a| transcribe(&a, rate, small));
-            let _ = tx.send(result);
+            let samples = samples.lock().map(|all| all.clone());
+            let text = samples.as_ref().map_err(|_| "Could not read microphone.".to_string()).and_then(|a| read_all(&reader, card, a, rate, live));
+            let seconds = samples.map_or(0., |all| all.len() as f32 / rate as f32);
+            let took = (!card && text.is_ok()).then(|| (seconds, begun.elapsed().as_secs_f32()));
+            let _ = tx.send(Read { text, took });
         });
     }
 
@@ -241,6 +259,51 @@ impl Voice {
         true
     }
 
+    /// The words so far, in a card above the message box. They go into the message when the recording is done.
+    pub fn words(&self, ui: &mut Ui, chat: i64) {
+        let live = self.recording.as_ref().filter(|r| r.chat == chat).and_then(|r| r.live.as_ref());
+        let Some(Ok(words)) = live.map(|live| live.words.lock()) else { return };
+        if words.sure.is_empty() && words.now.is_empty() {
+            return;
+        }
+        look::pane(ui, look::card(), Margin::symmetric(16, 10), false, |ui| {
+            ui.set_width(ui.available_width());
+            ScrollArea::vertical().id_salt("heard").max_height(84.).stick_to_bottom(true).auto_shrink([false, true]).overlay(ui, |ui| {
+                let mut job = egui::text::LayoutJob::default();
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                job.append(&words.sure, 0., egui::TextFormat::simple(font.clone(), ink()));
+                let gap = if words.sure.is_empty() || words.now.is_empty() { "" } else { " " };
+                job.append(&format!("{gap}{}", words.now), 0., egui::TextFormat::simple(font, dim()));
+                ui.add(Label::new(job).wrap());
+            });
+        });
+    }
+
+    /// Gets what this PC needs. It was asked for with a click that names the size.
+    pub fn set_up(&mut self, ctx: &egui::Context) {
+        let Some(data) = self.data.clone() else { return };
+        let (setup, (sender, done), exact, ctx) = (Arc::new(whisper::Setup::default()), channel(), self.choice.exact, ctx.clone());
+        self.setup_problem = None;
+        self.setup = Some((setup.clone(), done));
+        std::thread::spawn(move || {
+            let _ = sender.send(whisper::get(exact, &data, &setup));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Takes the end of the setting up, if it has come.
+    pub fn check_setup(&mut self) {
+        let Some((_, done)) = &self.setup else { return };
+        let done = match done.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Ok(done) => done,
+            Err(_) => Err("The download ended early.".into()),
+        };
+        self.setup = None;
+        // Nothing is said if it was stopped by the user.
+        self.setup_problem = done.err().filter(|why| !why.is_empty());
+    }
+
     /// How long it has been, and the sound of the last seconds.
     pub fn sound(&self, ui: &mut Ui, rect: Rect) {
         let Some(r) = &self.recording else { return };
@@ -250,7 +313,7 @@ impl Voice {
         ui.shrink_clip_rect(rect);
         ui.label(format!("{}:{:02}", seconds / 60, seconds % 60));
         if let Some((why, _)) = &r.over {
-            controls::cut(ui, RichText::new(format!("Recording stopped: {why}")).color(AMBER));
+            controls::cut(ui, RichText::new(format!("Recording stopped: {why}")).color(amber()));
             return;
         }
         let rect = ui.available_rect_before_wrap();
@@ -260,70 +323,139 @@ impl Voice {
                 let peak = chunk.iter().fold(0.0_f32, |v, s| v.max(s.abs()));
                 let c = rect.right_center() - vec2(5. * i as f32 + 2., 0.);
                 let d = vec2(0., (peak * 36.).clamp(1., 14.));
-                ui.painter().line_segment([c - d, c + d], egui::Stroke::new(2., TEXT));
+                ui.painter().line_segment([c - d, c + d], egui::Stroke::new(2., ink()));
             }
         }
         ui.ctx().request_repaint_after(Duration::from_millis(35));
     }
 }
-fn wave(samples: &[f32], rate: u32) -> Vec<u8> {
-    let n = samples.len() * 16000 / rate as usize;
-    let len = (n * 2) as u32;
-    let mut wav = b"RIFF".to_vec();
-    wav.extend((36 + len).to_le_bytes());
-    wav.extend(b"WAVEfmt ");
-    for v in [16u32, 0x00010001, 16000, 32000, 0x00100002] {
-        wav.extend(v.to_le_bytes());
-    }
-    wav.extend(b"data");
-    wav.extend(len.to_le_bytes());
-    for i in 0..n {
-        let start = i * rate as usize / 16000;
-        let end = ((i + 1) * rate as usize / 16000).max(start + 1);
-        let sample = samples[start..end].iter().sum::<f32>() / (end - start) as f32;
-        wav.extend(((sample * 32767.) as i16).to_le_bytes());
-    }
-    wav
+/// Reads a piece of a recording.
+type Reader = Arc<dyn Fn(&[f32], How, &AtomicBool) -> Result<String, String> + Send + Sync>;
+
+fn reader(engine: Engine, rate: u32, language: Option<String>) -> Reader {
+    Arc::new(move |samples, how, stop| engine.read(samples, rate, language.as_deref(), how, stop))
 }
-fn transcribe(samples: &[f32], rate: u32, small: bool) -> Result<String, String> {
-    if samples.len() < rate as usize / 3 || !samples.iter().any(|s| s.abs() > 0.003) {
+
+fn transcribe(read: &Reader, samples: &[f32], rate: u32) -> Result<String, String> {
+    if !whisper::has_speech(samples, rate) {
         return Err("No speech detected. Try again.".into());
     }
-    let (cli, model) = paths(small)?;
-    let mut process = Command::new(&cli)
-        .current_dir(cli.parent().unwrap())
-        .creation_flags(0x08000000)
-        .arg("-m")
-        .arg(model)
-        .args(["-l", "auto", "-nt", "-np", "-f", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let sent = process.stdin.take().unwrap().write_all(&wave(samples, rate));
-    let result = process.wait_with_output().map_err(|e| e.to_string())?;
-    if sent.is_err() || !result.status.success() {
-        return Err("Whisper failed. Try the smaller model in Settings.".into());
-    }
-    let text = String::from_utf8_lossy(&result.stdout).split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = read(samples, How::Full, &AtomicBool::new(false))?;
     if text.is_empty() {
         return Err("No speech detected.".into());
     }
     Ok(text)
 }
-#[test]
-fn converts_to_mono_pcm() {
-    let bytes = wave(&vec![0.5; 48000], 48000);
-    assert_eq!(bytes.len(), 32044);
-    assert_eq!(&bytes[40..44], &32000u32.to_le_bytes());
-    assert_eq!(&bytes[44..46], &16383i16.to_le_bytes());
+
+/// What is heard while someone still speaks.
+#[derive(Default)]
+struct Words {
+    /// Read up to a pause, as exactly as it can be. These sounds are not read again.
+    sure: String,
+    /// How many samples that was.
+    upto: usize,
+    /// Read quickly, and read again with the next words.
+    now: String,
+}
+
+/// Reads the recording while it goes on.
+struct Live {
+    words: Arc<Mutex<Words>>,
+    stop: Arc<AtomicBool>,
+    /// It answers when it has ended.
+    ended: Receiver<()>,
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// If the quick reading takes longer than this, the PC is too slow for it, and words come only at pauses.
+const TOO_SLOW: Duration = Duration::from_secs(5);
+
+impl Live {
+    fn start(reader: Reader, card: bool, samples: Samples, rate: u32, tell: impl Fn() + Send + 'static) -> Self {
+        let words = Arc::new(Mutex::new(Words::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tell_ended, ended) = channel();
+        let (heard, stopped) = (words.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let (mut from, mut read, mut quick) = (0, 0, true);
+            let mut rest = Duration::from_millis(300);
+            while !stopped.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(100).min(rest));
+                rest = rest.saturating_sub(Duration::from_millis(100));
+                if !rest.is_zero() {
+                    continue;
+                }
+                let part = samples.lock().map(|all| all[from..].to_vec()).unwrap_or_default();
+                let begun = Instant::now();
+                // With a card everything is read once more at the end, so nothing has to be sure here.
+                let how = if card { How::Live } else { How::Full };
+                if let Some(at) = whisper::cut(&part, rate) {
+                    let said = if whisper::has_speech(&part[..at], rate) { reader(&part[..at], how, &stopped) } else { Ok(String::new()) };
+                    let Ok(said) = said else { break };
+                    from += at;
+                    read = 0;
+                    if let Ok(mut words) = heard.lock() {
+                        let said = whisper::without_notes(&said);
+                        if !words.sure.is_empty() && !said.is_empty() {
+                            words.sure.push(' ');
+                        }
+                        words.sure.push_str(&said);
+                        words.upto = from;
+                        words.now.clear();
+                    }
+                    tell();
+                } else if quick && part.len() >= read + rate as usize * 7 / 10 && whisper::has_speech(&part[read..], rate) {
+                    let Ok(said) = reader(&part, How::Live, &stopped) else { break };
+                    read = part.len();
+                    if let Ok(mut words) = heard.lock() {
+                        words.now = whisper::without_notes(&said);
+                    }
+                    tell();
+                    quick = begun.elapsed() < TOO_SLOW;
+                }
+                // Half of the time is left to the agents and everything else on this PC.
+                rest = begun.elapsed().clamp(Duration::from_millis(300), Duration::from_secs(3));
+            }
+            let _ = tell_ended.send(());
+        });
+        Self { words, stop, ended }
+    }
+
+    /// What is sure, and how many samples need not be read again.
+    fn end(self) -> (String, usize) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.ended.recv_timeout(Duration::from_secs(5));
+        self.words.lock().map(|words| (words.sure.clone(), words.upto)).unwrap_or_default()
+    }
+}
+
+/// The end of the recording: with a card all of it is read, and otherwise what was not sure yet.
+fn read_all(read: &Reader, card: bool, samples: &[f32], rate: u32, live: Option<Live>) -> Result<String, String> {
+    // With a card nothing of it is used, so nothing waits for it.
+    let (sure, upto) = live.filter(|_| !card).map(Live::end).unwrap_or_default();
+    if card || sure.is_empty() {
+        return transcribe(read, samples, rate);
+    }
+    let rest = &samples[upto.min(samples.len())..];
+    if !whisper::has_speech(rest, rate) {
+        return Ok(sure);
+    }
+    let last = read(rest, How::Full, &AtomicBool::new(false))?;
+    Ok(format!("{sure} {}", whisper::without_notes(&last)).trim().to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
+
+    fn none() -> Reader {
+        Arc::new(|_, _, _| Ok(String::new()))
+    }
 
     /// Stands in for a microphone. It tells when it was let go.
     struct Fake(Arc<AtomicBool>);
@@ -340,7 +472,7 @@ mod tests {
             samples.lock().unwrap().extend([0.5; 3200]);
             Ok((held, 1600))
         });
-        (Recording { chat: 1, small: true, microphone: microphone.unwrap(), over: None }, released)
+        (Recording { chat: 1, reader: none(), card: false, live: None, microphone: microphone.unwrap(), over: None }, released)
     }
 
     /// Nothing is drawn in between. The reason comes, and the sound is still there.
@@ -384,6 +516,59 @@ mod tests {
         }
     }
 
+    /// Says how it was asked and for how many seconds.
+    fn echo() -> Reader {
+        Arc::new(|samples, how, _| Ok(format!("{}{}", if how == How::Full { "full" } else { "live" }, samples.len() / 1600)))
+    }
+
+    fn talk(seconds: f32, high: f32) -> Vec<f32> {
+        (0..(seconds * 1600.) as usize).map(|n| (n as f32 * 0.7).sin() * high).collect()
+    }
+
+    fn until(live: &Live, what: impl Fn(&Words) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !what(&live.words.lock().unwrap()) {
+            assert!(Instant::now() < end, "it never came");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn words_come_while_someone_speaks_and_are_read_only_once_without_a_card() {
+        for card in [false, true] {
+            let samples = Samples::default();
+            samples.lock().unwrap().extend(talk(3., 0.3));
+            let live = Live::start(echo(), card, samples.clone(), 1600, || ());
+            until(&live, |words| words.now == "live3" && words.sure.is_empty());
+            // A pause: what came before it is sure.
+            samples.lock().unwrap().extend([talk(3., 0.3), talk(1., 0.), talk(2., 0.3)].concat());
+            until(&live, |words| !words.sure.is_empty() && !words.now.is_empty());
+            assert_eq!(live.words.lock().unwrap().sure, if card { "live6" } else { "full6" });
+            let all = samples.lock().unwrap().clone();
+            assert_eq!(read_all(&echo(), card, &all, 1600, Some(live)).unwrap(), if card { "full9" } else { "full6 full2" });
+            assert_eq!(read_all(&echo(), card, &all, 1600, None).unwrap(), "full9");
+        }
+        assert!(read_all(&echo(), false, &talk(3., 0.), 1600, None).is_err());
+    }
+
+    /// The end does not wait for a slow reading of the words so far.
+    #[test]
+    fn the_end_stops_the_reading_that_goes_on() {
+        let slow: Reader = Arc::new(|_, how, stop| {
+            while how == How::Live && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if how == How::Live { Err(String::new()) } else { Ok("all".into()) }
+        });
+        let samples = Samples::default();
+        samples.lock().unwrap().extend(talk(3., 0.3));
+        let live = Live::start(slow.clone(), true, samples.clone(), 1600, || ());
+        std::thread::sleep(Duration::from_millis(600));
+        let begun = Instant::now();
+        assert_eq!(read_all(&slow, true, &samples.lock().unwrap(), 1600, Some(live)).unwrap(), "all");
+        assert!(begun.elapsed() < Duration::from_millis(500));
+    }
+
     fn tab() -> (Store, Tab) {
         let store = Store::in_memory().unwrap();
         let chat = Chat {
@@ -401,13 +586,36 @@ mod tests {
         let mut h = egui_kittest::Harness::builder().with_size(vec2(720., 90.)).with_pixels_per_point(scale).with_step_dt(1. / 60.).build_ui_state(
             |ui, (t, voice): &mut (Tab, Voice)| {
                 look::apply_once(ui.ctx());
-                ui.painter().rect_filled(ui.max_rect(), 0., look::BEHIND);
-                composer::compose(ui, t, &mut Vec::new(), &HashMap::new(), &HashMap::new(), voice, false);
+                ui.painter().rect_filled(ui.max_rect(), 0., look::behind());
+                composer::compose(ui, t, &mut Vec::new(), &HashMap::new(), &HashMap::new(), voice);
             },
             (t, Voice::default()),
         );
         h.run_steps(3);
         h
+    }
+
+    /// The words so far stand above the message box, and are gone with the recording. The draft gets nothing of them yet.
+    #[test]
+    fn the_words_so_far_are_shown_while_it_records() {
+        use egui_kittest::kittest::Queryable;
+        let mut voice = Voice::default();
+        begin(&mut voice);
+        let live = Live { words: Arc::new(Mutex::new(Words { sure: "Make the first".into(), upto: 0, now: "scene".into() })), stop: Arc::default(), ended: channel().1 };
+        voice.recording.as_mut().unwrap().live = Some(live);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(500., 200.)).allow_missing_glyphs().build_ui_state(
+            |ui, voice: &mut Voice| {
+                look::apply_once(ui.ctx());
+                voice.words(ui, 1);
+                voice.words(ui, 2);
+            },
+            voice,
+        );
+        h.run_steps(3);
+        h.get_by_label("Make the first scene");
+        h.state_mut().cancel();
+        h.run_steps(3);
+        assert!(h.query_by_label("Make the first scene").is_none());
     }
 
     fn begin(voice: &mut Voice) {

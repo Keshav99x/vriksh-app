@@ -71,7 +71,7 @@ impl VrikshApp {
         let (Some(memory), Some(mut page)) = (self.memory.clone(), self.page.take()) else { return };
         let mut wish = None;
         group(ui, "About me", "Your rules and likes for every project. Each new conversation begins with this page.", |ui| {
-            Frame::new().fill(Color32::from_black_alpha(90)).stroke(look::edge()).corner_radius(look::CORNER).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+            Frame::new().fill(look::sunken(90)).stroke(look::edge()).corner_radius(look::CORNER).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
                 let text = egui::TextEdit::multiline(&mut page.about).desired_width(f32::INFINITY).desired_rows(7).frame(Frame::new());
                 let r = ui.add(text);
                 ui.ctx().accesskit_node_builder(r.id, |node| node.set_label("About me"));
@@ -80,7 +80,7 @@ impl VrikshApp {
                 // The same rough measure as everywhere: three and a half letters a token.
                 let own: usize = page.about.lines().filter(|l| !l.starts_with(['#', '_'])).map(|l| l.len() + 1).sum();
                 let (used, most) = (own.saturating_sub(1) * 10 / 35, 600);
-                let (words, colour) = if own > MOST_ABOUT { ("Only the newest lines fit".to_owned(), AMBER) } else { (format!("About {used} of {most} tokens"), DIM) };
+                let (words, colour) = if own > MOST_ABOUT { ("Only the newest lines fit".to_owned(), amber()) } else { (format!("About {used} of {most} tokens"), dim()) };
                 ui.label(RichText::new(words).small().color(colour));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(page.changed(), look::primary("Save")).clicked() {
@@ -92,7 +92,7 @@ impl VrikshApp {
                 });
             });
             if let Some(problem) = &page.problem {
-                ui.add(Label::new(RichText::new(problem).color(AMBER)).wrap());
+                ui.add(Label::new(RichText::new(problem).color(amber())).wrap());
             }
         });
         group(ui, "Projects", "Agents look here only when a task needs it. Click a project to read its notes.", |ui| {
@@ -128,7 +128,7 @@ impl VrikshApp {
                     if ui.add_enabled(there, Button::new("Open folder")).clicked() {
                         wish = Some(Wish::Open(memory.folder().to_owned()));
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| controls::cut(ui, RichText::new(memory.folder().display().to_string()).color(DIM)));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| controls::cut(ui, RichText::new(memory.folder().display().to_string()).color(dim())));
                 });
             });
             if ui.add_enabled(there, Button::new("Clear everything")).clicked() {
@@ -213,12 +213,12 @@ impl VrikshApp {
 
 /// Asks before a line goes to every agent.
 pub(super) fn propose(ui: &mut Ui, id: i64, line: &str, acts: &mut Vec<Act>) {
-    look::pane(ui, Color32::from_gray(37), Margin::same(16), false, |ui| {
+    look::pane(ui, look::raised(), Margin::same(16), false, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.label(RichText::new("Remember this for all projects?").strong());
         ui.add(Label::new(line).wrap());
-        ui.add(Label::new(RichText::new("It goes into about-me.md, which each new conversation gets. You can change it in Settings.").color(DIM)).wrap());
+        ui.add(Label::new(RichText::new("It goes into about-me.md, which each new conversation gets. You can change it in Settings.").color(dim())).wrap());
         ui.horizontal(|ui| {
             if ui.add(look::primary("Remember")).clicked() {
                 acts.push(Act::Remember(id, true));

@@ -11,7 +11,7 @@ type Window = Harness<'static, Option<VrikshApp>>;
 fn open(data: &Path) -> Window {
     let (chats, mut ready) = (data.join("chats.db"), false);
     let programs = Programs { codex: Some("made-up/agent.exe".into()), ..Programs::default() };
-    let mut h = Harness::builder().with_size([1180.0, 780.0]).build_ui_state(
+    let mut h = Harness::builder().with_size([1180.0, 780.0]).allow_missing_glyphs().build_ui_state(
         move |ui, app: &mut Option<VrikshApp>| {
             if !std::mem::replace(&mut ready, true) {
                 look::apply(ui.ctx());
@@ -151,7 +151,7 @@ fn a_new_version_offers_a_restart_and_can_be_closed() {
     click(&mut h, "Close this message");
     assert!(h.query_by_label(LINE).is_none() && app(&mut h).new_version.is_none());
 
-    // What was typed and not sent is not lost without a question.
+    // Work is not cut off without a question.
     let folder = data.path().join("app");
     std::fs::create_dir(&folder).unwrap();
     let own = folder.join("Vriksh.exe");
@@ -160,17 +160,22 @@ fn a_new_version_offers_a_restart_and_can_be_closed() {
     a.own = Some(own.clone());
     a.held = Some(vriksh_app::update::hold(data.path()).unwrap());
     a.new_version = Some(true);
-    a.tabs[0].draft = "Not sent".into();
+    a.tabs[0].busy = true;
     h.run_steps(3);
     click(&mut h, "Restart");
     h.get_by_label("Restart now?");
     click(&mut h, "Cancel");
     eframe::App::on_exit(app(&mut h), None);
     assert!(app(&mut h).held.is_some(), "a usual end starts nothing");
-    app(&mut h).tabs[0].draft.clear();
+    // What is typed is kept, so it needs none.
+    app(&mut h).tabs[0].busy = false;
+    app(&mut h).tabs[0].draft = "Not sent".into();
+    h.run_steps(3);
     click(&mut h, "Restart");
     assert!(h.query_by_label("Restart now?").is_none());
     eframe::App::on_exit(app(&mut h), None);
+    let (id, store) = (app(&mut h).tabs[0].chat.id, vriksh_core::store::Store::open(&data.path().join("chats.db")).unwrap());
+    assert!(store.draft(id).unwrap().unwrap().contains("Not sent"));
     vriksh_app::update::hold(data.path()).expect("the next start can take the new version");
     let since = std::time::Instant::now();
     while !own.with_extension("again").exists() {

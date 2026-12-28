@@ -1,21 +1,97 @@
 //! Colours, fonts and shapes: neutral dark glass over the blurred desktop. All colour comes from the desktop picture.
 
 use egui::{vec2, Button, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui};
+use std::cell::Cell;
 use std::sync::Arc;
 
-pub const WHITE: Color32 = Color32::from_gray(242);
-pub const ON_WHITE: Color32 = Color32::from_gray(18);
-pub const TEXT: Color32 = Color32::from_gray(246);
-pub const DIM: Color32 = Color32::from_gray(177);
+thread_local! {
+    /// The window is drawn by one thread, which knows how it is drawn now.
+    static LIGHT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the window is drawn light now.
+pub fn is_light() -> bool {
+    LIGHT.get()
+}
+
+/// The colour of the dark window, which came first and stays as it was, and the one of the light window.
+fn two(dark: Color32, light: Color32) -> Color32 {
+    if is_light() { light } else { dark }
+}
+
+/// The fill of what stands out most: the main button, a switch that is on.
+pub fn accent() -> Color32 {
+    two(Color32::from_gray(242), Color32::from_gray(30))
+}
+/// The same, while the pointer is elsewhere.
+pub fn accent_resting() -> Color32 {
+    two(Color32::from_gray(204), Color32::from_gray(58))
+}
+/// Under the pointer.
+pub fn accent_over() -> Color32 {
+    two(Color32::WHITE, Color32::BLACK)
+}
+pub fn on_accent() -> Color32 {
+    two(Color32::from_gray(18), Color32::from_gray(250))
+}
+pub fn ink() -> Color32 {
+    two(Color32::from_gray(246), Color32::from_gray(24))
+}
+pub fn dim() -> Color32 {
+    two(Color32::from_gray(177), Color32::from_gray(80))
+}
 /// Links differ from other text by their underline. See [`underline_links`].
-pub const LINK: Color32 = Color32::WHITE;
+pub fn link() -> Color32 {
+    two(Color32::WHITE, Color32::BLACK)
+}
 /// Only for warnings and errors.
-pub const AMBER: Color32 = Color32::from_rgb(255, 206, 128);
-pub const RED: Color32 = Color32::from_rgb(255, 184, 176);
+pub fn amber() -> Color32 {
+    two(Color32::from_rgb(255, 206, 128), Color32::from_rgb(120, 68, 0))
+}
+pub fn red() -> Color32 {
+    two(Color32::from_rgb(255, 184, 176), Color32::from_rgb(152, 22, 14))
+}
 /// Shown where there is no glass.
-pub const BEHIND: Color32 = Color32::from_gray(10);
-/// Menus and dialogs, dark enough that nothing below them can be read through them.
-pub const MENU: Color32 = Color32::from_gray(30);
+pub fn behind() -> Color32 {
+    two(Color32::from_gray(10), Color32::from_gray(232))
+}
+/// Menus and dialogs, dense enough that nothing below them can be read through them.
+pub fn menu() -> Color32 {
+    two(Color32::from_gray(30), Color32::from_gray(253))
+}
+/// A card that lies on the chat.
+pub fn raised() -> Color32 {
+    two(Color32::from_gray(37), Color32::WHITE)
+}
+/// The message box.
+pub fn field() -> Color32 {
+    two(Color32::from_gray(45), Color32::WHITE)
+}
+/// Where a picture will be.
+pub fn still() -> Color32 {
+    two(Color32::from_gray(28), Color32::from_gray(238))
+}
+/// Behind the message box, so that the chat ends above it.
+pub fn dock() -> Color32 {
+    two(Color32::from_rgba_unmultiplied(22, 22, 23, 248), Color32::from_rgba_unmultiplied(251, 251, 251, 248))
+}
+/// Behind the title bar.
+pub fn header(alpha: u8) -> Color32 {
+    two(Color32::from_rgba_unmultiplied(26, 26, 26, alpha), Color32::from_rgba_unmultiplied(248, 248, 248, alpha))
+}
+/// Something that stands out from what is below it: a line, a chosen row, what is under the pointer.
+pub fn veil(alpha: u8) -> Color32 {
+    // The same step looks larger on a light ground.
+    two(Color32::from_white_alpha(alpha), Color32::from_black_alpha((f32::from(alpha) * 0.68).round() as u8))
+}
+/// Below a sign that lies on a picture.
+pub fn on_picture() -> Color32 {
+    two(Color32::from_black_alpha(170), Color32::from_white_alpha(215))
+}
+/// Something that lies deeper: a text field, code.
+pub fn sunken(alpha: u8) -> Color32 {
+    two(Color32::from_black_alpha(alpha), Color32::from_black_alpha(alpha / 9))
+}
 
 /// The corners of a control, a line of a list and a text field.
 pub const CORNER: u8 = 8;
@@ -51,9 +127,9 @@ impl OverlayScroll for egui::ScrollArea {
     fn overlay_viewport(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui, Rect)) {
         let original = ui.style().clone();
         let widgets = &mut ui.visuals_mut().widgets;
-        widgets.inactive.bg_fill = Color32::from_gray(94);
+        widgets.inactive.bg_fill = two(Color32::from_gray(94), Color32::from_gray(178));
         widgets.hovered.bg_fill = widgets.inactive.bg_fill;
-        widgets.active.bg_fill = Color32::from_rgb(192, 192, 193);
+        widgets.active.bg_fill = two(Color32::from_rgb(192, 192, 193), Color32::from_gray(110));
         self.show_viewport(ui, |ui, view| {
             ui.set_style(original.clone());
             contents(ui, view);
@@ -85,20 +161,27 @@ impl Strength {
 
 /// Frosted charcoal over the desktop. Sidebars add a small white gradient.
 pub fn pane_fill(strength: Strength, calm: bool) -> Color32 {
-    let alpha = match strength { Strength::Normal => 237, Strength::Clear => 213, Strength::Solid => 255 };
-    let base = if calm { 21 } else { 36 };
+    let alpha = match (strength, is_light()) {
+        (Strength::Solid, _) => 255,
+        (Strength::Normal, false) => 237,
+        (Strength::Clear, false) => 213,
+        // Dark letters need more of the light below them.
+        (Strength::Normal, true) => 245,
+        (Strength::Clear, true) => 232,
+    };
+    let base = match (is_light(), calm) { (false, true) => 21, (false, false) => 36, (true, true) => 251, (true, false) => 238 };
     Color32::from_rgba_unmultiplied(base, base, base, alpha)
 }
 /// A part of a pane that stands out a little.
 pub fn card() -> Color32 {
-    Color32::from_white_alpha(18)
+    veil(18)
 }
 /// The chat, tab or line that is chosen.
 pub fn chosen() -> Color32 {
-    Color32::from_white_alpha(46)
+    veil(46)
 }
 pub fn edge() -> Stroke {
-    Stroke::new(1.0, Color32::from_white_alpha(20))
+    Stroke::new(1.0, veil(20))
 }
 
 /// A piece of glass with its own content. Panes never lie on each other.
@@ -106,12 +189,12 @@ pub fn pane<R>(ui: &mut Ui, fill: Color32, margin: Margin, warning: bool, add: i
     let shown = Frame::new().fill(fill).corner_radius(CARD_CORNER).inner_margin(margin).show(ui, add);
     let rect = shown.response.rect;
     if warning {
-        ui.painter().rect_stroke(rect, CARD_CORNER, Stroke::new(1.0, AMBER), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, CARD_CORNER, Stroke::new(1.0, amber()), StrokeKind::Inside);
         return shown.inner;
     }
     ui.painter().rect_stroke(rect, CARD_CORNER, edge(), StrokeKind::Inside);
     // Light falls on the upper edge.
-    let top = Stroke::new(1.0, Color32::from_white_alpha(20));
+    let top = Stroke::new(1.0, two(Color32::from_white_alpha(20), Color32::TRANSPARENT));
     for part in [0.15, 0.4, 0.8] {
         let clip = Rect::from_min_size(rect.min, vec2(rect.width(), CARD_CORNER as f32 * part)).intersect(ui.clip_rect());
         ui.painter().with_clip_rect(clip).rect_stroke(rect, CARD_CORNER, top, StrokeKind::Inside);
@@ -121,7 +204,7 @@ pub fn pane<R>(ui: &mut Ui, fill: Color32, margin: Margin, warning: bool, add: i
 
 /// The one prominent button of a pane.
 pub fn primary(text: &str) -> Button<'static> {
-    Button::new(RichText::new(text).color(ON_WHITE).family(bold())).fill(WHITE)
+    Button::new(RichText::new(text).color(on_accent()).family(bold())).fill(accent())
 }
 
 /// A thick rounded bar that fills up, like a slider on a phone.
@@ -132,7 +215,7 @@ pub fn bar(ui: &mut Ui, part: f32, fill: Color32) {
         info.value = Some(part as f64);
         info
     });
-    ui.painter().rect_filled(rect, CAPSULE, Color32::from_white_alpha(32));
+    ui.painter().rect_filled(rect, CAPSULE, veil(32));
     if part > 0.0 {
         let mut full = rect;
         full.set_width((rect.width() * part.min(1.0)).max(rect.height()));
@@ -153,11 +236,11 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *on, text));
     let track = Rect::from_min_size(rect.left_center() - vec2(0.0, track.y / 2.0), track);
-    let (fill, knob, x) = if *on { (WHITE, ON_WHITE, track.right() - 10.0) } else { (Color32::from_white_alpha(46), WHITE, track.left() + 10.0) };
+    let (fill, knob, x) = if *on { (accent(), on_accent(), track.right() - 10.0) } else { (veil(46), accent(), track.left() + 10.0) };
     ui.painter().rect_filled(track, CAPSULE, fill);
     ui.painter().circle_filled(egui::pos2(x, track.center().y), 7.0, knob);
     if response.has_focus() {
-        ui.painter().rect_stroke(track.expand(2.0), CAPSULE, Stroke::new(1.0, WHITE), StrokeKind::Inside);
+        ui.painter().rect_stroke(track.expand(2.0), CAPSULE, Stroke::new(1.0, accent()), StrokeKind::Inside);
     }
     let at = egui::pos2(track.right() + gap, rect.center().y - words.size().y / 2.0);
     ui.painter().galley(at, words, ui.visuals().text_color());
@@ -174,8 +257,8 @@ pub fn underline_links<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         for at in from..list.next_idx().0 {
             list.mutate_shape(egui::layers::ShapeIdx(at), |shape| {
                 if let egui::Shape::Text(text) = &mut shape.shape {
-                    if text.fallback_color == LINK {
-                        text.underline = Stroke::new(1.0, LINK);
+                    if text.fallback_color == link() {
+                        text.underline = Stroke::new(1.0, link());
                     }
                     // The copy button of a code block is written with a sign.
                     let icon = match text.galley.text() {
@@ -184,7 +267,7 @@ pub fn underline_links<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
                         _ => return,
                     };
                     let middle = text.pos + text.galley.rect.center().to_vec2();
-                    shape.shape = egui::Shape::Vec(icon.shapes(middle, DIM, 0.0));
+                    shape.shape = egui::Shape::Vec(icon.shapes(middle, dim(), 0.0));
                 }
             });
         }
@@ -192,8 +275,9 @@ pub fn underline_links<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     shown
 }
 
-/// Quiet colours for code on a dark neutral surface.
+/// Quiet colours for code on a neutral surface.
 pub const CODE_THEME: &[u8] = include_bytes!("code.tmTheme");
+pub const CODE_THEME_LIGHT: &[u8] = include_bytes!("code-light.tmTheme");
 
 /// Whether Windows was asked to show no animations.
 #[derive(Clone, Copy)]
@@ -265,11 +349,48 @@ pub fn apply_once(ctx: &egui::Context) {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    ctx.set_fonts(fonts());
-    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_fonts(fonts(None, None));
+    set_light(ctx, false);
+}
+
+/// Draws the window light or dark from now on.
+pub fn set_light(ctx: &egui::Context, light: bool) {
+    LIGHT.set(light);
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.all_styles_mut(style);
     #[cfg(windows)]
     set_calm(ctx, windows_is_calm());
+}
+
+/// Takes other letters for the text and for code, or the usual ones.
+pub fn set_letters(ctx: &egui::Context, text: Option<&str>, code: Option<&str>) {
+    ctx.set_fonts(fonts(text, code));
+}
+
+/// Fonts of Windows and of Office that are good to read: their name, their file, and the file of the heavy one.
+const LETTERS: [(&str, &str, &str); 9] = [
+    ("Arial", "arial.ttf", "arialbd.ttf"),
+    ("Calibri", "calibri.ttf", "calibrib.ttf"),
+    ("Candara", "Candara.ttf", "Candarab.ttf"),
+    ("Comic Sans MS", "comic.ttf", "comicbd.ttf"),
+    ("Georgia", "georgia.ttf", "georgiab.ttf"),
+    ("Tahoma", "tahoma.ttf", "tahomabd.ttf"),
+    ("Times New Roman", "times.ttf", "timesbd.ttf"),
+    ("Trebuchet MS", "trebuc.ttf", "trebucbd.ttf"),
+    ("Verdana", "verdana.ttf", "verdanab.ttf"),
+];
+const CODE_LETTERS: [(&str, &str); 4] = [("Cascadia Code", "CascadiaCode.ttf"), ("Consolas", "consola.ttf"), ("Courier New", "cour.ttf"), ("Lucida Console", "lucon.ttf")];
+
+fn font_folder() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts")
+}
+
+/// The other fonts that this PC has, for the text and for code.
+pub fn letters() -> (Vec<&'static str>, Vec<&'static str>) {
+    let folder = font_folder();
+    let text = LETTERS.iter().filter(|(_, file, heavy)| folder.join(file).is_file() && folder.join(heavy).is_file()).map(|(name, ..)| *name).collect();
+    let code = CODE_LETTERS.iter().filter(|(_, file)| folder.join(file).is_file()).map(|(name, _)| *name).collect();
+    (text, code)
 }
 
 pub fn style(style: &mut egui::Style) {
@@ -303,25 +424,25 @@ pub fn style(style: &mut egui::Style) {
     style.spacing.tooltip_width = 300.0;
     style.spacing.window_margin = Margin::same(16);
     let v = &mut style.visuals;
-    v.override_text_color = Some(TEXT);
+    v.override_text_color = Some(ink());
     v.panel_fill = Color32::TRANSPARENT;
-    v.window_fill = MENU;
-    v.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(34));
+    v.window_fill = menu();
+    v.window_stroke = Stroke::new(1.0, veil(34));
     v.window_corner_radius = CornerRadius::same(CARD_CORNER);
     v.menu_corner_radius = CornerRadius::same(CARD_CORNER);
-    v.extreme_bg_color = Color32::from_black_alpha(110);
-    v.ime_composition.active_underline_stroke.color = WHITE;
-    v.ime_composition.inactive_underline_stroke.color = DIM;
-    v.weak_text_color = Some(DIM);
+    v.extreme_bg_color = sunken(110);
+    v.ime_composition.active_underline_stroke.color = accent();
+    v.ime_composition.inactive_underline_stroke.color = dim();
+    v.weak_text_color = Some(dim());
     v.disabled_alpha = 0.65;
-    v.code.bg_color = Color32::from_white_alpha(26);
-    v.faint_bg_color = Color32::from_white_alpha(8);
-    v.hyperlink_color = LINK;
-    v.text_cursor.stroke.color = WHITE;
-    v.warn_fg_color = AMBER;
-    v.error_fg_color = RED;
-    v.selection.bg_fill = Color32::from_white_alpha(60);
-    v.selection.stroke = Stroke::new(1.0, TEXT);
+    v.code.bg_color = veil(26);
+    v.faint_bg_color = veil(8);
+    v.hyperlink_color = link();
+    v.text_cursor.stroke.color = accent();
+    v.warn_fg_color = amber();
+    v.error_fg_color = red();
+    v.selection.bg_fill = veil(60);
+    v.selection.stroke = Stroke::new(1.0, ink());
     for (state, fill) in [
         (&mut v.widgets.noninteractive, 10),
         (&mut v.widgets.inactive, 24),
@@ -330,10 +451,10 @@ pub fn style(style: &mut egui::Style) {
         (&mut v.widgets.open, 40),
     ] {
         state.corner_radius = CornerRadius::same(CORNER);
-        state.bg_fill = Color32::from_white_alpha(fill);
+        state.bg_fill = veil(fill);
         state.weak_bg_fill = state.bg_fill;
         state.bg_stroke = Stroke::NONE;
-        state.fg_stroke.color = TEXT;
+        state.fg_stroke.color = ink();
         state.expansion = 0.0;
     }
     v.widgets.noninteractive.bg_stroke = edge();
@@ -344,17 +465,22 @@ pub fn bold() -> FontFamily {
 }
 
 /// Windows' own fonts, with others behind them for scripts and symbols they lack.
-fn fonts() -> FontDefinitions {
+fn fonts(text: Option<&str>, code: Option<&str>) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
-    let folder = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    let folder = font_folder();
+    let chosen = LETTERS.iter().find(|(name, ..)| Some(*name) == text);
+    let chosen_code = CODE_LETTERS.iter().find(|(name, _)| Some(*name) == code);
     let mut load = |name: &str, file: &str| {
         std::fs::read(folder.join(file)).is_ok_and(|data| {
             fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_owned(data)));
             true
         })
     };
-    let (text, heavy) = (load("text", "SegUIVar.ttf") || load("text", "segoeui.ttf"), load("heavy", "seguisb.ttf"));
-    let code = load("code", "CascadiaMono.ttf") || load("code", "consola.ttf");
+    // One that was removed from this PC since then is not missed.
+    let (own, own_heavy) = chosen.map_or((false, false), |(_, file, heavy)| (load("text", file), load("heavy", heavy)));
+    let own_code = chosen_code.is_some_and(|(_, file)| load("code", file));
+    let (text, heavy) = (own || load("text", "SegUIVar.ttf") || load("text", "segoeui.ttf"), own_heavy || load("heavy", "seguisb.ttf"));
+    let code = own_code || load("code", "CascadiaMono.ttf") || load("code", "consola.ttf");
     let behind: Vec<String> =
         [("indic", "Nirmala.ttc"), ("symbols", "seguisym.ttf")].into_iter().filter(|(n, f)| load(n, f)).map(|(n, _)| n.to_owned()).collect();
     let mut family = |family: FontFamily, first: Option<&str>, from: FontFamily| {

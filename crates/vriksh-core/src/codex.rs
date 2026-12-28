@@ -36,6 +36,8 @@ enum Request {
     /// Whether the conversation is new.
     Thread(bool),
     Turn,
+    /// One more message for the running turn, by our name for it.
+    Add(String),
     Other,
 }
 
@@ -59,6 +61,8 @@ pub struct Codex {
     turn: Option<String>,
     /// Prompts sent before the conversation was open.
     waiting: Vec<Prompt>,
+    /// A message for the running turn, before Codex had named it.
+    early: Option<(String, Prompt)>,
     limit_told: bool,
     /// The user pressed Stop before Codex had named the turn.
     stop_soon: bool,
@@ -97,6 +101,7 @@ impl Codex {
             thread: None,
             turn: None,
             waiting: Vec::new(),
+            early: None,
             limit_told: false,
             stop_soon: false,
             only_account: false,
@@ -203,8 +208,6 @@ impl Codex {
     }
 
     fn start_turn(&mut self, thread: &str, prompt: &Prompt) {
-        let mut input = vec![json!({ "type": "text", "text": prompt.text })];
-        input.extend(prompt.images.iter().map(|path| json!({ "type": "localImage", "path": path })));
         let (approval, reviewer, sandbox) = self.policy();
         let sandbox = match sandbox {
             "read-only" => json!({ "type": "readOnly" }),
@@ -213,7 +216,7 @@ impl Codex {
         };
         let mut params = json!({
             "threadId": thread,
-            "input": input,
+            "input": input(prompt),
             "approvalPolicy": approval,
             "approvalsReviewer": reviewer,
             "sandboxPolicy": sandbox,
@@ -332,6 +335,7 @@ impl Codex {
                 self.turn_started(text(&result["turn"], "id"));
                 Vec::new()
             }
+            Request::Add(id) => vec![Event::Taken { id }],
             Request::Other => Vec::new(),
         }
     }
@@ -350,8 +354,11 @@ impl Codex {
             Request::Thread(_) | Request::Turn => {
                 self.waiting.clear();
                 self.stop_soon = false;
+                self.early = None;
                 vec![Event::TurnEnded { outcome: Outcome::Failed, message }]
             }
+            // The turn was over already, or it is one that takes no messages, such as a review.
+            Request::Add(id) => vec![Event::NotTaken { id }],
             Request::Login(number) if number != self.logins => Vec::new(),
             Request::Login(_) => vec![Event::AccountProblem { message: format!("The sign-in could not be started. {message}") }],
             Request::Logout => vec![Event::AccountProblem { message: format!("Codex could not sign out. {message}") }],
@@ -364,6 +371,14 @@ impl Codex {
         if std::mem::take(&mut self.stop_soon) {
             self.stop();
         }
+        if let Some((id, prompt)) = self.early.take() {
+            self.add_to_turn(id, &prompt);
+        }
+    }
+
+    fn add_to_turn(&mut self, id: String, prompt: &Prompt) {
+        let params = json!({ "threadId": self.thread, "expectedTurnId": self.turn, "input": input(prompt) });
+        self.request("turn/steer", params, Request::Add(id));
     }
 
     fn asked(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Event> {
@@ -506,6 +521,7 @@ impl Codex {
                     _ => Outcome::Failed,
                 };
                 events.push(Event::TurnEnded { outcome, message: text(&turn["error"], "message") });
+                events.extend(self.early.take().map(|(id, _)| Event::NotTaken { id }));
                 events
             }
             _ => Vec::new(),
@@ -519,14 +535,16 @@ impl Codex {
             let [all, again, written] = ["inputTokens", "cachedInputTokens", "outputTokens"].map(|name| told[name].as_u64().unwrap_or(0));
             Tokens { fresh: all.saturating_sub(again), again, written, partly: false }
         };
+        let last = read(&told["last"]);
+        let size = (last.fresh + last.again > 0).then(|| Event::Size(last.all()));
         let total = read(&told["total"]);
         let used = match self.counted.replace(total) {
             Some(before) => total.since(before),
             None if self.turn.is_some() => read(&told["last"]),
             // It only tells what was used before.
-            None => return Vec::new(),
+            None => return size.into_iter().collect(),
         };
-        if used.all() > 0 { vec![Event::Tokens(used)] } else { Vec::new() }
+        (used.all() > 0).then_some(Event::Tokens(used)).into_iter().chain(size).collect()
     }
 
     fn trouble(&mut self, error: &Value) -> Vec<Event> {
@@ -614,6 +632,18 @@ impl Adapter for Codex {
         }
     }
 
+    fn add(&mut self, id: &str, prompt: &Prompt) -> bool {
+        if self.only_account {
+            return false;
+        }
+        if self.turn.is_some() {
+            self.add_to_turn(id.to_owned(), prompt);
+        } else {
+            self.early = Some((id.to_owned(), prompt.clone()));
+        }
+        true
+    }
+
     fn change(&mut self, settings: &Settings) -> bool {
         let old = std::mem::replace(&mut self.launch.settings, settings.clone());
         old.model.is_none() || settings.model.is_some() || self.usual.is_some()
@@ -655,6 +685,7 @@ impl Adapter for Codex {
             }
             _ => {
                 self.waiting.clear();
+                self.early = None;
                 self.stop_soon = true;
             }
         }
@@ -663,6 +694,13 @@ impl Adapter for Codex {
     fn outgoing(&mut self) -> Vec<String> {
         std::mem::take(&mut self.out)
     }
+}
+
+/// The user's words and pictures, as Codex wants them.
+fn input(prompt: &Prompt) -> Vec<Value> {
+    let mut input = vec![json!({ "type": "text", "text": prompt.text })];
+    input.extend(prompt.images.iter().map(|path| json!({ "type": "localImage", "path": path })));
+    input
 }
 
 /// When Codex asks, who answers, and what it can reach on its own.

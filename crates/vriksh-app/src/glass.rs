@@ -40,6 +40,8 @@ pub struct Glass {
     slides: bool,
     looked: Option<Instant>,
     caption: Option<Color32>,
+    /// Whether Windows was told that the window is light.
+    light: bool,
 }
 
 impl Glass {
@@ -130,8 +132,8 @@ impl Glass {
         let ctx = ui.ctx();
         self.update(ctx);
         let (all, scale) = (ctx.content_rect(), ctx.pixels_per_point());
-        ui.painter().rect_filled(all, 0.0, look::BEHIND);
-        let mut caption = look::BEHIND;
+        ui.painter().rect_filled(all, 0.0, look::behind());
+        let mut caption = look::behind();
         if self.now() != Strength::Solid {
             let mut corner = POINT { x: 0, y: 0 };
             if let Some(hwnd) = self.window {
@@ -145,6 +147,10 @@ impl Glass {
                     caption = top_colour(picture, place, all);
                 }
             }
+        }
+        if let Some(hwnd) = self.window.filter(|_| self.light != look::is_light()) {
+            self.light = look::is_light();
+            set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(!self.light));
         }
         if let Some(hwnd) = self.window.filter(|_| self.caption != Some(caption)) {
             // The title bar takes the colour that is just below it.
@@ -191,17 +197,25 @@ fn set(hwnd: isize, attribute: DWMWINDOWATTRIBUTE, value: i32) {
     unsafe { DwmSetWindowAttribute(hwnd as HWND, attribute as u32, (&raw const value).cast(), size_of::<i32>() as u32) };
 }
 
+/// One of the switches in the Windows settings under Colours. All of them are on in a new Windows.
+fn windows_switch(name: &str) -> bool {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide(name));
+    let (mut on, mut size) = (1u32, 4u32);
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut on).cast(), &mut size) };
+    read != ERROR_SUCCESS || on != 0
+}
+
+/// Whether apps are light in Windows. egui is told of a change only while it has no wish of its own, so Vriksh looks itself.
+pub fn windows_is_light() -> bool {
+    windows_switch("AppsUseLightTheme")
+}
+
 /// Whether the user lets windows be see-through, and no battery saver asks for less.
 fn transparency_wanted() -> bool {
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (key, name) = (wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("EnableTransparency"));
-    let (mut on, mut size) = (1u32, 4u32);
     let mut power = SYSTEM_POWER_STATUS::default();
-    unsafe {
-        let read = RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut on).cast(), &mut size);
-        let saving = GetSystemPowerStatus(&mut power) != 0 && power.SystemStatusFlag == 1;
-        (read != ERROR_SUCCESS || on != 0) && !saving
-    }
+    let saving = unsafe { GetSystemPowerStatus(&mut power) } != 0 && power.SystemStatusFlag == 1;
+    windows_switch("EnableTransparency") && !saving
 }
 
 /// What Windows told since the last look: [`MINIMISED`], [`ASLEEP`]. It comes also while nothing is drawn.

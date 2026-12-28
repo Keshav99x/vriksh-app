@@ -34,7 +34,8 @@ of your code. Both run on your PC, without a graphics card. They need extra file
 1. For the code map, install [Python 3.12](https://www.python.org/downloads/windows/). The search in documents works without it.
 2. Open PowerShell in the Vriksh folder and run `powershell -ExecutionPolicy Bypass -File scripts\get-tools.ps1`. It loads about 60 MB.
 
-**Voice dictation** needs a PC with an NVIDIA card and about 1.5 GB: run `scripts\get-whisper.ps1` in the same way.
+**Voice dictation** runs on your PC. Open **Settings > Dictation** and click **Get it** (about 70 MB). With an NVIDIA card there is a larger and more exact version, about 1.5 GB: run
+`scripts\get-whisper.ps1` in the same way as above. Dictation without a card needs the [Visual C++ package](https://aka.ms/vs/17/release/vc_redist.x64.exe) of Microsoft, which most PCs have. Vriksh tells you if it is missing.
 
 **A new version:** Vriksh tells you when there is one. Click **Get it**, then **Restart**. The file is checked, your chats are copied first, and the version before comes
 back if the new one does not start. Up to version 0.23.0 this is not there yet: close Vriksh once and replace `Vriksh.exe` with the new one. Your chats stay.
@@ -50,6 +51,10 @@ The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vri
 - **New chat** and **New tab** start a standalone chat. To start a chat in a project, point at the project and click its new chat button.
 - Make projects with the plus beside **Projects**. Give each one a name and choose the primary folder where agents work. Each chat has its own agent, model, effort and approval mode.
 - Press **Shift+Enter** for a new line and **Enter** to send. The send button turns into Stop while an agent works.
+- Write on while an agent works. **Enter** puts the message in line until the agent is done, and **Ctrl+Enter** or **Send now** gives it to Claude Code or Codex at
+  once. After a stop or a limit the messages wait for you. What you typed and did not send is still there after a restart.
+- Close the window while an agent works and choose **Keep working**. Vriksh goes on as an icon beside the clock and tells you when a chat is done or has a question.
+  **Settings > Background** has the choices.
 - Choose how agents work in **Settings > Agents**: in their own way, or with short answers and the smallest change that does the job.
 - The model and effort lists show real names. A new chat takes the ones you last chose for that agent.
 - The ring beside the model shows how much of the limits is used. Click it for each limit, when it starts again, and the tokens of this chat.
@@ -58,7 +63,11 @@ The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vri
 - What an agent may do without asking is shown below the message box. Claude Code, OpenCode and Grok Build begin by asking before they change a file.
   Codex begins with **Edits project files**: it changes files in the project without asking, and asks before it goes outside it or online. With **Read only** it asks first.
 - Use **+** for files or slash commands. Pictures are saved in `pasted-images` in the chat's working folder. Other files are added to the draft by path.
-- The microphone transcribes locally with Whisper. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats discards unfinished dictation.
+- Add Word, Excel, PowerPoint, PDF and e-book files, and photos of an iPhone. Vriksh gives the agent their text, or a picture that it can open.
+- Formulas and Mermaid diagrams in replies are drawn. A picture from the internet loads only when you click it.
+- **Settings > Look** has a light and a dark window, the size of everything (also **Ctrl** and **+** or **-**), and other letters.
+- Right-click a chat and choose **Save as a file** for a page that opens in any browser, or for Markdown.
+- The microphone transcribes locally with Whisper, and shows the first words while you speak. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats discards unfinished dictation.
 - Press the middle mouse button in a chat and move the pointer up or down to scroll. The farther, the faster.
 - Point at a chat on the left for its full name and the day it was last used.
 - Stop ends the agent and everything it started. The next message carries on the same chat.
@@ -85,6 +94,9 @@ The [privacy page](PRIVACY.md) has the whole list. To remove Vriksh, delete `Vri
   of it but the parts of other chats. `context.md` holds the rest, and an agent gets what fits your message.
 - Change the agent in the middle of a chat, and the new one gets your first and last messages, the newest answer, the open tasks,
   the changed files and what failed. It can look up the rest. **Hands over about … tokens** shows its size, and a click shows all of it.
+  You can change it there for this one time.
+- **An agent that comes back** to a chat goes on with its own conversation and gets only what is new, if that uses fewer tokens than a new start.
+- **Decisions and open points** (right click on a chat) lists what was decided, refused and left open, and leads to the message. Agents can also look into the other chats of the same project.
 - A rule or decision from one chat reaches the other open chats of the project with their next message, and only the lines that changed. When an
   agent shortens a long conversation, it gets the rules again. An agent that is asked for help gets your rules and restrictions too.
 - What looks like a password or key in the steps of an agent is hidden. Not everything can be found, so still take care where you put keys.

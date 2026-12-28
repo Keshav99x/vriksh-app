@@ -34,6 +34,8 @@ pub struct Access {
     pub memory: bool,
     /// Whether it carries on with a chat that another agent began.
     pub earlier: bool,
+    /// Whether it may look into the other chats of the project.
+    pub old: bool,
     /// The chat that this one is beside. It may read that one.
     pub main: Option<i64>,
     /// Whether it needs a tool for its to-do list.
@@ -44,6 +46,8 @@ pub struct Access {
 
 type Run = Box<dyn Fn(&Access, &Value) -> Result<String, String> + Send + Sync>;
 
+type Check = Box<dyn Fn(&Access) -> bool + Send + Sync>;
+
 /// A tool that only looks things up in the project, so the user need not be asked.
 pub struct Extra {
     pub name: &'static str,
@@ -53,6 +57,8 @@ pub struct Extra {
     /// Gets what the agent may use, with its chat and project, and what it wrote.
     pub run: Run,
     pub kind: Kind,
+    /// Asked each time the tools are listed. A tool that has nothing to look into is left out, since each one costs tokens.
+    pub only_if: Option<Check>,
 }
 
 /// What a tool looks into. Each is switched on by itself.
@@ -63,6 +69,8 @@ pub enum Kind {
     Memory,
     /// The older messages of the chat.
     Earlier,
+    /// The other chats of the project.
+    Old,
     /// The chat that this one is beside.
     Main,
     /// Nothing: it shows a to-do list.
@@ -75,6 +83,7 @@ impl Access {
             Kind::Project => self.extras,
             Kind::Memory => self.memory,
             Kind::Earlier => self.earlier,
+            Kind::Old => self.old,
             Kind::Main => self.main.is_some(),
             Kind::List => self.list,
         }
@@ -406,7 +415,7 @@ fn serve(shared: &Shared, stream: TcpStream) -> io::Result<()> {
             let extras = shared
                 .extras
                 .iter()
-                .filter(|e| access.has(e))
+                .filter(|e| access.has(e) && e.only_if.as_ref().is_none_or(|check| check(&access)))
                 .map(Extra::about);
             let browser = if access.browser {
                 browse::tools()

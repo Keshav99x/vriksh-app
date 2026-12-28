@@ -76,7 +76,10 @@ fn choices_are_kept_and_escape_goes_one_step_at_a_time() {
     let mut h = open(folder.path(), [1180.0, 780.0]);
     click(&mut h, "Settings");
     click(&mut h, "Dictation");
-    click(&mut h, "Whisper Small");
+    // With an NVIDIA card there are other models.
+    let (choice, kept) = if vriksh_app::whisper::has_card() { ("Whisper Small", "\"small\":true") } else { ("Exact", "\"dictation_exact\":true") };
+    click(&mut h, choice);
+    click(&mut h, "Show the words while I speak");
     click(&mut h, "Agents");
     click(&mut h, "Options for Codex 2");
     h.get_by_label("Rename");
@@ -93,7 +96,7 @@ fn choices_are_kept_and_escape_goes_one_step_at_a_time() {
     assert!(app(&mut h).settings.is_none());
     drop(h);
     let saved = Store::open(&folder.path().join("chats.db")).unwrap().setting("workspace").unwrap().unwrap();
-    assert!(saved.contains("\"small\":true"), "{saved}");
+    assert!(saved.contains(kept) && saved.contains("\"dictation_at_end\":true"), "{saved}");
 }
 
 #[test]

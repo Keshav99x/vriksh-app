@@ -229,3 +229,79 @@ fn a_search_is_shown_in_plain_words() {
     assert_eq!(say("mcp__combiagent__search_documents", r#"{"question":"cat"}"#), plain("Search the documents", "cat"));
     assert_eq!(say("Run a command", "grep code_map"), plain("Run a command", "grep code_map"));
 }
+
+fn office(file: &std::path::Path, words: &str) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(file).unwrap());
+    zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    write!(zip, "<w:document><w:p><w:r><w:t>{words}</w:t></w:r></w:p></w:document>").unwrap();
+    zip.finish().unwrap();
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|error| error.to_string())
+    }
+}
+
+fn drop_in(h: &mut Window, file: &std::path::Path) {
+    h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(file.to_owned())));
+    h.run_steps(3);
+}
+
+fn wait_for(h: &mut Window, what: &str, done: impl Fn(&VrikshApp) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(h.state().as_ref().unwrap()) {
+        assert!(Instant::now() < end, "waited too long: {what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(3);
+}
+
+/// A Word file and a photo of a phone are copied into something that every agent can open, by a process of its own.
+#[test]
+fn an_added_document_brings_its_text_and_a_photo_becomes_a_picture() {
+    let place = place();
+    let mut h = open(&place, None);
+    app(&mut h).tabs[0].chat.project = place.project.display().to_string();
+    let elsewhere = place.root.join("other");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let file = elsewhere.join("Garden plan.docx");
+    office(&file, "The roses stand by the gate");
+    drop_in(&mut h, &file);
+    wait_for(&mut h, "the document", |a| a.tabs[0].reading.is_empty());
+    let text = place.project.join(".vriksh/attached/Garden plan.docx.md");
+    assert_eq!(std::fs::read_to_string(&text).unwrap().trim(), "The roses stand by the gate");
+    let draft = app(&mut h).tabs[0].draft.clone();
+    assert!(draft.contains(&format!("Attached file: \"{}\" (its text: \"", file.display())) && draft.contains("Garden plan.docx.md"), "{draft}");
+
+    // A file that cannot be read goes along as before, and the app goes on.
+    let bad = elsewhere.join("bad.docx");
+    std::fs::write(&bad, "nothing").unwrap();
+    drop_in(&mut h, &bad);
+    wait_for(&mut h, "the bad one", |a| a.tabs[0].reading.is_empty());
+    let tab = &app(&mut h).tabs[0];
+    assert!(tab.problem.as_ref().unwrap().contains("bad.docx as it is") && tab.draft.trim_end().ends_with("bad.docx\""), "{:?}", tab.problem);
+    // One of an unknown kind is only named.
+    let other = elsewhere.join("thing.xyz");
+    std::fs::write(&other, "x").unwrap();
+    drop_in(&mut h, &other);
+    assert!(app(&mut h).tabs[0].reading.is_empty() && app(&mut h).tabs[0].draft.trim_end().ends_with("thing.xyz\""));
+
+    drop_in(&mut h, &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/photo.heic"));
+    wait_for(&mut h, "the photo", |a| a.tabs[0].reading.is_empty());
+    let added = app(&mut h).tabs[0].images.clone();
+    assert_eq!(added.len(), 1);
+    let picture = image::open(&added[0]).unwrap().into_rgb8();
+    assert_eq!(picture.dimensions(), (320, 240));
+    let [red, blue] = [(20, 20), (300, 20)].map(|(x, y)| picture.get_pixel(x, y).0);
+    assert!(red[0] > 180 && red[2] < 90 && blue[2] > 160 && blue[0] < 90, "{red:?} {blue:?}");
+}

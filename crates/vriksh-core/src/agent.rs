@@ -277,9 +277,15 @@ pub enum Event {
     Ask { id: String, ask: Ask },
     /// The question no longer needs an answer.
     AskWithdrawn { id: String },
+    /// The agent has read the message that was given to it with [`Adapter::add`]. When no turn is going on, one begins with it.
+    Taken { id: String },
+    /// It cannot take that message now, so it has to wait for the end of the turn.
+    NotTaken { id: String },
     Usage(Vec<Usage>),
     /// Used since the last time this was told.
     Tokens(Tokens),
+    /// So many tokens the whole conversation has now. Each step of the agent reads them again.
+    Size(u64),
     /// The account has run out. The user chooses what happens next; nothing switches by itself.
     LimitReached { message: String, resets_at: Option<i64> },
     SignInNeeded { message: String },
@@ -364,6 +370,13 @@ pub trait Adapter: Send {
     fn start(&mut self);
     fn line(&mut self, line: &str) -> Vec<Event>;
     fn send(&mut self, prompt: &Prompt);
+    /// Gives the agent one more message while it works, to read before its next step. Only one can be on its way.
+    /// Returns false if this agent cannot do that. Otherwise it says with [`Event::Taken`] or [`Event::NotTaken`]
+    /// what became of it, unless the turn fails or is stopped.
+    #[must_use]
+    fn add(&mut self, _id: &str, _prompt: &Prompt) -> bool {
+        false
+    }
     /// Returns false if the change needs the program to be started again.
     #[must_use]
     fn change(&mut self, settings: &Settings) -> bool;

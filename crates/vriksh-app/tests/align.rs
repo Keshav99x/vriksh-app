@@ -123,11 +123,11 @@ fn measure(h: &mut Window, place: &str) -> usize {
             continue;
         }
         // A button that a menu covers in part is not measured.
-        if shapes.iter().any(|(_, s)| matches!(s, Shape::Rect(r) if r.fill == look::MENU && r.rect.intersects(rect) && !r.rect.contains_rect(rect))) {
+        if shapes.iter().any(|(_, s)| matches!(s, Shape::Rect(r) if r.fill == look::menu() && r.rect.intersects(rect) && !r.rect.contains_rect(rect))) {
             continue;
         }
         // Nothing below an open menu counts.
-        let menu = shapes.iter().rposition(|(_, s)| matches!(s, Shape::Rect(r) if r.fill == look::MENU && r.rect.contains(rect.center())));
+        let menu = shapes.iter().rposition(|(_, s)| matches!(s, Shape::Rect(r) if r.fill == look::menu() && r.rect.contains(rect.center())));
         // Its words are drawn before the menu, so the menu covers it whole.
         let own = |s: &Shape| matches!(s, Shape::Text(t) if t.galley.text() == name && rect.contains_rect(t.visual_bounding_rect()));
         if menu.is_some_and(|at| shapes[..at].iter().any(|(_, s)| own(s))) {
@@ -138,7 +138,8 @@ fn measure(h: &mut Window, place: &str) -> usize {
         let mut icon: Option<Rect> = None;
         for (_, shape) in &inside {
             if let Shape::Text(text) = shape {
-                let capital = text.galley.rows.iter().flat_map(|row| row.glyphs.iter().map(move |g| (row.pos, g))).find(|(_, g)| g.chr.is_ascii_uppercase());
+                // A Q has a tail below the line.
+                let capital = text.galley.rows.iter().flat_map(|row| row.glyphs.iter().map(move |g| (row.pos, g))).find(|(_, g)| g.chr.is_ascii_uppercase() && g.chr != 'Q');
                 if let Some((row, g)) = capital.filter(|_| text.galley.rows.len() == 1) {
                     let top = text.pos.y + row.y + g.pos.y + g.uv_rect.offset.y;
                     let middle = top + g.uv_rect.size.y / 2.0;

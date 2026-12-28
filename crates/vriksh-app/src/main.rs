@@ -2,10 +2,13 @@
 
 #[cfg(windows)]
 fn main() -> eframe::Result {
-    use vriksh_app::{app::VrikshApp, glass, look, programs, update};
+    use vriksh_app::{app::VrikshApp, background, glass, look, programs, update};
     // The app starts itself like this to read documents, so that a bad file cannot take the window down.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let [mode, project, model] = args.as_slice() {
+        if mode == vriksh_app::tab::reading::READ_ONE {
+            std::process::exit(vriksh_app::tab::reading::read_one(project.as_ref(), model.as_ref()));
+        }
         if mode == vriksh_app::find::READ {
             std::process::exit(vriksh_app::find::read_documents(project.as_ref(), model.as_ref()));
         }
@@ -16,8 +19,12 @@ fn main() -> eframe::Result {
         [mode, file] if mode == update::STARTED => Some(std::path::PathBuf::from(file)),
         _ => None,
     };
+    let folder = programs::data_folder();
+    if started.is_none() && background::show_running(&folder) {
+        return Ok(());
+    }
     if let (None, Ok(app)) = (&started, std::env::current_exe()) {
-        match update::take(&app, &programs::data_folder(), update::PATIENCE) {
+        match update::take(&app, &folder, update::PATIENCE) {
             update::Taken::Nothing => {}
             update::Taken::Runs => return Ok(()),
             update::Taken::Not(why) => drop(say(rfd::MessageLevel::Warning, &why)),
@@ -31,6 +38,16 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    // A new version may take that long until its window is there, and then it answers.
+    let held = match update::alone(&folder, started.is_some(), update::PATIENCE + std::time::Duration::from_secs(10), || background::show_running(&folder)) {
+        update::Alone::Yes(held) => held,
+        update::Alone::Shown => return Ok(()),
+        update::Alone::Silent => {
+            say(rfd::MessageLevel::Warning, "Vriksh is already open, but it does not answer. Wait a moment and try again, or end Vriksh.exe in the Task Manager first.");
+            return Ok(());
+        }
+    };
+    let outside = background::Real::start(&folder);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -50,11 +67,14 @@ fn main() -> eframe::Result {
             look::apply(&cc.egui_ctx);
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let glass = glass::Glass::of(cc, &cc.egui_ctx);
-            let folder = programs::data_folder();
             std::fs::create_dir_all(&folder)?;
             let mut app = VrikshApp::new(&cc.egui_ctx, &folder.join("chats.db"), programs::Programs::find(), glass)?;
             app.started = started;
-            app.held = update::hold(&folder).ok();
+            app.held = held;
+            if let Some(outside) = outside {
+                outside.wake(&cc.egui_ctx);
+                app.outside = Some(Box::new(outside));
+            }
             Ok(Box::new(app))
         }),
     );

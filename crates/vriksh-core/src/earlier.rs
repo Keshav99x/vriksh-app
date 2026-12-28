@@ -22,6 +22,7 @@ pub fn tool(chats: PathBuf) -> Extra {
         description: "Reads older messages of this chat, which the handover left out or shortened.",
         takes: &[("words", "What to look for"), ("from", "Or the number of the message to read on from"), ("part", "With from: which part of a long message, 1 is its beginning")],
         kind: Kind::Earlier,
+        only_if: None,
         run: Box::new(move |access, said| {
             let messages = read(&chats, access.chat).map_err(|error| format!("The chat could not be read: {error}"))?;
             Ok(asked(&lines(&messages), said))
@@ -36,6 +37,7 @@ pub fn main_tool(chats: PathBuf) -> Extra {
         description: "Reads the main chat as it is now: messages and steps with their number and time. Give words to search, or a number to read on from.",
         takes: &[("words", "What to look for"), ("from", "Or the number to read on from. That one comes whole"), ("part", "With from: which part of a long message, 1 is its beginning")],
         kind: Kind::Main,
+        only_if: None,
         run: Box::new(move |access, said| {
             let main = access.main.ok_or("There is no main chat.")?;
             let messages = read_timed(&chats, main, number(said, "from")).map_err(|error| format!("The chat could not be read: {error}"))?;
@@ -44,11 +46,11 @@ pub fn main_tool(chats: PathBuf) -> Extra {
     }
 }
 
-fn number(said: &serde_json::Value, name: &str) -> Option<usize> {
+pub(crate) fn number(said: &serde_json::Value, name: &str) -> Option<usize> {
     said[name].as_u64().or(said[name].as_str().and_then(|n| n.trim().trim_start_matches('#').parse().ok())).map(|n| usize::try_from(n).unwrap_or(usize::MAX))
 }
 
-fn asked(messages: &[String], said: &serde_json::Value) -> String {
+pub(crate) fn asked(messages: &[String], said: &serde_json::Value) -> String {
     look(messages, said["words"].as_str().unwrap_or_default(), number(said, "from"), number(said, "part").unwrap_or(1))
 }
 
@@ -86,7 +88,7 @@ fn read_timed(chats: &Path, chat: i64, whole: Option<usize>) -> rusqlite::Result
 }
 
 /// Who said it, and what.
-fn read(chats: &Path, chat: i64) -> rusqlite::Result<Vec<(String, String)>> {
+pub(crate) fn read(chats: &Path, chat: i64) -> rusqlite::Result<Vec<(String, String)>> {
     let db = Connection::open_with_flags(chats, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = db.prepare("SELECT role, messages.text, coalesce(step_outputs.text, '') FROM messages LEFT JOIN step_outputs ON message = id WHERE chat = ?1 ORDER BY id")?;
     let rows = query.query_map([chat], |row| {
@@ -97,7 +99,7 @@ fn read(chats: &Path, chat: i64) -> rusqlite::Result<Vec<(String, String)>> {
 }
 
 /// What to show of each message. Nothing for one that is left out.
-fn lines(messages: &[(String, String)]) -> Vec<String> {
+pub(crate) fn lines(messages: &[(String, String)]) -> Vec<String> {
     messages.iter().map(|(role, text)| {
         let (who, text) = match role.as_str() {
             "user" => ("User", text.clone()),
@@ -111,10 +113,15 @@ fn lines(messages: &[(String, String)]) -> Vec<String> {
     }).collect()
 }
 
+/// The words that say something, from a text in small letters.
+pub(crate) fn key_words(low: &str) -> Vec<&str> {
+    low.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || !w.is_empty() && w.chars().all(|c| c.is_ascii_digit())).collect()
+}
+
 fn look(messages: &[String], words: &str, from: Option<usize>, part: usize) -> String {
     let said: Vec<(usize, String)> = messages.iter().enumerate().filter(|(_, line)| !line.is_empty()).map(|(at, line)| (at + 1, hide(line.trim()))).collect();
     let low = words.to_lowercase();
-    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || w.chars().all(|c| c.is_ascii_digit())).collect();
+    let words = key_words(&low);
     let mut found: Vec<&(usize, String)> = said.iter().collect();
     let longest = if from.is_none() && !words.is_empty() {
         let score = |text: &str| {
@@ -165,7 +172,7 @@ fn piece(text: &str, at: usize, part: usize) -> String {
 }
 
 /// The part of a long message where the most of the words are together, or its beginning.
-fn around(text: &str, words: &[&str], most: usize) -> String {
+pub(crate) fn around(text: &str, words: &[&str], most: usize) -> String {
     let low = text.to_lowercase();
     let mut places: Vec<(usize, usize)> = words.iter().enumerate().flat_map(|(n, word)| low.match_indices(word).map(move |(at, _)| (at, n))).collect();
     places.sort_unstable();

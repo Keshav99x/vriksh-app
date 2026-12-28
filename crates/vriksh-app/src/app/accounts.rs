@@ -217,13 +217,13 @@ impl VrikshApp {
         let twin = self.twin(id);
         let going = self.removing.contains(id);
         let (about, colour) = match self.known.get(id).cloned() {
-            _ if going => ("Removing".to_owned(), DIM),
-            Some((true, who)) if who.is_empty() => ("Signed in".into(), DIM),
-            Some((true, who)) => (who, DIM),
-            Some((false, _)) => ("Not signed in".into(), AMBER),
-            None if self.unclear.contains(id) || waits.is_some_and(|t| t.problem.is_some()) => ("This could not be found out".into(), AMBER),
-            None if found => ("Checking".into(), DIM),
-            None => ("Not found on this PC".into(), DIM),
+            _ if going => ("Removing".to_owned(), dim()),
+            Some((true, who)) if who.is_empty() => ("Signed in".into(), dim()),
+            Some((true, who)) => (who, dim()),
+            Some((false, _)) => ("Not signed in".into(), amber()),
+            None if self.unclear.contains(id) || waits.is_some_and(|t| t.problem.is_some()) => ("This could not be found out".into(), amber()),
+            None if found => ("Checking".into(), dim()),
+            None => ("Not found on this PC".into(), dim()),
         };
         let signed_in = self.known.get(id).is_some_and(|a| a.0);
         let act = if signed_in { "Sign out" } else { "Sign in" };
@@ -234,7 +234,7 @@ impl VrikshApp {
             ui.add_space(PAD);
             ui.add(workspace::logo(kind).fit_to_exact_size(vec2(18., 18.)));
             ui.add_space(10.);
-            let end = ui.painter().layout_no_wrap("Sign out".into(), egui::TextStyle::Button.resolve(ui.style()), TEXT).size().x + 2. * PAD + 3.;
+            let end = ui.painter().layout_no_wrap("Sign out".into(), egui::TextStyle::Button.resolve(ui.style()), ink()).size().x + 2. * PAD + 3.;
             let room = ui.available_width() - end - HEIGHT - 16.;
             ui.allocate_ui_with_layout(vec2(room, 40.), Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
@@ -257,12 +257,12 @@ impl VrikshApp {
         });
         let waits = self.desks.get(id).map(|d| &d.tab);
         if let Some(twin) = twin {
-            controls::under(ui, controls::TEXT_AT - PAD, RichText::new(format!("Same account as {twin}, so they share its limits")).small().color(AMBER));
+            controls::under(ui, controls::TEXT_AT - PAD, RichText::new(format!("Same account as {twin}, so they share its limits")).small().color(amber()));
         }
         if let Some(page) = waits.filter(|t| t.signing_in).map(|t| t.sign_in_page.clone()) {
             let indent = controls::TEXT_AT - PAD;
             let text = if page.is_some() { "Finish signing in in your browser" } else { "Getting the sign-in page" };
-            controls::under(ui, indent, RichText::new(text).small().color(DIM));
+            controls::under(ui, indent, RichText::new(text).small().color(dim()));
             ui.horizontal(|ui| {
                 ui.add_space(indent + PAD - 4.);
                 if let Some(page) = page {
@@ -278,7 +278,7 @@ impl VrikshApp {
             });
             ui.add_space(6.);
         } else if let Some(problem) = waits.and_then(|t| t.problem.as_ref()) {
-            controls::under(ui, controls::TEXT_AT - PAD, RichText::new(problem).small().color(AMBER));
+            controls::under(ui, controls::TEXT_AT - PAD, RichText::new(problem).small().color(amber()));
         }
         if clicked {
             if signed_in {

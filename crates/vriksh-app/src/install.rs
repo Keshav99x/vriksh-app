@@ -154,11 +154,7 @@ fn get_in(source: &Source, data: &Path, work: &Path, progress: &Progress) -> Res
     if source.url.ends_with(".exe") {
         std::fs::rename(&file, new.join(source.program)).map_err(|error| error.to_string())?;
     } else {
-        let unpack = Command::new(windows_tool("tar.exe")).arg("-xf").arg(&file).arg("-C").arg(&new).creation_flags(CREATE_NO_WINDOW).output();
-        let out = unpack.map_err(|error| format!("It could not be unpacked: {error}"))?;
-        if !out.status.success() {
-            return Err(format!("It could not be unpacked: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
+        unpack(&file, &new)?;
     }
     expand(&new.join(source.program)).map_err(|error| format!("It could not be unpacked: {error}"))?;
     // A program that Windows blocks, or that does not run here, is better found now.
@@ -177,15 +173,31 @@ fn get_in(source: &Source, data: &Path, work: &Path, progress: &Progress) -> Res
     let home = home(source, data);
     // Only an incomplete one can be there.
     let _ = std::fs::remove_dir_all(&home);
-    // Windows may still look at a program that has just run, and does not let its folder move meanwhile.
+    settle(&new, &home)?;
+    Ok(home.join(source.program))
+}
+
+/// Unpacks with the tar of Windows, which also reads ZIP.
+pub(crate) fn unpack(file: &Path, new: &Path) -> Result<(), String> {
+    let out = Command::new(windows_tool("tar.exe")).arg("-xf").arg(file).arg("-C").arg(new).creation_flags(CREATE_NO_WINDOW).output();
+    let out = out.map_err(|error| format!("It could not be unpacked: {error}"))?;
+    if !out.status.success() {
+        return Err(format!("It could not be unpacked: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+/// Puts a finished file or folder in its place. Windows may still look at a program that has just run, and does not let its
+/// folder move meanwhile.
+pub(crate) fn settle(new: &Path, place: &Path) -> Result<(), String> {
     for tries in 0.. {
-        match std::fs::rename(&new, &home) {
+        match std::fs::rename(new, place) {
             Ok(()) => break,
             Err(_) if tries < 50 => std::thread::sleep(Duration::from_millis(200)),
             Err(error) => return Err(format!("It could not be put in its place: {error}")),
         }
     }
-    Ok(home.join(source.program))
+    Ok(())
 }
 
 /// xAI packs its program once more inside the package, with Brotli.

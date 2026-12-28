@@ -97,7 +97,7 @@ impl Browsing {
     pub(super) fn files(&mut self, ui: &mut Ui, chat: &Chat, downloads: Option<&Path>, acts: &mut Vec<Act>) {
         for file in self.downloads.iter().filter(|d| d.chat == chat.id) {
             ui.push_id(("download", file.id), |ui| {
-                look::pane(ui, Color32::from_gray(37), Margin::same(if file.is_asking() { 16 } else { 12 }), false, |ui| {
+                look::pane(ui, look::raised(), Margin::same(if file.is_asking() { 16 } else { 12 }), false, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 8.0;
                     let place = self.places.entry(file.id).or_default();
@@ -132,9 +132,9 @@ impl Card for Download {
                 controls::cut(ui, RichText::new(format!("Where should “{}” go?", self.name)).strong());
                 let runs = Path::new(&self.name).extension().is_some_and(|end| RUNS.iter().any(|r| end.eq_ignore_ascii_case(r)));
                 let about = self.about() + if runs { " · This is a program. Vriksh saves it and does not start it." } else { "" };
-                ui.add(Label::new(RichText::new(about.trim_start_matches(" · ")).color(DIM)).wrap());
+                ui.add(Label::new(RichText::new(about.trim_start_matches(" · ")).color(dim())).wrap());
                 if !problem.is_empty() {
-                    ui.add(Label::new(RichText::new(problem).color(AMBER)).wrap());
+                    ui.add(Label::new(RichText::new(problem).color(amber())).wrap());
                 }
                 let own = Some(Path::new(&chat.project)).filter(|p| !p.as_os_str().is_empty()).map(|p| p.join(FOLDER));
                 let named = wish.clone().filter(|w| Some(w) != own.as_ref() && Some(w.as_path()) != downloads);
@@ -172,7 +172,7 @@ impl Card for Download {
                 let much = if self.total > 0 { format!("{} of {}", size(self.got.min(self.total)), size(self.total)) } else { size(self.got) };
                 self.line(ui, &format!("Saving “{}”", self.name), &much, None, "Cancel this download", |_| act(Wish::Drop));
                 if self.total > 0 {
-                    look::bar(ui, self.got as f32 / self.total as f32, WHITE);
+                    look::bar(ui, self.got as f32 / self.total as f32, accent());
                 }
             }
             Stage::Saved(file) => {
@@ -205,7 +205,7 @@ impl Line for Download {
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     controls::cut(ui, RichText::new(title).strong());
-                    controls::cut(ui, RichText::new(below).small().color(DIM));
+                    controls::cut(ui, RichText::new(below).small().color(dim()));
                 });
             });
         });

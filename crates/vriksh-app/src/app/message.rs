@@ -9,6 +9,8 @@ const BAR: f32 = 30.0;
 
 /// How a message stands in its chat.
 pub(super) struct View<'a> {
+    pub chat: i64,
+    pub project: &'a str,
     /// Its place in the chat.
     pub at: usize,
     /// The agent is still writing it.
@@ -48,6 +50,8 @@ pub(super) fn all(
     more: impl FnOnce(&mut Ui, &mut Vec<Act>),
 ) {
     let id = tab.chat.id;
+    let project = tab.chat.project.clone();
+    let looks = tab.look_at;
     let mut rail = room.area;
     rail.min.y += room.rail;
     rail.max.y -= 5.;
@@ -73,6 +77,12 @@ pub(super) fn all(
                 let shown = &mut tab.messages[at];
                 let buttons = std::mem::replace(&mut below_buttons, shown.role == Role::Agent && !shown.visible().trim().is_empty());
                 let top = ui.cursor().top() - origin;
+                if looks.is_some_and(|(id, seen)| seen.is_none() && shown.id == Some(id)) {
+                    let place = Rect::from_min_size(pos2(ui.cursor().left(), ui.cursor().top() - room.above - 12.), vec2(1., 1.));
+                    ui.scroll_to_rect_animation(place, Some(Align::TOP), egui::style::ScrollAnimation::none());
+                    tab.look_at = looks.map(|(id, _)| (id, Some(ui.input(|i| i.time))));
+                    tab.steady = 4;
+                }
                 if let Some((w, h)) = shown.drawn {
                     if w == width && (top + h < view.top() - 600.0 || top > view.bottom() + 600.0) {
                         ui.allocate_space(vec2(width, h));
@@ -81,32 +91,48 @@ pub(super) fn all(
                 }
                 if run {
                     let working = busy && next == count && at >= from;
+                    let steps = &tab.messages[at..next];
+                    let mut plain = steps[0].plain;
                     let drawn = ui.push_id(at, |ui| {
-                        fold::section(ui, &tab.messages[at..next], at, working, acts);
-                        for (n, files) in tab.messages[at..next].iter().enumerate().filter_map(|(n, m)| Some((n, m.files.as_ref()?))) {
+                        plain = plain || !works(ui, |ui| fold::section(ui, steps, at, working, acts));
+                        if plain {
+                            let lines: Vec<String> = steps.iter().map(|m| first_line(&m.text.replace('\n', "  "), 120)).collect();
+                            plainly(ui, &lines.join("\n"));
+                        }
+                        for (n, files) in steps.iter().enumerate().filter_map(|(n, m)| Some((n, m.files.as_ref()?))) {
                             files::show(ui, files, at + n, acts);
                         }
                     });
                     marks.push((at, drawn.response.rect));
+                    tab.messages[at].plain = plain;
                     tab.messages[at].drawn = Some((width, drawn.response.rect.height()));
                     continue;
                 }
                 let edit = tab.editing.as_mut().filter(|e| e.at == at);
                 let changing = edit.is_some();
-                let view = View { at, writing: busy && at >= from, below_buttons: buttons, busy, edit, beside: room.beside };
+                let view = View { chat: id, project: &project, at, writing: busy && at >= from, below_buttons: buttons, busy, edit, beside: room.beside };
                 let drawn = ui.push_id(at, |ui| {
-                    show(ui, shown, markdown, view, acts);
+                    if !works(ui, |ui| show(ui, shown, markdown, view, acts)) {
+                        shown.plain = true;
+                        plainly(ui, &shown.visible());
+                    }
                     if let Some(files) = &shown.files {
                         files::show(ui, files, at, acts);
                     }
                 });
+                if let Some((_, Some(seen))) = looks.filter(|(id, _)| shown.id == Some(*id)) {
+                    let mut around = drawn.response.rect;
+                    // Above the user's own words is room for buttons.
+                    around.min.y += if shown.role == Role::User { if buttons { 14. } else { BAR + 4. } } else { 0. };
+                    points::mark(ui, around, seen);
+                }
                 if !changing {
                     marks.push((at, drawn.response.rect));
                 }
                 shown.drawn = Some((width, drawn.response.rect.height()));
             }
             if !tab.busy && !room.beside {
-                fold::hands_over(ui, tab);
+                fold::hands_over(ui, tab, acts);
             }
             more(ui, acts);
             todo::show(ui, tab, acts);
@@ -116,6 +142,16 @@ pub(super) fn all(
         });
         ui.add_space(room.below);
     });
+}
+
+/// Draws one message by itself. If that fails, the rest of the chat is drawn all the same, and this returns false.
+fn works(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) -> bool {
+    catch_unwind(AssertUnwindSafe(|| _ = ui.scope(draw))).is_ok()
+}
+
+/// The words of a message that cannot be drawn as it should be.
+fn plainly(ui: &mut Ui, text: &str) {
+    works(ui, |ui| _ = ui.add(Label::new(text).wrap()));
 }
 
 /// What the agent does right now, and for how long already.
@@ -134,11 +170,11 @@ fn doing(ui: &mut Ui, tab: &Tab) {
     };
     ui.horizontal(|ui| {
         ui.add(egui::Spinner::new().size(16.));
-        ui.label(RichText::new(doing).color(DIM));
+        ui.label(RichText::new(doing).color(dim()));
     });
     if tab.may_wait_for_windows() {
         let hint = "This step is taking a while. If Windows is asking for permission, Codex waits for your answer.";
-        ui.add(Label::new(RichText::new(hint).small().color(AMBER)).wrap());
+        ui.add(Label::new(RichText::new(hint).small().color(amber())).wrap());
     }
 }
 
@@ -188,12 +224,12 @@ pub(super) fn show(ui: &mut Ui, shown: &mut Shown, markdown: &mut CommonMarkCach
         Role::Tool => tool(ui, shown),
         Role::Note if shown.text.starts_with("Switched from ") => {
             ui.separator();
-            ui.vertical_centered(|ui| ui.label(RichText::new(&shown.text).color(DIM).small()));
+            ui.vertical_centered(|ui| ui.label(RichText::new(&shown.text).color(dim()).small()));
         }
         // Earlier versions wrote it with a full stop.
-        Role::Note if shown.text.trim_end_matches('.') == STOPPED => _ = ui.label(RichText::new(STOPPED).color(DIM).small()),
+        Role::Note if shown.text.trim_end_matches('.') == STOPPED => _ = ui.label(RichText::new(STOPPED).color(dim()).small()),
         Role::Note if shown.undo.is_some() || shown.page.is_some() => fold::saved(ui, shown, view.at, acts),
-        Role::Note => _ = ui.label(RichText::new(&shown.text).color(DIM).italics()),
+        Role::Note => _ = ui.label(RichText::new(&shown.text).color(dim()).italics()),
     }
 }
 
@@ -202,6 +238,7 @@ pub(super) fn show(ui: &mut Ui, shown: &mut Shown, markdown: &mut CommonMarkCach
 /// reply's buttons, which are at the other side.
 fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    let shows_pictures = !shown.plain;
     let (above, _) = ui.allocate_exact_size(vec2(ui.available_width(), if view.below_buttons { 14.0 } else { BAR + 4.0 }), Sense::hover());
     let editing = view.edit.is_some();
     let words = shown.text.clone();
@@ -213,9 +250,9 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let (quote, words) = crate::tab::side::quote_of(&shown.text);
             let quoted = quote.map(|quote| quoted(ui, &quote, most - QUOTE_AT, 6));
-            let wide = ui.painter().layout(words.to_owned(), font, TEXT, most).size().x + 1.0;
+            let wide = ui.painter().layout(words.to_owned(), font, ink(), most).size().x + 1.0;
             let wide = quoted.as_ref().map_or(wide, |quoted| wide.max(quoted.size().x + QUOTE_AT + 1.0));
-            let pictures = shown.images.iter().map(|path| picture(path).load_and_calc_size(ui, PICTURE).map_or(PICTURE.x, |size| size.x));
+            let pictures = shown.images.iter().filter(|_| shows_pictures).map(|path| picture(path).load_and_calc_size(ui, PICTURE).map_or(PICTURE.x, |size| size.x));
             let wide = pictures.fold(if shown.text.is_empty() { 0.0 } else { wide }, f32::max);
             ui.set_max_width(if editing { most } else { wide.min(most) });
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -230,6 +267,10 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
                     }
                 }
                 for path in &shown.images {
+                    if !shows_pictures {
+                        ui.add(Label::new(RichText::new(path).small().color(dim())).wrap());
+                        continue;
+                    }
                     thumbnail(ui, path);
                 }
             });
@@ -239,7 +280,7 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
     });
     let boxed = boxed.inner;
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let when = ui.painter().layout_no_wrap(if editing { "Esc cancels".into() } else { ago(shown.at, now_seconds()) }, small, DIM);
+    let when = ui.painter().layout_no_wrap(if editing { "Esc cancels".into() } else { ago(shown.at, now_seconds()) }, small, dim());
     let wide = when.size().x + 2.0 * SMALL + 18.0;
     let bar = Rect::from_min_size(pos2(boxed.right() - wide, above.bottom() - BAR - 4.0), vec2(wide, BAR));
     let near = ui.rect_contains_pointer(Rect::from_min_max(pos2(bar.left().min(boxed.left()), bar.top()), boxed.max));
@@ -249,9 +290,9 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
     }
     let mut over = ui.new_child(egui::UiBuilder::new().id_salt("bar").max_rect(bar));
     over.set_opacity(seen);
-    over.painter().rect(bar, look::CORNER, Color32::from_gray(45), Stroke::new(1.0, Color32::from_white_alpha(36)), egui::StrokeKind::Inside);
+    over.painter().rect(bar, look::CORNER, look::field(), Stroke::new(1.0, look::veil(36)), egui::StrokeKind::Inside);
     let words_at = Rect::from_min_size(pos2(bar.left() + 10.0, bar.center().y - when.size().y / 2.0), when.size());
-    over.painter().galley(words_at.min, when, DIM);
+    over.painter().galley(words_at.min, when, dim());
     let place = |n: f32| Rect::from_min_size(pos2(bar.right() - 2.0 - (n + 1.0) * SMALL, bar.top() + 2.0), vec2(SMALL, SMALL));
     if editing {
         if small_icon(&mut over, place(1.0), Icon::Close, "Cancel the change", false, true).clicked() {
@@ -279,15 +320,15 @@ pub(super) const QUOTE_AT: f32 = 12.0;
 /// A selected part of the chat in quiet letters, with at most this many lines.
 pub(super) fn quoted(ui: &Ui, quote: &str, width: f32, lines: usize) -> Arc<egui::Galley> {
     let font = egui::FontId::proportional(13.0);
-    let mut job = egui::text::LayoutJob::simple(quote.trim().to_owned(), font, DIM, width);
+    let mut job = egui::text::LayoutJob::simple(quote.trim().to_owned(), font, dim(), width);
     job.wrap.max_rows = lines;
     ui.painter().layout_job(job)
 }
 
 pub(super) fn show_quote(ui: &mut Ui, quoted: Arc<egui::Galley>) {
     let (rect, _) = ui.allocate_exact_size(quoted.size() + vec2(QUOTE_AT, 0.0), Sense::hover());
-    ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.5, rect.height())), 1.0, Color32::from_white_alpha(110));
-    ui.painter().galley(rect.min + vec2(QUOTE_AT, 0.0), quoted, DIM);
+    ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.5, rect.height())), 1.0, look::veil(110));
+    ui.painter().galley(rect.min + vec2(QUOTE_AT, 0.0), quoted, dim());
 }
 
 /// The user's message while it is changed. Enter sends, Shift+Enter starts a new line, Escape leaves it as it was.
@@ -327,13 +368,13 @@ fn reply(ui: &mut Ui, shown: &mut Shown, markdown: &mut CommonMarkCache, view: &
     if shown.plain {
         ui.add(Label::new(&text).wrap());
     } else {
-        let safe = no_remote_pictures(&text);
+        let place = rich::Place { chat: view.chat, at: view.at, project: view.project, writing: view.writing };
         let draw = || {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.spacing_mut().interact_size.y = 18.0;
                 ui.visuals_mut().widgets.noninteractive.corner_radius = look::CORNER.into();
-                look::underline_links(ui, |ui| CommonMarkViewer::new().syntax_theme_dark(CODE).show(ui, markdown, &safe))
+                look::underline_links(ui, |ui| rich::Rich::of(ui.ctx()).viewer(&text, place, |text, viewer| viewer.syntax_theme_dark(CODE).syntax_theme_light(CODE_LIGHT).show(ui, markdown, text)))
             });
         };
         shown.plain = catch_unwind(AssertUnwindSafe(draw)).is_err();
@@ -362,14 +403,14 @@ fn reply(ui: &mut Ui, shown: &mut Shown, markdown: &mut CommonMarkCache, view: &
 fn tool(ui: &mut Ui, shown: &Shown) {
     let (title, detail) = shown.text.split_once('\n').unwrap_or((&shown.text, ""));
     let (mark, colour) = match shown.status {
-        Some(ToolStatus::Running) => ("running", TEXT),
-        Some(ToolStatus::Failed) => ("failed", AMBER),
-        _ => ("", DIM),
+        Some(ToolStatus::Running) => ("running", ink()),
+        Some(ToolStatus::Failed) => ("failed", amber()),
+        _ => ("", dim()),
     };
     Frame::new().fill(look::card()).corner_radius(look::CARD_CORNER).inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let head = format!("{title}   {}", first_line(detail, 90));
-        egui::CollapsingHeader::new(RichText::new(head).color(DIM)).id_salt("tool").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(head).color(dim())).id_salt("tool").show(ui, |ui| {
             ui.add(Label::new(RichText::new(detail).monospace()).wrap());
         });
         if !mark.is_empty() {

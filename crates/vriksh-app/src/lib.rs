@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod backdrop;
+pub mod background;
 pub mod calls;
 pub mod controls;
 pub mod find;
@@ -14,7 +15,9 @@ pub mod programs;
 mod private;
 pub mod release;
 mod remember;
+pub mod rich;
 mod steps;
 pub mod tab;
 pub mod update;
+pub mod whisper;
 mod wordmark;

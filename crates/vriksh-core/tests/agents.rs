@@ -446,6 +446,19 @@ fn the_token_for_calls_is_never_on_a_command_line() {
         let line: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(!line.join(" ").contains("secret-token"), "{line:?}");
     }
+    // Claude Code gets it by its input. On the command line, a server of the user that is out of reach would hold up the first message.
+    let command = Claude::new(launch.clone()).command();
+    assert!(!command.get_args().any(|a| a.to_string_lossy().starts_with("--mcp-config")));
+    assert!(!command.get_envs().any(|(_, value)| value.is_some_and(|v| v == "secret-token")));
+    let mut claude = Claude::new(launch.clone());
+    claude.start();
+    let asked = said(&mut claude);
+    let tools = asked.iter().find(|m| m["request"]["subtype"] == "mcp_set_servers").unwrap();
+    assert_eq!(tools["request"]["servers"]["vriksh"]["headers"]["Authorization"], "Bearer secret-token");
+    let mut answer = |response: Value| hear(&mut claude, json!({ "type": "control_response", "response": { "subtype": "success", "request_id": tools["request_id"], "response": response } }));
+    assert!(answer(json!({ "added": ["vriksh"], "removed": [], "errors": {} })).is_empty());
+    assert!(matches!(&answer(json!({ "added": ["vriksh"], "errors": { "vriksh": "refused" } }))[..], [Event::Warning(_)]));
+
     let mut opencode = OpenCode::new(launch);
     opencode.start();
     opencode.outgoing();
@@ -725,21 +738,22 @@ fn claude_tells_its_limits_and_each_token_once() {
 fn codex_and_opencode_count_each_token_once() {
     let used = |input: u64, cached: u64, output: u64| json!({ "inputTokens": input, "cachedInputTokens": cached, "outputTokens": output, "reasoningOutputTokens": 1, "totalTokens": input + output });
     let told = |total: Value, last: Value| json!({ "method": "thread/tokenUsage/updated", "params": { "turnId": "u", "tokenUsage": { "total": total, "last": last } } });
-    let tokens = |fresh, again, written, partly| [Event::Tokens(Tokens { fresh, again, written, partly })];
+    let tokens = |fresh, again, written, partly| Event::Tokens(Tokens { fresh, again, written, partly });
     let mut codex = Codex::new(launch("ask"));
-    assert_eq!(hear(&mut codex, told(used(100, 60, 5), used(100, 60, 5))), tokens(40, 60, 5, false));
-    assert_eq!(hear(&mut codex, told(used(100, 60, 5), used(100, 60, 5))), [], "the same total again");
-    assert_eq!(hear(&mut codex, told(used(220, 160, 9), used(120, 100, 4))), tokens(20, 100, 4, false));
+    // The size of the conversation is what the last step read and wrote.
+    assert_eq!(hear(&mut codex, told(used(100, 60, 5), used(100, 60, 5))), [tokens(40, 60, 5, false), Event::Size(105)]);
+    assert_eq!(hear(&mut codex, told(used(100, 60, 5), used(100, 60, 5))), [Event::Size(105)], "the same total again");
+    assert_eq!(hear(&mut codex, told(used(220, 160, 9), used(120, 100, 4))), [tokens(20, 100, 4, false), Event::Size(124)]);
     let mut codex = Codex::new(Launch { resume: Some("t".into()), ..launch("ask") });
-    assert_eq!(hear(&mut codex, told(used(900, 0, 9), used(120, 100, 4))), [], "from before");
+    assert_eq!(hear(&mut codex, told(used(900, 0, 9), used(120, 100, 4))), [Event::Size(124)], "from before");
     hear(&mut codex, json!({ "method": "turn/started", "params": { "turn": { "id": "u" } } }));
-    assert_eq!(hear(&mut codex, told(used(950, 10, 9), used(50, 10, 0))), tokens(40, 10, 0, false));
+    assert_eq!(hear(&mut codex, told(used(950, 10, 9), used(50, 10, 0))), [tokens(40, 10, 0, false), Event::Size(50)]);
 
     let mut opencode = open_opencode(Settings::default());
     opencode.send(&prompt("go"));
     let usage = json!({ "inputTokens": 10, "outputTokens": 3, "thoughtTokens": 2, "cachedReadTokens": 50, "totalTokens": 65 });
     let events = hear(&mut opencode, json!({ "id": 3, "result": { "stopReason": "end_turn", "usage": usage } }));
-    assert_eq!(events[..1], tokens(10, 50, 5, true));
+    assert_eq!(events[0], tokens(10, 50, 5, true));
 }
 
 /// What a command said when it worked is kept for the next agent. A failed one tells it in its own row.
@@ -791,4 +805,70 @@ fn each_agent_says_when_it_shortened_the_conversation() {
 
     let mut grok = open_grok(Settings::default(), None).0;
     assert_eq!(hear(&mut grok, update("_x.ai/session/update", json!({ "sessionUpdate": "auto_compact_completed", "tokens_after": 9000 }))), [Event::Shortened]);
+}
+
+#[test]
+fn claude_takes_a_message_while_it_works() {
+    let mut claude = Claude::new(launch("default"));
+    assert!(claude.command().get_args().any(|arg| arg == "--replay-user-messages"));
+    claude.send(&prompt("first"));
+    assert!(claude.add("7", &Prompt { images: vec!["/project/a.png".into()], ..prompt("second") }));
+    let all = said(&mut claude);
+    let name = all[1]["uuid"].clone();
+    assert!(name.is_string() && all[0]["uuid"].is_null(), "{all:?}");
+    let words = all[1]["message"]["content"].as_str().unwrap();
+    assert!(words.starts_with("second") && words.contains("/project/a.png"));
+    assert!(!claude.add("8", &prompt("third")), "only one can be on its way");
+    // It repeats the first one too, which is no news.
+    assert!(hear(&mut claude, json!({ "type": "user", "uuid": "x", "isReplay": true, "message": { "content": "first" } })).is_empty());
+    let read = hear(&mut claude, json!({ "type": "user", "uuid": name, "isReplay": true, "message": { "content": "second" } }));
+    assert_eq!(read, [Event::Taken { id: "7".into() }]);
+    let end = hear(&mut claude, json!({ "type": "result", "subtype": "success", "result": "done" }));
+    assert_eq!(end.last(), Some(&Event::TurnEnded { outcome: Outcome::Finished, message: String::new() }));
+    claude.outgoing();
+
+    // It came during the last words, so the next turn begins with it.
+    claude.send(&prompt("third"));
+    assert!(claude.add("9", &prompt("fourth")));
+    let late = said(&mut claude)[1]["uuid"].clone();
+    assert_ne!(late, name);
+    let end = hear(&mut claude, json!({ "type": "result", "subtype": "success", "result": "done" }));
+    assert_eq!(end[end.len() - 2..], [Event::TurnEnded { outcome: Outcome::Finished, message: String::new() }, Event::Taken { id: "9".into() }]);
+    assert!(hear(&mut claude, json!({ "type": "user", "uuid": late, "isReplay": true, "message": { "content": "fourth" } })).is_empty());
+
+    // After a failure nothing is said of it, so it is kept.
+    assert!(claude.add("10", &prompt("fifth")));
+    let end = hear(&mut claude, json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "errors": ["no"] }));
+    assert!(matches!(end.last(), Some(Event::TurnEnded { outcome: Outcome::Failed, .. })), "{end:?}");
+}
+
+#[test]
+fn codex_takes_a_message_while_it_works() {
+    let mut codex = open_codex("ask");
+    codex.send(&prompt("first"));
+    codex.outgoing();
+    // Before the turn has a name.
+    assert!(codex.add("7", &prompt("second")));
+    assert!(codex.outgoing().is_empty());
+    hear(&mut codex, json!({ "method": "turn/started", "params": { "threadId": "t1", "turn": { "id": "u" } } }));
+    let steer = &said(&mut codex)[0];
+    assert_eq!(steer["method"], "turn/steer");
+    assert_eq!(steer["params"], json!({ "threadId": "t1", "expectedTurnId": "u", "input": [{ "type": "text", "text": "second" }] }));
+    assert_eq!(hear(&mut codex, json!({ "id": steer["id"], "result": { "turnId": "u" } })), [Event::Taken { id: "7".into() }]);
+    assert!(codex.add("8", &prompt("third")));
+    let steer = &said(&mut codex)[0];
+    let late = hear(&mut codex, json!({ "id": steer["id"], "error": { "code": -32600, "message": "no active turn to steer" } }));
+    assert_eq!(late, [Event::NotTaken { id: "8".into() }]);
+    // The turn ends before it had a name.
+    hear(&mut codex, json!({ "method": "turn/completed", "params": { "threadId": "t1", "turn": { "id": "u", "status": "completed" } } }));
+    assert!(codex.add("9", &prompt("fourth")));
+    let end = hear(&mut codex, json!({ "method": "turn/completed", "params": { "threadId": "t1", "turn": { "id": "u", "status": "completed" } } }));
+    assert_eq!(end.last(), Some(&Event::NotTaken { id: "9".into() }));
+}
+
+#[test]
+fn the_others_take_no_message_while_they_work() {
+    let (mut grok, _) = open_grok(in_mode("ask"), None);
+    assert!(!grok.add("1", &prompt("second")));
+    assert!(!open_opencode(in_mode("ask")).add("1", &prompt("second")));
 }

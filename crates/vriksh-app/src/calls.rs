@@ -331,7 +331,7 @@ impl Tab {
             Event::Tokens(used) => self.count(store, used),
             Event::Exited { stderr, .. } => self.end_call(store, Err(format!("{name} ended early. {stderr}"))),
             // The step of the helper has its own row, and only its answer goes on.
-            Event::Output { .. } | Event::Plan(_) => {}
+            Event::Size(_) | Event::Output { .. } | Event::Plan(_) | Event::Taken { .. } | Event::NotTaken { .. } => {}
             Event::Conversation { .. }
             | Event::Skills(_)
             | Event::Account { .. }

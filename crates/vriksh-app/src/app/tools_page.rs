@@ -77,7 +77,7 @@ impl VrikshApp {
             (Part::Plugins, ..) => self.plugins_part(ui),
         }
         if let Some(problem) = &page.problem {
-            words(ui, problem, AMBER);
+            words(ui, problem, amber());
         }
         if page.form.is_some() {
             ui.add_space(4.);
@@ -104,7 +104,7 @@ impl VrikshApp {
     }
 
     fn servers_part(&self, ui: &mut Ui, switches: &Switches, acts: &mut Vec<Act>, wish: &mut Option<Wish>) {
-        words(ui, "Add a server once, and every agent can use its tools. All of them are off until you switch them on, because their descriptions use tokens in each message.", DIM);
+        words(ui, "Add a server once, and every agent can use its tools. All of them are off until you switch them on, because their descriptions use tokens in each message.", dim());
         Self::needs_project(ui, switches);
         for server in &self.added.servers {
             ui.push_id(server.id, |ui| {
@@ -119,7 +119,7 @@ impl VrikshApp {
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.label(RichText::new(&server.name).strong());
-                                controls::cut(ui, RichText::new(server.command()).color(DIM));
+                                controls::cut(ui, RichText::new(server.command()).color(dim()));
                             });
                         });
                     });
@@ -147,15 +147,15 @@ impl VrikshApp {
     fn state_of(&self, server: &Server) -> (String, Color32) {
         let ticked = server.tools.iter().filter(|t| server.is_on(&t.name)).count();
         if self.added.testing.as_ref().is_some_and(|t| t.server == server.id) {
-            ("Starting".into(), DIM)
+            ("Starting".into(), dim())
         } else if self.added.trouble.contains_key(&server.id) {
-            ("Needs a look".into(), AMBER)
+            ("Needs a look".into(), amber())
         } else if !server.is_agreed() {
-            ("Not run yet. Open it to run it for the first time.".into(), AMBER)
+            ("Not run yet. Open it to run it for the first time.".into(), amber())
         } else if server.tools.is_empty() {
-            ("Its tools are not known yet. Open it to test it.".into(), AMBER)
+            ("Its tools are not known yet. Open it to test it.".into(), amber())
         } else {
-            (format!("{ticked} of {} tools, about {} tokens in each message", server.tools.len(), server.total()), DIM)
+            (format!("{ticked} of {} tools, about {} tokens in each message", server.tools.len(), server.total()), dim())
         }
     }
 
@@ -171,18 +171,18 @@ impl VrikshApp {
             } else {
                 "Vriksh connects to this address. Whatever agents give to its tools goes there."
             },
-            AMBER,
+            amber(),
         );
         if !server.plain.is_empty() {
-            words(ui, format!("Set by Vriksh: {}", server.plain.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(", ")), DIM);
+            words(ui, format!("Set by Vriksh: {}", server.plain.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(", ")), dim());
         }
         if !server.keys.is_empty() {
-            words(ui, format!("Keys, kept in Windows and never shown: {}", server.keys.join(", ")), DIM);
+            words(ui, format!("Keys, kept in Windows and never shown: {}", server.keys.join(", ")), dim());
         }
         ui.horizontal(|ui| {
             if let Some(testing) = testing {
                 ui.add(egui::Spinner::new().size(16.));
-                ui.label(RichText::new(format!("Starting  {} s", testing.since.elapsed().as_secs())).color(DIM));
+                ui.label(RichText::new(format!("Starting  {} s", testing.since.elapsed().as_secs())).color(dim()));
                 if ui.button("Stop").clicked() {
                     *wish = Some(Wish::StopTest);
                 }
@@ -201,14 +201,14 @@ impl VrikshApp {
             }
         });
         if let Some(trouble) = self.added.trouble.get(&server.id) {
-            words(ui, trouble, AMBER);
+            words(ui, trouble, amber());
         }
         if server.is_ready() {
             Self::needs_project(ui, switches);
             switches.show(ui, &server_item(server.id), &server.name, acts);
             ui.separator();
             ui.label(RichText::new(format!("Tools: about {} tokens in each message", server.total())).strong());
-            words(ui, "Agents get only the ticked ones. Each use asks you first, unless you allow a tool for the chat or work without checks.", DIM);
+            words(ui, "Agents get only the ticked ones. Each use asks you first, unless you allow a tool for the chat or work without checks.", dim());
             for tool in &server.tools {
                 ui.push_id(&tool.name, |ui| {
                     let mut on = server.is_on(&tool.name);
@@ -220,14 +220,14 @@ impl VrikshApp {
                         if ui.checkbox(&mut on, name).clicked() {
                             *wish = Some(Wish::Tick(server.id, tool.name.clone(), on));
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{} tokens", server.tokens(tool))).small().color(DIM)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{} tokens", server.tokens(tool))).small().color(dim())));
                     });
                     let mut about = servers::visible(&first_line(&tool.description, 160));
                     if tool.only_reads {
                         about.push_str(if about.is_empty() { "The server says that it only reads." } else { " (The server says that it only reads.)" });
                     }
                     if !about.is_empty() {
-                        let r = ui.indent("about", |ui| ui.add(Label::new(RichText::new(about).small().color(DIM)).wrap())).inner;
+                        let r = ui.indent("about", |ui| ui.add(Label::new(RichText::new(about).small().color(dim())).wrap())).inner;
                         hint(r, servers::visible(&tool.description.chars().take(1500).collect::<String>()));
                     }
                 });
@@ -241,34 +241,34 @@ impl VrikshApp {
     fn blender_part(&self, ui: &mut Ui) {
         ui.separator();
         ui.label(RichText::new("Set up Blender").strong());
-        words(ui, "Vriksh does not change Blender for you. Do these steps once:", DIM);
-        words(ui, "1. Install the add-on: run this in a terminal. It puts blender_mcp.py into the add-ons folder of Blender.", TEXT);
+        words(ui, "Vriksh does not change Blender for you. Do these steps once:", dim());
+        words(ui, "1. Install the add-on: run this in a terminal. It puts blender_mcp.py into the add-ons folder of Blender.", ink());
         plain_box(ui, &format!("uvx {BLENDER}@{BLENDER_VERSION} install-addon"));
-        words(ui, "2. In Blender, open Edit > Preferences > Add-ons and tick “Interface: MCP for Blender”.", TEXT);
-        words(ui, "3. In the 3D view press N, open the tab “MCP for Blender”, and press Start MCP Server if it is not running.", TEXT);
-        words(ui, "Save your work before an agent changes the scene. While the add-on's server runs, any program on this PC can control Blender through it, without a password.", AMBER);
-        words(ui, "It needs uv and Python 3.10 or newer on this PC. Tools that make or load things online are not ticked at first. Only one chat at a time can have Blender, and another one is told which chat that is.", DIM);
+        words(ui, "2. In Blender, open Edit > Preferences > Add-ons and tick “Interface: MCP for Blender”.", ink());
+        words(ui, "3. In the 3D view press N, open the tab “MCP for Blender”, and press Start MCP Server if it is not running.", ink());
+        words(ui, "Save your work before an agent changes the scene. While the add-on's server runs, any program on this PC can control Blender through it, without a password.", amber());
+        words(ui, "It needs uv and Python 3.10 or newer on this PC. Tools that make or load things online are not ticked at first. Only one chat at a time can have Blender, and another one is told which chat that is.", dim());
         for (name, ..) in self.added.theirs.iter().filter(|(_, kind, t)| *kind == AgentKind::Codex && t.servers.iter().any(|s| s.contains("blender"))) {
             let text = format!(
                 "{name} also has a Blender server in its own settings. In a chat where Vriksh's Blender is on, that one is left out. Other chats with {name}, and Codex outside Vriksh, can still start it. Its settings stay as they are."
             );
-            words(ui, text, AMBER);
+            words(ui, text, amber());
         }
     }
 
     fn server_form(ui: &mut Ui, form: &mut Form, wish: &mut Option<Wish>) {
         let labelled = |ui: &mut Ui, label: &str, r: &Response| ui.ctx().accesskit_node_builder(r.id, |node| node.set_label(label));
         ui.label(RichText::new(if form.id == 0 { "Add a server" } else { "Change the server" }).strong());
-        words(ui, "Name", DIM);
+        words(ui, "Name", dim());
         let r = ui.add(field(&mut form.name, "Such as blender").desired_width(240.));
         labelled(ui, "Name", &r);
-        words(ui, "Command, or an address that begins with https://", DIM);
+        words(ui, "Command, or an address that begins with https://", dim());
         let r = ui.add(field(&mut form.command, "Such as npx -y some-server@1.2.3").desired_width(f32::INFINITY));
         labelled(ui, "Command", &r);
-        words(ui, "Name an exact version, so that no newer one runs without your yes. Never put a key in here: this line is shown and saved.", DIM);
+        words(ui, "Name an exact version, so that no newer one runs without your yes. Never put a key in here: this line is shown and saved.", dim());
         ui.separator();
         ui.label(RichText::new("Keys").strong());
-        words(ui, "If the server needs a key, type its name as the server's own guide gives it, and its value. The value goes into the Credential Manager of Windows. No agent, chat or project gets it.", DIM);
+        words(ui, "If the server needs a key, type its name as the server's own guide gives it, and its value. The value goes into the Credential Manager of Windows. No agent, chat or project gets it.", dim());
         let mut gone = None;
         for (at, line) in form.keys.iter_mut().enumerate() {
             ui.horizontal(|ui| {
@@ -288,14 +288,14 @@ impl VrikshApp {
         if ui.button("Add a key").clicked() {
             form.keys.push(Line::default());
         }
-        words(ui, "Nothing runs when you save. Vriksh shows you the whole command and asks before the first run.", DIM);
+        words(ui, "Nothing runs when you save. Vriksh shows you the whole command and asks before the first run.", dim());
         if ui.input(|i| i.key_pressed(Key::Enter)) && !form.command.trim().is_empty() {
             *wish = Some(Wish::Save);
         }
     }
 
     fn skills_part(&self, ui: &mut Ui, switches: &Switches, acts: &mut Vec<Act>, wish: &mut Option<Wish>) {
-        words(ui, "A skill is a folder with a SKILL.md that tells an agent how to do something. Add it once, and switch it on where you want it. Agents follow what it says, and it may hold scripts, so add only skills that you trust.", DIM);
+        words(ui, "A skill is a folder with a SKILL.md that tells an agent how to do something. Add it once, and switch it on where you want it. Agents follow what it says, and it may hold scripts, so add only skills that you trust.", dim());
         Self::needs_project(ui, switches);
         for skill in &self.added.skills {
             ui.push_id(&skill.name, |ui| {
@@ -323,21 +323,21 @@ impl VrikshApp {
     }
 
     fn plugins_part(&self, ui: &mut Ui) {
-        words(ui, "A plugin is made for one kind of agent, so it cannot be shared. Vriksh only shows what each agent has, and changes nothing.", DIM);
+        words(ui, "A plugin is made for one kind of agent, so it cannot be shared. Vriksh only shows what each agent has, and changes nothing.", dim());
         self.their_part(ui, "Plugins", |theirs| &theirs.plugins);
         ui.separator();
         ui.label(RichText::new("To add or remove one").strong());
-        words(ui, "Claude Code: type /plugin in Claude Code in a terminal.", TEXT);
-        words(ui, "Codex: type /plugins in Codex in a terminal.", TEXT);
-        words(ui, "OpenCode: run opencode plugin with the plugin's name in a terminal.", TEXT);
-        words(ui, "A second account of Codex or Claude Code in Vriksh has a folder of its own, so it does not have the plugins of the first.", DIM);
+        words(ui, "Claude Code: type /plugin in Claude Code in a terminal.", ink());
+        words(ui, "Codex: type /plugins in Codex in a terminal.", ink());
+        words(ui, "OpenCode: run opencode plugin with the plugin's name in a terminal.", ink());
+        words(ui, "A second account of Codex or Claude Code in Vriksh has a folder of its own, so it does not have the plugins of the first.", dim());
     }
 
     /// Names only. Nothing else of the agents' settings is read out.
     fn their_part(&self, ui: &mut Ui, what: &str, names: impl Fn(&Theirs) -> &Vec<String>) {
         ui.separator();
         ui.label(RichText::new(format!("{what} that an agent has by itself")).strong());
-        words(ui, "From each agent's own settings, by name. They work only in that agent, and Vriksh does not change them.", DIM);
+        words(ui, "From each agent's own settings, by name. They work only in that agent, and Vriksh does not change them.", dim());
         let mut none = Vec::new();
         for (name, _, theirs) in &self.added.theirs {
             let list = names(theirs);
@@ -345,10 +345,10 @@ impl VrikshApp {
                 none.push(name.as_str());
                 continue;
             }
-            words(ui, format!("From {name}: {}", list.iter().map(|n| servers::visible(n)).collect::<Vec<_>>().join(", ")), TEXT);
+            words(ui, format!("From {name}: {}", list.iter().map(|n| servers::visible(n)).collect::<Vec<_>>().join(", ")), ink());
         }
         if !none.is_empty() {
-            words(ui, format!("None: {}", none.join(", ")), DIM);
+            words(ui, format!("None: {}", none.join(", ")), dim());
         }
     }
 

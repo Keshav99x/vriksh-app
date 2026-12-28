@@ -58,11 +58,11 @@ fn megabytes(bytes: u64) -> String {
 }
 
 fn quiet(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(RichText::new(text).color(DIM)).wrap());
+    ui.add(Label::new(RichText::new(text).color(dim())).wrap());
 }
 
 fn warn(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(RichText::new(text).color(AMBER)).wrap());
+    ui.add(Label::new(RichText::new(text).color(amber())).wrap());
 }
 
 /// A line of facts: what it is, then what it says.
@@ -71,7 +71,7 @@ fn fact(ui: &mut Ui, what: &str, says: &str) {
         ui.spacing_mut().item_spacing.x = 0.;
         ui.allocate_ui_with_layout(vec2(84., 20.), Layout::left_to_right(Align::Min), |ui| {
             ui.set_min_width(84.);
-            ui.label(RichText::new(what).color(DIM));
+            ui.label(RichText::new(what).color(dim()));
         });
         ui.add(Label::new(says).wrap());
     });
@@ -92,7 +92,7 @@ fn option(ui: &mut Ui, logo: Option<egui::Image<'_>>, title: &str, about: &str, 
     let fill = if r.hovered() || r.has_focus() { look::chosen() } else { look::card() };
     ui.painter().rect_filled(rect, look::CORNER, fill);
     if chosen {
-        ui.painter().rect_stroke(rect, look::CORNER, egui::Stroke::new(1., WHITE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, look::CORNER, egui::Stroke::new(1., accent()), egui::StrokeKind::Inside);
     }
     let mut left = rect.left() + 12.;
     if let Some(logo) = logo {
@@ -100,7 +100,7 @@ fn option(ui: &mut Ui, logo: Option<egui::Image<'_>>, title: &str, about: &str, 
         left += 32.;
     }
     let room = rect.right() - 12. - left;
-    for (words, size, colour, up) in [(title, 14.5, TEXT, -9.), (about, 12., DIM, 10.)] {
+    for (words, size, colour, up) in [(title, 14.5, ink(), -9.), (about, 12., dim(), 10.)] {
         let mut job = egui::text::LayoutJob::simple_singleline(words.into(), egui::FontId::proportional(size), colour);
         job.wrap = egui::text::TextWrapping::truncate_at_width(room);
         let words = ui.painter().layout_job(job);
@@ -284,7 +284,7 @@ impl VrikshApp {
         let rect = egui::Rect::from_min_size(egui::pos2(area.center().x - width / 2., top), vec2(width, high));
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("first start").max_rect(rect).layout(Layout::top_down(Align::Center)));
         ui.label(RichText::new("Connect your first agent").font(egui::FontId::new(23., look::bold())));
-        ui.add(Label::new(RichText::new("Vriksh runs coding agents side by side. Each keeps its own sign-in, and Vriksh never sees your password.").color(DIM)).wrap());
+        ui.add(Label::new(RichText::new("Vriksh runs coding agents side by side. Each keeps its own sign-in, and Vriksh never sees your password.").color(dim())).wrap());
         ui.add_space(12.);
         for kind in &found {
             self.found_line(&mut ui, *kind);
@@ -400,9 +400,9 @@ impl VrikshApp {
             let loaded = progress.loaded.load(Ordering::Relaxed);
             let checking = progress.checking.load(Ordering::Relaxed);
             let part = if checking { 1. } else { loaded as f32 / source.size.max(1) as f32 };
-            look::bar(ui, part, WHITE);
+            look::bar(ui, part, accent());
             let doing = if checking { "Checking and unpacking".to_owned() } else { format!("{} of {}", megabytes(loaded), megabytes(source.size)) };
-            ui.label(RichText::new(doing).small().color(DIM));
+            ui.label(RichText::new(doing).small().color(dim()));
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
     }
@@ -518,7 +518,7 @@ impl VrikshApp {
             }
             None => _ = ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Looking whether you are signed in").color(DIM));
+                ui.label(RichText::new("Looking whether you are signed in").color(dim()));
             }),
         }
     }
@@ -575,7 +575,7 @@ impl VrikshApp {
             }
             Some(Trial::Running { .. }) => _ = ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Waiting for its answer").color(DIM));
+                ui.label(RichText::new("Waiting for its answer").color(dim()));
             }),
             Some(Trial::Ended(Ok(()))) => _ = ui.label("It answered. All is well."),
             Some(Trial::Ended(Err(error))) => {

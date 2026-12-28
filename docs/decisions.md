@@ -16,7 +16,7 @@ Rust has not fallen short so far, so there is no web screen.
 
 ### The look
 
-Dark neutral glass over the blurred desktop, after the control centre of phones and the ideas of Apple's Liquid Glass. All colour comes from the desktop picture. Amber and red are kept for warnings and errors.
+Neutral glass over the blurred desktop, dark unless the user wants it light, after the control centre of phones and the ideas of Apple's Liquid Glass. All colour comes from the desktop picture. Amber and red are kept for warnings and errors.
 
 Three ways to get the blur were tried on a real screen:
 
@@ -34,6 +34,10 @@ Three ways to get the blur were tried on a real screen:
 - **Glass strength** (clear, normal, solid) is the only setting. It is solid by itself when Windows has transparency
   off, or while the battery saver is on.
 - Another test looks for hues in every colour that egui uses, so a new version of it cannot bring one back.
+- **Light and dark** are one set of names in `look.rs`, and each gives its colour for the window as it is drawn now. The flag belongs to the thread, because one thread draws. Light came later,
+  so every dark colour has its old value. `tests/screens.rs` walks through every screen in both. With `SHOTS` it makes pictures, and those of the dark window were equal to the ones before, to the pixel.
+- **Zoom** is egui's own, with its keys, and Vriksh only keeps the number between 80 and 160 percent. More leaves no room in the smallest window.
+- **Letters** come from a short list of fonts that Windows or Office brings. Only those that are on the PC are offered.
 - `cargo run --release --example look <folder>` draws the pictures with a made-up project.
 
 ![The main window](screenshots/look-main.png)
@@ -149,6 +153,14 @@ A thread of its own holds the microphone, because a window that is minimised is 
 the window is minimised, as nobody sees then that it records, and when the PC sleeps. What was said is kept.
 The app sends mono 16 kHz PCM to a local whisper.cpp process over stdin. The result is editable before
 sending. Changing chats discards an unfinished recording or pending result.
+
+**Without an NVIDIA card** (`whisper.rs`) it is the same release of whisper.cpp, built for the processor, with the model `base` (**Quick**) or `small` (**Exact**). Measured on GitHub's machine
+with 4 threads, which is slower than most PCs: 11 seconds of speech took 7 seconds with `base` and 27 with `small`, and `tiny` needed 3 but misheard short sentences. So `base` is the
+first choice, and the window promises no speed. It shows how long the last text took on this PC.
+
+**Words while one speaks:** a thread reads the sound since the last pause again and again, and rests as long as each reading took. Whisper is told how short the sound is (`-ac`), which
+halves the time and costs some accuracy. At a pause the part before it is finished. Without a card that part is read as exactly as possible and not again, so at the end only the rest is left.
+With a card everything is read once more at the end, exactly as before, and the reading of the first words is ended first, so nothing gets slower. If one quick reading takes over 5 seconds, only pauses bring words.
 
 ## The steps of an agent
 
@@ -500,6 +512,67 @@ and goes with its main chat.
   agent starts when the user begins to type, and ends when another chat is in front.
 - **A selected part** goes along word for word with the number of its message, and is widened to whole words. In a message to the main agent it stands as a quote.
 - **The browser** lives in the same panel. The panel opens by itself only for the first page of a chat, so closing it counts.
+
+## Messages while an agent works
+
+`tab/queue.rs`. A message written during a turn waits, and the user can give it to the agent at once.
+
+- **Waiting is the default,** because it is the same as sending later: with notes, rules, likes and an undo of its own. Commands such as `/compact` can only wait.
+- **Send now** uses `turn/steer` of Codex, and one more line on the input of Claude Code, which then takes it in after the running tool. OpenCode and Grok Build have not
+  been shown to do this, so there every message waits.
+- **It is shown in the chat when the agent has read it,** not when it was sent. Claude Code says so with `--replay-user-messages`. If the turn ends first, Claude Code
+  begins the next one with it by itself, and Vriksh begins one too. Codex refuses it then, and it waits. Only one is on its way at a time.
+- **It belongs to the turn it came into** (`added_messages`): one undo and one set of notes for the whole turn, and the next agent reads it as a part of the request.
+- **Nothing goes out by itself after a stop, an error, a limit or a restart.** Claude Code would begin a turn with an unread message after a stop, so its program is ended
+  first, and the message is back on hold.
+- **A draft is saved once a second** in the chat database (`drafts`, `waiting_messages`). A message is always in one place at least: it is written to the new one before it leaves the old.
+
+## Without the window
+
+`background.rs` talks to Windows, `app/away.rs` decides. Tests put a stand-in for Windows in its place.
+
+- **Only closing while an agent works is different.** Without one, closing ends Vriksh, so a new version is taken at the next start as before. The answer "Keep working"
+  is remembered. "Stop and quit" is asked each time, because it cuts off work.
+- **The window is hidden, not closed,** so nothing of the chats has to be built twice. Without an icon in the bar the window is only made small, so that there is always a way back.
+- **One Vriksh for each data folder.** It holds `open.lock` as long as it runs, with or without its window, so an update never exchanges a program that runs. A second start finds the hidden window by
+  the folder, and ends when that has answered. `exchange.lock` is held while a new version is put in place, so that no start in between takes the folder from it.
+- **Notices** come from comparing how each chat stood at the last look with how it stands now, whatever ended it. None comes for a chat in front, after a stop by the user, or when the next waiting
+  message is sent at once. They are taken back when the chat is seen or the question answered, and all of them when Vriksh ends, since a click could not open anything then.
+- **Awake** means the system, not the screen, and a chat with an open question does not count. Windows forgets it with the program, so a crash cannot keep the PC awake.
+
+## An agent that comes back
+
+`tab/own.rs` and `own_chats.rs`. Agents have no memory of their own between requests: with each one, all of the conversation is read again.
+
+- **Measured with Claude Code 2.1.358:** a new conversation and one that goes on send the same first 93 KB (its instructions and tools). One that goes on sends all of its old messages on top of it.
+  So going on is not always the cheaper way.
+- **The rule:** it goes on only if its old messages, and what is new, are not more than the handover, the files that were changed (at most 60 KB of each, 20 in all) and 1,000 tokens for looking around.
+  Within five minutes its old messages count a tenth, because the services keep them that long. Without a known size it begins anew, as before. The user sees both numbers and can choose.
+- **The size** is what the agent itself says after each step (`Event::Size`), without what it had at its first step.
+- **What it knows** ends with the last message before another agent took over, and only counts when it had answered. The rules and folders it was told are kept with it, so it learns what changed in them.
+- **A handover that the user changed** goes word for word. Nothing is added, because nobody could see that before.
+
+## Other chats, and points
+
+- `old_chats.rs` is a tool for agents: at most 3,600 bytes for each call, only reading, only the same folder. It asks the database each time, so nothing of a deleted chat is left anywhere. It is offered only
+  if the project has another chat. Claude Code gets its name and reads the rest when it needs it. For the other agents its description is about 200 tokens.
+- `points.rs` keeps the lines of the notes that say what was decided, refused or left open. Half of the words of a line must stand in one message of this turn or the one before, else it is not kept. No model is asked.
+
+## What a reply shows
+
+`rich.rs`. The text of a reply is never changed, so copying, searching and handing over work as before.
+
+- **Formulas** are drawn by RaTeX and resvg on a thread of their own, with limits for length and depth. A single `$` is also in prices and names, so between two of them there must be something that looks
+  like a formula. What cannot be drawn stays as it was written. A formula in the text may reach a little into the gaps between the lines, because egui cannot move words that were placed before it.
+- **Diagrams and pictures** are drawn by the reader process that also reads Word files (`--read-file`), with a time limit. It loads nothing that is named inside.
+- **A picture from the internet** can tell its server who reads the reply, and an agent can be tricked into writing an address with private words in it. So it loads after a click only, and the place is
+  named. Pictures on other computers of the network are never opened.
+- **A chat saved as a page** has no scripts, loads nothing, and shows HTML of a reply as text.
+
+## Files that are added
+
+`office.rs` in the core takes the text out of Word, Excel, PowerPoint and e-books, and `tab/reading.rs` calls it in a process of its own. The message names the file and the copy of its text. Photos of iPhones
+become JPEG. `heic-decoder` was chosen because it reads all kinds that were tried, also those with 10 bits.
 
 ## The to-do list
 

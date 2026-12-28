@@ -176,7 +176,7 @@ impl VrikshApp {
             }
             let problem = self.name_problem(&id, &name);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.label(RichText::new(problem.as_deref().unwrap_or(" ")).color(AMBER));
+            ui.label(RichText::new(problem.as_deref().unwrap_or(" ")).color(amber()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 save = ui.add_enabled(problem.is_none(), look::primary("Save")).clicked() || (enter && problem.is_none());
                 close = ui.button("Cancel").clicked();

@@ -12,14 +12,14 @@ fn sign(ui: &mut Ui, c: Pos2, status: Option<ToolStatus>, busy: bool) {
     match status {
         Some(ToolStatus::Done) => {
             ui.painter().circle_filled(c, 8.0, Color32::from_gray(150));
-            let mut tick = egui::Shape::Vec(Icon::Check.shapes(Pos2::ZERO, look::BEHIND, 0.0));
+            let mut tick = egui::Shape::Vec(Icon::Check.shapes(Pos2::ZERO, look::behind(), 0.0));
             tick.transform(egui::emath::TSTransform::new(c.to_vec2(), 0.75));
             ui.painter().add(tick);
         }
         Some(_) if busy => _ = ui.put(Rect::from_center_size(c, vec2(16.0, 16.0)), egui::Spinner::new().size(16.0)),
         _ => (0..9).for_each(|n| {
             let dot = c + egui::Vec2::angled(n as f32 * std::f32::consts::TAU / 9.0) * 7.0;
-            ui.painter().circle_filled(dot, 1.0, DIM);
+            ui.painter().circle_filled(dot, 1.0, dim());
         }),
     }
 }
@@ -27,7 +27,7 @@ fn sign(ui: &mut Ui, c: Pos2, status: Option<ToolStatus>, busy: bool) {
 /// `gone` says that the words are crossed out, as those of a done point are.
 fn row(ui: &mut Ui, point: &Point, busy: bool, gone: bool) {
     let line = ui.text_style_height(&egui::TextStyle::Body);
-    let text = RichText::new(&point.text).color(if gone { DIM } else { TEXT });
+    let text = RichText::new(&point.text).color(if gone { dim() } else { ink() });
     let left = ui.cursor().min;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -66,7 +66,7 @@ pub(super) fn show(ui: &mut Ui, tab: &Tab, acts: &mut Vec<Act>) {
                 true if done == points.len() => "Show all".into(),
                 true => format!("Show all, {done} of {} done", points.len()),
             };
-            if ui.add(controls::quiet(RichText::new(words).color(DIM))).clicked() {
+            if ui.add(controls::quiet(RichText::new(words).color(dim()))).clicked() {
                 acts.push(Act::FoldList);
             }
         });

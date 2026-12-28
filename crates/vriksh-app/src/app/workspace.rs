@@ -30,6 +30,43 @@ struct Preferences {
     /// Ctrl+Tab does not go through the open chats.
     #[serde(default)]
     no_tab_key: bool,
+    /// Closing the window lets the agents work on, without asking.
+    #[serde(default)]
+    keep_working: bool,
+    #[serde(default)]
+    no_notices: bool,
+    /// Notices of Windows may say what a chat is about.
+    #[serde(default)]
+    notice_words: bool,
+    /// The PC may sleep although an agent works.
+    #[serde(default)]
+    may_sleep: bool,
+    /// The larger model for dictation without an NVIDIA card.
+    #[serde(default)]
+    dictation_exact: bool,
+    #[serde(default)]
+    dictation_language: Option<String>,
+    /// The words come only at the end.
+    #[serde(default)]
+    dictation_at_end: bool,
+    #[serde(default)]
+    theme: Theme,
+    /// In percent. 0 is not chosen yet, which is 100.
+    #[serde(default)]
+    zoom: u32,
+    #[serde(default)]
+    letters: Option<String>,
+    #[serde(default)]
+    code_letters: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+    /// As Windows shows its own apps.
+    Windows,
 }
 
 /// Downsample the strip under the header and enlarge it with linear filtering.
@@ -83,6 +120,9 @@ pub(super) fn blur(ui: &Ui, mut rect: Rect) {
     });
     ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(callback) });
 }
+/// The smallest and the largest zoom, in percent. With more, the smallest window has no room for its controls.
+const ZOOM: (u32, u32) = (80, 160);
+
 pub(super) struct Workspace {
     prefs: Preferences,
     query: String,
@@ -108,6 +148,17 @@ impl Workspace {
             page_width: 0.,
             side_tabs: false,
             no_tab_key: false,
+            keep_working: false,
+            no_notices: false,
+            notice_words: false,
+            may_sleep: false,
+            dictation_exact: false,
+            dictation_language: None,
+            dictation_at_end: false,
+            theme: Theme::Dark,
+            zoom: 0,
+            letters: None,
+            code_letters: None,
         });
         Self { prefs, query: String::new(), searching: false, open_accounts: false, in_view: None, history: store.history("").unwrap_or_default() }
     }
@@ -138,14 +189,48 @@ impl Workspace {
     pub fn open_beside(&mut self, on: bool) {
         self.prefs.beside = on;
     }
-    pub fn small(&self) -> bool {
-        self.prefs.small
+    pub fn theme(&self) -> Theme {
+        self.prefs.theme
+    }
+    pub fn zoom(&self) -> u32 {
+        if self.prefs.zoom == 0 { 100 } else { self.prefs.zoom.clamp(ZOOM.0, ZOOM.1) }
+    }
+    pub fn letters(&self) -> (Option<&str>, Option<&str>) {
+        (self.prefs.letters.as_deref(), self.prefs.code_letters.as_deref())
+    }
+    pub fn dictation(&self) -> whisper::Choice {
+        let prefs = &self.prefs;
+        whisper::Choice { small: prefs.small, exact: prefs.dictation_exact, language: prefs.dictation_language.clone(), no_live: prefs.dictation_at_end }
     }
     pub fn side_tabs(&self) -> bool {
         self.prefs.side_tabs
     }
     pub fn tab_key(&self) -> bool {
         !self.prefs.no_tab_key
+    }
+    pub fn keep_working(&self) -> bool {
+        self.prefs.keep_working
+    }
+    pub fn set_keep_working(&mut self, on: bool) {
+        self.prefs.keep_working = on;
+    }
+    pub fn notices(&self) -> bool {
+        !self.prefs.no_notices
+    }
+    pub fn set_notices(&mut self, on: bool) {
+        self.prefs.no_notices = !on;
+    }
+    pub fn notice_words(&self) -> bool {
+        self.prefs.notice_words
+    }
+    pub fn set_notice_words(&mut self, on: bool) {
+        self.prefs.notice_words = on;
+    }
+    pub fn stay_awake(&self) -> bool {
+        !self.prefs.may_sleep
+    }
+    pub fn set_stay_awake(&mut self, on: bool) {
+        self.prefs.may_sleep = !on;
     }
 }
 fn section(ui: &mut Ui, label: &str) {
@@ -186,9 +271,9 @@ pub(super) fn region(ui: &mut Ui, id: &str, rect: Rect, draw: impl FnOnce(&mut U
 fn about_chat(r: &egui::Response, store: &Store, chat: &Chat) {
     controls::beside(r, |ui| {
         ui.spacing_mut().item_spacing.y = 3.;
-        ui.add(Label::new(RichText::new(&chat.title).size(13.5).color(TEXT)).wrap());
+        ui.add(Label::new(RichText::new(&chat.title).size(13.5).color(ink())).wrap());
         if let Ok(at) = store.last_used(chat.id) {
-            ui.add(Label::new(RichText::new(message::day(at, now_seconds())).small().color(DIM)));
+            ui.add(Label::new(RichText::new(message::day(at, now_seconds())).small().color(dim())));
         }
     });
 }
@@ -203,8 +288,46 @@ impl VrikshApp {
             }
         }
     }
-    pub(super) fn choose_dictation(&mut self, small: bool) {
-        self.layout.prefs.small = small;
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.layout.prefs.theme = theme;
+        self.persist();
+    }
+    pub(super) fn set_zoom(&mut self, percent: u32) {
+        self.layout.prefs.zoom = percent;
+        self.ctx.set_zoom_factor(percent as f32 / 100.);
+        self.persist();
+    }
+    pub(super) fn set_letters(&mut self, text: Option<String>, code: Option<String>) {
+        look::set_letters(&self.ctx, text.as_deref(), code.as_deref());
+        (self.layout.prefs.letters, self.layout.prefs.code_letters) = (text, code);
+        self.persist();
+    }
+    /// Light or dark as it was chosen, and as large. The keys Ctrl and plus, minus or 0 are egui's own and are kept here.
+    pub(super) fn follow_look(&mut self, ctx: &egui::Context) {
+        let light = match self.layout.theme() {
+            Theme::Dark => false,
+            Theme::Light => true,
+            Theme::Windows => crate::glass::windows_is_light(),
+        };
+        if light != look::is_light() || light == ctx.global_style().visuals.dark_mode {
+            look::set_light(ctx, light);
+        }
+        let zoom = (ctx.zoom_factor() * 100.).round() as u32;
+        if zoom != self.layout.zoom() {
+            let right = zoom.clamp(ZOOM.0, ZOOM.1);
+            if right != zoom {
+                ctx.set_zoom_factor(right as f32 / 100.);
+            }
+            if right != self.layout.zoom() {
+                self.layout.prefs.zoom = right;
+                self.persist();
+            }
+        }
+    }
+    pub(super) fn choose_dictation(&mut self, choice: whisper::Choice) {
+        let prefs = &mut self.layout.prefs;
+        (prefs.small, prefs.dictation_exact, prefs.dictation_language, prefs.dictation_at_end) = (choice.small, choice.exact, choice.language.clone(), choice.no_live);
+        self.voice.choice = choice;
         self.persist();
     }
     /// Puts the open chats in a column at the right, or in the title bar.
@@ -264,10 +387,10 @@ impl VrikshApp {
             let edge = if i == 0 { panel.right() } else { panel.left() };
             let p = ui.painter();
             if i == 0 {
-                p.rect_filled(panel, 0., Color32::from_white_alpha(8));
+                p.rect_filled(panel, 0., look::veil(8));
                 let mut gradient = egui::Mesh::default();
                 for pos in [panel.left_top(), panel.right_top(), panel.right_bottom(), panel.left_bottom()] {
-                    gradient.colored_vertex(pos, Color32::from_white_alpha(if pos.y == panel.top() { 7 } else { 0 }));
+                    gradient.colored_vertex(pos, look::veil(if pos.y == panel.top() { 7 } else { 0 }));
                 }
                 gradient.add_triangle(0, 1, 2);
                 gradient.add_triangle(0, 2, 3);
@@ -290,7 +413,7 @@ impl VrikshApp {
             ui.painter().vline(
                 edge,
                 panel.y_range(),
-                Stroke::new(1., Color32::from_white_alpha(if r.hovered() || r.dragged() { 56 } else { 21 })),
+                Stroke::new(1., look::veil(if r.hovered() || r.dragged() { 56 } else { 21 })),
             );
             if r.dragged() {
                 self.layout.prefs.widths[i] = (panel.width() + r.drag_delta().x * if i == 0 { 1. } else { -1. })
@@ -311,7 +434,7 @@ impl VrikshApp {
             self.panel(&mut child);
             let grip = Rect::from_center_size(pos2(place.left() + 3., place.center().y), vec2(8., place.height()));
             let r = ui.interact(grip, ui.scope_id().with("panel grip"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            let line = Color32::from_white_alpha(if r.hovered() || r.dragged() { 56 } else { 21 });
+            let line = look::veil(if r.hovered() || r.dragged() { 56 } else { 21 });
             ui.painter().vline(place.left(), place.y_range(), Stroke::new(1., line));
             if r.dragged() {
                 let least = if page { beside::NARROWEST_PAGE } else { beside::NARROWEST };
@@ -339,8 +462,8 @@ impl VrikshApp {
     fn title(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let alpha = if self.glass.blur_header() { 226 } else { 255 };
-        ui.painter().rect_filled(rect, 0., Color32::from_rgba_unmultiplied(26, 26, 26, alpha));
-        ui.painter().hline(rect.x_range(), rect.bottom() - 1., Stroke::new(1., Color32::from_white_alpha(21)));
+        ui.painter().rect_filled(rect, 0., look::header(alpha));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 1., Stroke::new(1., look::veil(21)));
         let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         // Above the settings it is only there to move and close the window.
         let plain = self.settings.is_some();
@@ -415,7 +538,7 @@ impl VrikshApp {
                 let remaining = (ui.available_width() - if side { 5. } else { 4. } * (HEIGHT + 4.) - 12.).max(1.);
                 if side {
                     ui.allocate_ui_with_layout(vec2(remaining, HEIGHT), Layout::left_to_right(Align::Center), |ui| {
-                        controls::cut(ui, RichText::new(&tab.chat.title).color(DIM));
+                        controls::cut(ui, RichText::new(&tab.chat.title).color(dim()));
                     });
                 } else {
                     self.strip(ui, remaining);
@@ -444,10 +567,10 @@ impl VrikshApp {
             ui.set_min_height(HEIGHT);
             // The tree stands above the icons of the lines below, and the name above their words.
             let middle = if compact { ui.max_rect().center() } else { pos2(ui.max_rect().left() + 19., ui.max_rect().center().y) };
-            egui::Image::new(egui::include_image!("../../icons/vriksh.png")).paint_at(ui, Rect::from_center_size(middle, vec2(24., 24.)));
+            egui::Image::new(egui::include_image!("../../icons/vriksh.png")).tint(if look::is_light() { ink() } else { Color32::WHITE }).paint_at(ui, Rect::from_center_size(middle, vec2(24., 24.)));
             if !compact {
                 ui.add_space(38.);
-                crate::wordmark::show(ui, look::TEXT);
+                crate::wordmark::show(ui, look::ink());
             }
         });
         ui.add_space(8.);
@@ -520,6 +643,14 @@ impl VrikshApp {
                                 dirty = true;
                                 ui.close();
                             }
+                            if Row::new(points::NAME).show(ui).clicked() {
+                                self.acts.push(Act::Points(c.id));
+                                ui.close();
+                            }
+                            if Row::new(export::NAME).show(ui).clicked() {
+                                self.acts.push(Act::Export(c.id));
+                                ui.close();
+                            }
                             if Row::new("Delete chat").show(ui).clicked() {
                                 self.acts.push(Act::DeleteChat(c.id));
                                 ui.close()
@@ -540,19 +671,19 @@ impl VrikshApp {
                 if let Some(find) = &finding {
                     if let Some((doing, part)) = &find.doing {
                         caption(ui, doing);
-                        look::bar(ui, *part, WHITE);
+                        look::bar(ui, *part, accent());
                     }
                     if let Some(problem) = &find.problem {
-                        hint(under(ui, 0., RichText::new("Search has a problem").small().color(AMBER)), problem);
+                        hint(under(ui, 0., RichText::new("Search has a problem").small().color(amber())), problem);
                     }
                     if unread > 0 {
                         let list = find.summary.iter().flat_map(|s| &s.unreadable).take(12).map(|(name, why)| format!("{name}: {why}"));
-                        let text = RichText::new(format!("{unread} document(s) not fully searched")).small().color(AMBER);
+                        let text = RichText::new(format!("{unread} document(s) not fully searched")).small().color(amber());
                         hint(under(ui, 0., text), list.collect::<Vec<_>>().join("\n"));
                     }
                 }
                 for (kind, version) in self.versions.iter().filter(|(k, v)| v != programs::tested(*k)) {
-                    let text = RichText::new(format!("{} {version} is untested", kind.name())).small().color(AMBER);
+                    let text = RichText::new(format!("{} {version} is untested", kind.name())).small().color(amber());
                     hint(under(ui, 0., text), format!("Vriksh was tested with {}. This one will probably work too.", programs::tested(*kind)));
                 }
             },
@@ -572,7 +703,7 @@ impl VrikshApp {
     fn project_list(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         if self.projects.is_empty() {
-            controls::under(ui, TEXT_AT - PAD, RichText::new("No projects yet").small().color(DIM));
+            controls::under(ui, TEXT_AT - PAD, RichText::new("No projects yet").small().color(dim()));
         }
         for project in self.projects.clone() {
             ui.push_id(("project", project.id), |ui| {
@@ -596,6 +727,14 @@ impl VrikshApp {
                         }
                         about_chat(&r, &self.store, chat);
                         context_menu(&r, |ui| {
+                            if Row::new(points::NAME).show(ui).clicked() {
+                                self.acts.push(Act::Points(chat.id));
+                                ui.close();
+                            }
+                            if Row::new(export::NAME).show(ui).clicked() {
+                                self.acts.push(Act::Export(chat.id));
+                                ui.close();
+                            }
                             if Row::new("Delete chat").show(ui).clicked() {
                                 self.acts.push(Act::DeleteChat(chat.id));
                                 ui.close()
@@ -603,7 +742,7 @@ impl VrikshApp {
                         });
                     }
                     if none {
-                        controls::under(ui, TEXT_AT - PAD + 12., RichText::new("No chats yet").small().color(DIM));
+                        controls::under(ui, TEXT_AT - PAD + 12., RichText::new("No chats yet").small().color(dim()));
                     }
                 });
             });
@@ -614,22 +753,22 @@ impl VrikshApp {
     pub(super) fn sign(&self, ui: &Ui, p: &egui::Painter, center: egui::Pos2, t: &Tab) -> &'static str {
         logo(t.chat.agent).paint_at(ui, Rect::from_center_size(center, vec2(15., 15.)));
         let (status, mark, color) = if !t.asks.is_empty() || t.waiting.is_some() || self.browsing.asks(t.chat.id) {
-            ("Waiting", None, AMBER)
+            ("Waiting", None, amber())
         } else if t.busy {
-            ("Working", None, TEXT)
+            ("Working", None, ink())
         } else if t.problem.is_some() || t.limit.is_some() || t.sign_in.is_some() || t.last_failed {
-            ("Attention", Some(Icon::Alert), RED)
+            ("Attention", Some(Icon::Alert), red())
         } else if t.messages.last().is_some_and(|m| m.role == Role::Note && m.text == STOPPED) {
-            ("Stopped", None, DIM)
+            ("Stopped", None, dim())
         } else if t.started() {
-            ("Finished", Some(Icon::Check), TEXT)
+            ("Finished", Some(Icon::Check), ink())
         } else {
-            ("Ready", None, DIM)
+            ("Ready", None, dim())
         };
         let time = ui.input(|i| i.time as f32);
         if status == "Working" {
             let pts = (0..19).map(|n| center + egui::Vec2::angled(time * 4. + n as f32 * 0.23) * 12.).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(1.4, TEXT)));
+            p.add(egui::Shape::line(pts, Stroke::new(1.4, ink())));
             ui.ctx().request_repaint();
         } else if status == "Waiting" {
             p.circle_filled(center + vec2(10., -9.), 3.2 + 0.6 * (time * 5.).sin(), color);
@@ -658,7 +797,7 @@ impl VrikshApp {
             if !compact {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(PAD);
-                    ui.add(Label::new(RichText::new("Active chats").color(DIM)).selectable(false));
+                    ui.add(Label::new(RichText::new("Active chats").color(dim())).selectable(false));
                 });
             }
         });
@@ -668,7 +807,7 @@ impl VrikshApp {
                 let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::click());
                 let p = ui.painter().with_clip_rect(rect);
                 if r.hovered() || at == self.active {
-                    p.rect_filled(rect, look::CORNER, Color32::from_white_alpha(if r.hovered() { 40 } else { 25 }));
+                    p.rect_filled(rect, look::CORNER, look::veil(if r.hovered() { 40 } else { 25 }));
                 }
                 let center = if compact { rect.center() } else { pos2(rect.left() + 21., rect.center().y) };
                 let status = self.sign(ui, &p, center, t);
@@ -681,8 +820,8 @@ impl VrikshApp {
                         p.layout_job(job)
                     };
                     let below = if rect.width() < 179. { status.to_string() } else { format!("{status} · {}", t.agent_name()) };
-                    for (words, up) in [(cut(first_line(&t.chat.title, 80), 14., TEXT), -9.), (cut(below, 11.5, DIM), 10.)] {
-                        p.galley(pos2(rect.left() + 44., rect.center().y + up - words.size().y / 2.), words, TEXT);
+                    for (words, up) in [(cut(first_line(&t.chat.title, 80), 14., ink()), -9.), (cut(below, 11.5, dim()), 10.)] {
+                        p.galley(pos2(rect.left() + 44., rect.center().y + up - words.size().y / 2.), words, ink());
                     }
                     let place = Rect::from_center_size(rect.right_center() - vec2(HEIGHT / 2. + 4., 0.), vec2(HEIGHT, HEIGHT));
                     let x = ui.push_id(t.chat.id, |ui| icon_at(ui, place, Icon::Close, "Close tab", true)).inner;
@@ -698,6 +837,14 @@ impl VrikshApp {
                     self.acts.push(Act::CloseTab(t.chat.id))
                 }
                 context_menu(&r, |ui| {
+                    if Row::new(points::NAME).show(ui).clicked() {
+                        self.acts.push(Act::Points(t.chat.id));
+                        ui.close();
+                    }
+                    if Row::new(export::NAME).show(ui).clicked() {
+                        self.acts.push(Act::Export(t.chat.id));
+                        ui.close();
+                    }
                     if Row::new("Close chat").show(ui).clicked() {
                         self.acts.push(Act::CloseTab(t.chat.id));
                         ui.close()

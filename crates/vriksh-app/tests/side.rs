@@ -190,6 +190,21 @@ fn its_agent_starts_light_and_cannot_change_anything() {
     assert!(ask(&mut h, "two").contains("did two with small"));
 }
 
+/// The light model is known only once the agent has named its models. A question from before that must not be lost.
+#[test]
+fn a_question_before_the_models_are_known_is_answered() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path());
+    std::fs::write(folder.path().join("light.txt"), "").unwrap();
+    click(&mut h, "Open side chat");
+    send(&mut h, true, "How far?");
+    assert!(side(&mut h).busy && side(&mut h).models.is_empty(), "it is asked before the models are there");
+    let said = answered(&mut h);
+    assert!(said.contains("did How far?") && said.contains("with haiku"), "{said}");
+    assert_eq!(side(&mut h).chat.effort.as_deref(), Some("low"));
+    assert_eq!(side(&mut h).messages.len(), 2);
+}
+
 #[test]
 fn a_selected_part_goes_with_the_question() {
     let folder = tempfile::tempdir().unwrap();

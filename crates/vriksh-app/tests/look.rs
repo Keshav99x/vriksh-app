@@ -16,11 +16,25 @@ fn grey(c: Color32) -> bool {
 
 #[test]
 fn no_colour_has_a_hue_but_the_warnings() {
-    let mut style = egui::Style { visuals: egui::Visuals::dark(), ..Default::default() };
+    in_both(no_hue);
+}
+
+/// First dark, then light.
+fn in_both(check: impl Fn()) {
+    for light in [false, true] {
+        look::set_light(&egui::Context::default(), light);
+        assert_eq!(look::is_light(), light);
+        check();
+    }
+}
+
+fn no_hue() {
+    let base = if look::is_light() { egui::Visuals::light() } else { egui::Visuals::dark() };
+    let mut style = egui::Style { visuals: base, ..Default::default() };
     look::style(&mut style);
     let v = &mut style.visuals;
-    assert_eq!((v.warn_fg_color, v.error_fg_color), (look::AMBER, look::RED));
-    (v.warn_fg_color, v.error_fg_color) = (look::TEXT, look::TEXT);
+    assert_eq!((v.warn_fg_color, v.error_fg_color), (look::amber(), look::red()));
+    (v.warn_fg_color, v.error_fg_color) = (look::ink(), look::ink());
     // Every colour that egui has, also ones that are added later.
     let all = format!("{v:?}");
     let colours: Vec<&str> = all.split('#').skip(1).map(|rest| rest.split(|c: char| !c.is_ascii_hexdigit() && c != '_').next().unwrap()).collect();
@@ -32,7 +46,7 @@ fn no_colour_has_a_hue_but_the_warnings() {
     for strength in Strength::ALL.map(|s| s.0) {
         assert!(grey(look::pane_fill(strength, true)) && grey(look::pane_fill(strength, false)));
     }
-    for colour in [look::WHITE, look::ON_WHITE, look::TEXT, look::DIM, look::LINK, look::BEHIND, look::MENU, look::card(), look::chosen(), look::edge().color] {
+    for colour in [look::accent(), look::on_accent(), look::ink(), look::dim(), look::link(), look::behind(), look::menu(), look::card(), look::chosen(), look::edge().color] {
         assert!(grey(colour), "{colour:?}");
     }
 }
@@ -55,6 +69,10 @@ fn contrast(text: Color32, below: [f32; 3]) -> f32 {
 
 #[test]
 fn text_can_be_read_over_every_desktop() {
+    in_both(readable);
+}
+
+fn readable() {
     let steps = [0.0, 0.25, 0.5, 0.75, 1.0];
     let mut worst = (f32::MAX, String::new());
     let mut check = |what: &str, text: Color32, below: [f32; 3], desktop: [f32; 3]| {
@@ -65,26 +83,26 @@ fn text_can_be_read_over_every_desktop() {
     };
     for desktop in steps.iter().flat_map(|&r| steps.iter().flat_map(move |&g| steps.map(|b| [r, g, b]))) {
         for strength in [Strength::Clear, Strength::Normal, Strength::Solid] {
-            let behind = if strength == Strength::Solid { over(look::BEHIND, [0.0; 3]) } else { tone(desktop) };
+            let behind = if strength == Strength::Solid { over(look::behind(), [0.0; 3]) } else { tone(desktop) };
             for calm in [false, true] {
                 let pane = over(look::pane_fill(strength, calm), behind);
-                let control = over(Color32::from_white_alpha(24), pane);
-                for (what, text) in [("text", look::TEXT), ("dim text", look::DIM), ("a warning", look::AMBER), ("an error", look::RED), ("a link", look::LINK)] {
+                let control = over(look::veil(24), pane);
+                for (what, text) in [("text", look::ink()), ("dim text", look::dim()), ("a warning", look::amber()), ("an error", look::red()), ("a link", look::link())] {
                     check(what, text, pane, desktop);
                 }
-                check("a button", look::TEXT, control, desktop);
-                check("a dangerous mode", look::RED, control, desktop);
-                check("dim text on a card", look::DIM, over(look::card(), pane), desktop);
-                check("the chosen chat", look::TEXT, over(look::chosen(), pane), desktop);
-                check("a button below the pointer", look::TEXT, over(Color32::from_white_alpha(44), pane), desktop);
+                check("a button", look::ink(), control, desktop);
+                check("a dangerous mode", look::red(), control, desktop);
+                check("dim text on a card", look::dim(), over(look::card(), pane), desktop);
+                check("the chosen chat", look::ink(), over(look::chosen(), pane), desktop);
+                check("a button below the pointer", look::ink(), over(look::veil(44), pane), desktop);
             }
         }
     }
-    let menu = over(look::MENU, [0.0; 3]);
-    check("a menu", look::DIM, menu, [0.0; 3]);
-    check("the chosen line of a menu", look::TEXT, over(Color32::from_white_alpha(60), menu), [0.0; 3]);
-    for light in [look::WHITE, look::AMBER] {
-        check("a white button", look::ON_WHITE, over(light, [0.0; 3]), [0.0; 3]);
+    let menu = over(look::menu(), [0.0; 3]);
+    check("a menu", look::dim(), menu, [0.0; 3]);
+    check("the chosen line of a menu", look::ink(), over(look::veil(60), menu), [0.0; 3]);
+    for light in [look::accent(), look::amber()] {
+        check("a white button", look::on_accent(), over(light, [0.0; 3]), [0.0; 3]);
     }
     println!("the least contrast is {:.2}: {}", worst.0, worst.1);
     assert!(worst.0 >= 4.5, "{worst:?}");
@@ -164,4 +182,27 @@ fn the_glass_strength_is_kept_and_solid_when_windows_wants_it() {
     let mut none = Glass::default();
     none.strength = Strength::Clear;
     assert_eq!(none.now(), Strength::Solid);
+}
+
+/// Every font that is offered can be read and drawn, and one that is gone from the PC is not missed.
+#[test]
+fn every_offered_font_works() {
+    let (texts, codes) = look::letters();
+    let all = texts.into_iter().map(|name| (Some(name), None)).chain(codes.into_iter().map(|name| (None, Some(name)))).chain([(Some("No such font"), Some("Neither")), (None, None)]);
+    for (text, code) in all {
+        let mut frame = 0;
+        let mut h = Harness::builder().allow_missing_glyphs().build_ui(move |ui| {
+            if frame == 0 {
+                look::apply(ui.ctx());
+                look::set_letters(ui.ctx(), text, code);
+            } else {
+                ui.label("Words 123");
+                ui.label(egui::RichText::new("let a = 1;").monospace());
+                ui.label(egui::RichText::new("Heavy").family(look::bold()));
+            }
+            frame += 1;
+        });
+        h.run_steps(3);
+        assert!(h.get_by_label("Words 123").rect().width() > 30.0, "{text:?} {code:?}");
+    }
 }

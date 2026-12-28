@@ -8,6 +8,7 @@ use egui::{pos2, Popup, Stroke};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Look,
+    Background,
     Agents,
     Memory,
     Files,
@@ -18,12 +19,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 8] = [Self::Look, Self::Agents, Self::Memory, Self::Files, Self::Tools, Self::Dictation, Self::Browser, Self::About];
+    pub const ALL: [Self; 9] = [Self::Look, Self::Background, Self::Agents, Self::Memory, Self::Files, Self::Tools, Self::Dictation, Self::Browser, Self::About];
 
     /// Its name in the list, the title of its page, and what the page is for.
     pub fn words(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Look => ("Look", "Look of the window", "How Vriksh looks on your screen."),
+            Self::Background => ("Background", "While you do something else", "What Vriksh does when you are not looking at it."),
             Self::Agents => ("Agents", "Agents and accounts", "Who can work for you, and which account each of them uses."),
             Self::Memory => ("Memory", "Memory of all projects", "What agents know about you and your other projects."),
             Self::Files => ("Files", "File changes", "See what an agent changed in your project, and undo it."),
@@ -37,6 +39,7 @@ impl Section {
     fn icon(self) -> Icon {
         match self {
             Self::Look => Icon::Contrast,
+            Self::Background => Icon::Bell,
             Self::Agents => Icon::Person,
             Self::Memory => Icon::Book,
             Self::Files => Icon::Folder,
@@ -75,8 +78,8 @@ pub(super) fn group(ui: &mut Ui, title: &str, about: &str, add: impl FnOnce(&mut
     ui.add_space(8.);
 }
 
-fn quiet(ui: &mut Ui, text: impl Into<String>) {
-    ui.add(Label::new(RichText::new(text).color(DIM)).wrap());
+pub(super) fn quiet(ui: &mut Ui, text: impl Into<String>) {
+    ui.add(Label::new(RichText::new(text).color(dim())).wrap());
 }
 
 /// One of a few choices side by side. Returns the new one after a click.
@@ -121,7 +124,7 @@ impl VrikshApp {
     pub(super) fn settings_page(&mut self, ui: &mut Ui, section: Section) {
         let all = ui.ctx().content_rect();
         // A question or a menu in front of the page closes first.
-        let in_front = self.modal.is_some() || self.adding.is_some() || self.renaming.is_some() || Popup::is_any_open(ui.ctx());
+        let in_front = self.modal.is_some() || self.points.is_some() || self.adding.is_some() || self.renaming.is_some() || Popup::is_any_open(ui.ctx());
         if !in_front && ui.input(|i| i.key_pressed(Key::Escape)) {
             return self.close_settings();
         }
@@ -130,8 +133,8 @@ impl VrikshApp {
         let (mut list, mut page) = (all, all);
         list.max.x = all.left() + wide;
         page.min = pos2(list.right(), all.top() + TITLE);
-        ui.painter().rect_filled(list, 0., Color32::from_white_alpha(8));
-        ui.painter().vline(list.right(), list.y_range(), Stroke::new(1., Color32::from_white_alpha(21)));
+        ui.painter().rect_filled(list, 0., look::veil(8));
+        ui.painter().vline(list.right(), list.y_range(), Stroke::new(1., look::veil(21)));
         workspace::region(ui, "settings list", list.shrink(8.), |ui| self.settings_list(ui, section, narrow));
         workspace::region(ui, "settings page", page, |ui| {
             // Each page, and each step inside one, begins at its top.
@@ -185,6 +188,7 @@ impl VrikshApp {
         self.settings_problem(ui);
         match section {
             Section::Look => self.look_part(ui),
+            Section::Background => self.background_part(ui),
             Section::Agents => self.agents_part(ui),
             Section::Memory => self.memory_part(ui),
             Section::Files => self.files_part(ui),
@@ -210,11 +214,27 @@ impl VrikshApp {
     }
 
     fn look_part(&mut self, ui: &mut Ui) {
+        group(ui, "Light or dark", "", |ui| {
+            if let Some(theme) = pick(ui, self.layout.theme(), &[(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::Windows, "Like Windows")]) {
+                self.set_theme(theme);
+            }
+        });
+        group(ui, "Size", "How large everything is. Ctrl and + or - change it anywhere, and Ctrl and 0 bring back 100 %.", |ui| {
+            let now = self.layout.zoom();
+            let steps = [(80, "80 %"), (90, "90 %"), (100, "100 %"), (110, "110 %"), (125, "125 %"), (140, "140 %"), (160, "160 %")];
+            if let Some(zoom) = pick(ui, now, &steps) {
+                self.set_zoom(zoom);
+            }
+            if !steps.iter().any(|(step, _)| *step == now) {
+                quiet(ui, format!("Now it is {now} %."));
+            }
+        });
         group(ui, "Glass strength", "How much of your wallpaper shines through the window. Clear shows the most, and Solid shows nothing.", |ui| {
             if let Some(strength) = pick(ui, self.glass.strength, &Strength::ALL) {
                 self.acts.push(Act::Strength(strength));
             }
         });
+        self.letters_part(ui);
         group(ui, "Tabs", "Where your open chats stand: in the title bar, or in a column at the right that says more about each of them.", |ui| {
             if let Some(side) = pick(ui, self.layout.side_tabs(), &[(false, "At the top"), (true, "At the side")]) {
                 self.set_side_tabs(side);
@@ -226,6 +246,30 @@ impl VrikshApp {
             }
             quiet(ui, "Ctrl+Shift+Tab goes back. Neither does anything while you are typing or speaking.");
         });
+    }
+
+    fn letters_part(&mut self, ui: &mut Ui) {
+        // Looked up once: the files are on the disk.
+        let (texts, codes) = self.letters.get_or_insert_with(look::letters).clone();
+        let (text, code) = self.layout.letters();
+        let (mut text, mut code) = (text.map(str::to_owned), code.map(str::to_owned));
+        let before = (text.clone(), code.clone());
+        group(ui, "Letters", "Vriksh shows the fonts here that this PC has.", |ui| {
+            for (about, usual, all, chosen) in [("Text", "Segoe UI, the usual one", texts, &mut text), ("Code", "Cascadia Mono, the usual one", codes, &mut code)] {
+                ui.horizontal(|ui| {
+                    ui.add_sized(vec2(48., controls::HEIGHT), Label::new(about).halign(Align::Min));
+                    egui::ComboBox::from_id_salt(about).width(260.).height(320.).selected_text(chosen.as_deref().unwrap_or(usual)).show_ui(ui, |ui| {
+                        ui.selectable_value(chosen, None, usual);
+                        for name in all {
+                            ui.selectable_value(chosen, Some(name.to_owned()), name);
+                        }
+                    });
+                });
+            }
+        });
+        if (&text, &code) != (&before.0, &before.1) {
+            self.set_letters(text, code);
+        }
     }
 
     fn agents_part(&mut self, ui: &mut Ui) {
@@ -249,7 +293,7 @@ impl VrikshApp {
             group(ui, "Their programs", "", |ui| {
                 for (kind, version) in &self.versions {
                     let tested = programs::tested(*kind);
-                    let (words, colour) = if version == tested { ("tested with Vriksh".to_owned(), DIM) } else { (format!("not tested, Vriksh was tested with {tested}"), AMBER) };
+                    let (words, colour) = if version == tested { ("tested with Vriksh".to_owned(), dim()) } else { (format!("not tested, Vriksh was tested with {tested}"), amber()) };
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!("{} {version}", kind.name()));
                         ui.label(RichText::new(words).color(colour));
@@ -260,16 +304,89 @@ impl VrikshApp {
     }
 
     fn dictation_part(&mut self, ui: &mut Ui) {
-        group(ui, "Model", "Whisper turns your words into text. Turbo is more exact. Small is quicker and needs less of your graphics card.", |ui| {
-            let small = self.layout.small();
-            if let Some(small) = pick(ui, small, &[(false, "Whisper Turbo"), (true, "Whisper Small")]) {
-                self.choose_dictation(small);
-            }
-            match voice::ready(small) {
-                Ok(()) => quiet(ui, "Ready. Press the microphone in the message box to speak."),
-                Err(why) => _ = ui.add(Label::new(RichText::new(why).color(AMBER)).wrap()),
-            }
+        let mut choice = self.voice.choice.clone();
+        let card = whisper::has_card();
+        if card {
+            group(ui, "Model", "Whisper turns your words into text. Turbo is more exact. Small is quicker and needs less of your graphics card.", |ui| {
+                if let Some(small) = pick(ui, choice.small, &[(false, "Whisper Turbo"), (true, "Whisper Small")]) {
+                    choice.small = small;
+                }
+                self.dictation_ready(ui, &choice);
+            });
+        } else {
+            let about = "Whisper turns your words into text. Quick is right for most PCs. Exact makes fewer mistakes, above all in languages other than English, and takes about four times as long.";
+            group(ui, "Model", about, |ui| {
+                if self.voice.setup.is_none() {
+                    if let Some(exact) = pick(ui, choice.exact, &[(false, "Quick"), (true, "Exact")]) {
+                        choice.exact = exact;
+                    }
+                }
+                self.set_up_dictation(ui, &choice);
+            });
+        }
+        group(ui, "Language", "Whisper finds out by itself which language you speak. If it is often wrong, choose yours.", |ui| {
+            let name = |id: &Option<String>| whisper::LANGUAGES.iter().find(|(short, _)| Some(*short) == id.as_deref()).map_or("Found out by itself", |(_, name)| name);
+            egui::ComboBox::from_id_salt("language").width(220.).height(320.).selected_text(name(&choice.language)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice.language, None, name(&None));
+                for (short, name) in whisper::LANGUAGES {
+                    ui.selectable_value(&mut choice.language, Some(short.to_owned()), name);
+                }
+            });
         });
+        group(ui, "While you speak", "", |ui| {
+            let mut live = !choice.no_live;
+            if look::switch(ui, &mut live, "Show the words while I speak").clicked() {
+                choice.no_live = !live;
+            }
+            quiet(ui, "These first words can be wrong. When you are done, the text is read more exactly.");
+        });
+        if choice != self.voice.choice {
+            self.choose_dictation(choice);
+        }
+    }
+
+    fn dictation_ready(&mut self, ui: &mut Ui, choice: &whisper::Choice) -> bool {
+        let ready = whisper::engine(choice, self.programs.data.as_deref());
+        match &ready {
+            Ok(_) => quiet(ui, "Ready. Press the microphone in the message box to speak."),
+            Err(why) => _ = ui.add(Label::new(RichText::new(why).color(amber())).wrap()),
+        }
+        ready.is_ok()
+    }
+
+    /// A PC without an NVIDIA card: what it needs, how far that is, and how quick it was.
+    fn set_up_dictation(&mut self, ui: &mut Ui, choice: &whisper::Choice) {
+        let Some(data) = self.programs.data.clone() else { return };
+        let mb = |bytes: u64| (bytes as f64 / 1e6).round().max(1.) as u64;
+        if let Some((setup, _)) = &self.voice.setup {
+            let (all, loaded) = (self.voice.setup_size.max(1), setup.loaded());
+            look::bar(ui, loaded as f32 / all as f32, accent());
+            quiet(ui, format!("{} of {} MB", mb(loaded), mb(all)));
+            if ui.button("Stop").clicked() {
+                setup.progress.stop.store(true, Ordering::Relaxed);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+            return;
+        }
+        let missing = whisper::missing(choice.exact, &data);
+        if missing == 0 {
+            if self.dictation_ready(ui, choice) {
+                if let Some((spoken, took)) = self.voice.took {
+                    quiet(ui, format!("Last time you spoke for {spoken:.0} seconds, and the text was there {took:.1} seconds after you were done."));
+                }
+            }
+            return;
+        }
+        quiet(ui, "It runs on this PC and sends nothing out. How quick it is depends on your processor. After your first dictation you see it here.");
+        if let Some(why) = &self.voice.setup_problem {
+            ui.add(Label::new(RichText::new(why).color(amber())).wrap());
+        }
+        if ui.add(look::primary(&format!("Get it ({} MB)", mb(missing)))).clicked() {
+            self.voice.choice = choice.clone();
+            self.voice.setup_size = missing;
+            self.voice.set_up(ui.ctx());
+        }
+        quiet(ui, "It is Whisper from ggml-org, a free program with the MIT license, and comes from github.com and huggingface.co.");
     }
 
     fn browser_part(&mut self, ui: &mut Ui) {
@@ -327,7 +444,7 @@ impl VrikshApp {
                                 self.tell_problem(format!("The folder could not be opened: {error}"));
                             }
                         }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| controls::cut(ui, RichText::new(data.display().to_string()).color(DIM)));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| controls::cut(ui, RichText::new(data.display().to_string()).color(dim())));
                     });
                 });
             });

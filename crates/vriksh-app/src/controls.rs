@@ -1,7 +1,7 @@
 //! One set of controls for the whole window: icons, buttons, rows, menus and hints. Sizes and corners are
 //! only decided here and in `look.rs`, and everything is placed by its measured middle.
 
-use crate::look::{self, DIM, TEXT, WHITE};
+use crate::look::{self, dim, ink, accent};
 use egui::{
     pos2, vec2, Align, Align2, Button, Color32, Frame, Image, Key, Label, Layout, Margin, Painter, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign,
     Response, RichText, Sense, Shape, Stroke, TextStyle, TextWrapMode, Ui, UiKind, UiStackInfo, Vec2, WidgetInfo, WidgetText,
@@ -54,6 +54,7 @@ pub enum Icon {
     About,
     Chat,
     Reload,
+    Bell,
 }
 
 impl Icon {
@@ -77,6 +78,10 @@ impl Icon {
                     Shape::line_segment([c - d, c + d], pen)
                 })
                 .into(),
+            Self::Bell => vec![
+                closed([(-5.5, 3.5), (-4.0, 1.0), (-4.0, -1.5), (-2.6, -4.6), (0.0, -5.8), (2.6, -4.6), (4.0, -1.5), (4.0, 1.0), (5.5, 3.5)].iter().map(|p| at(p.0, p.1)).collect()),
+                line(&[(-1.6, 6.0), (1.6, 6.0)]),
+            ],
             Self::Close => vec![line(&[(-4.5, -4.5), (4.5, 4.5)]), line(&[(-4.5, 4.5), (4.5, -4.5)])],
             Self::Minimise => vec![line(&[(-5.0, 0.0), (5.0, 0.0)])],
             Self::Maximise => vec![boxed(0.0, 0.0, 10.0, 10.0, 2.0)],
@@ -254,7 +259,7 @@ pub fn icon_with(ui: &mut Ui, id: egui::Id, rect: Rect, icon: Icon, label: &str,
     r.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, label));
     plate(ui, &r, enabled, false);
     let moved = look::moved(ui.ctx(), r.id.with("moved"), is_open(&r), 0.24);
-    let colour = if enabled { TEXT } else { DIM.gamma_multiply(0.6) };
+    let colour = if enabled { ink() } else { dim().gamma_multiply(0.6) };
     ui.painter().extend(icon.shapes(rect.center(), colour, moved));
     if is_open(&r) { r } else { hint(r, label) }
 }
@@ -265,9 +270,9 @@ pub fn small_icon(ui: &mut Ui, rect: Rect, icon: Icon, label: &str, chosen: bool
     r.widget_info(|| WidgetInfo::selected(egui::Role::Button, enabled, chosen, label));
     plate(ui, &r, enabled, chosen);
     let colour = match enabled {
-        false => DIM.gamma_multiply(0.5),
-        true if chosen || r.hovered() || r.has_focus() => TEXT,
-        true => DIM,
+        false => dim().gamma_multiply(0.5),
+        true if chosen || r.hovered() || r.has_focus() => ink(),
+        true => dim(),
     };
     // Drawn a little smaller, with the same middle.
     let mut shapes = Shape::Vec(icon.shapes(Pos2::ZERO, colour, 0.0));
@@ -285,10 +290,10 @@ pub fn send(ui: &mut Ui, rect: Rect, ready: bool, busy: bool, stopping: bool) ->
     r.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let over = enabled && (r.hovered() || r.has_focus());
     let (fill, sign) = match (busy, enabled || stopping) {
-        (false, false) => (Color32::from_white_alpha(28), DIM),
-        (true, _) if over => (look::RED, look::ON_WHITE),
-        _ if over => (Color32::WHITE, look::ON_WHITE),
-        _ => (Color32::from_gray(204), look::ON_WHITE),
+        (false, false) => (look::veil(28), dim()),
+        (true, _) if over => (look::red(), look::on_accent()),
+        _ if over => (look::accent_over(), look::on_accent()),
+        _ => (look::accent_resting(), look::on_accent()),
     };
     let turning = look::moved(ui.ctx(), r.id.with("ring"), busy, 0.18);
     let grown = look::moved(ui.ctx(), r.id.with("grown"), stopping, 0.16);
@@ -297,7 +302,7 @@ pub fn send(ui: &mut Ui, rect: Rect, ready: bool, busy: bool, stopping: bool) ->
     ui.painter().rect_filled(Rect::from_center_size(middle, vec2(side, side)), look::CORNER, fill);
     if turning > 0.0 {
         let ring = Rect::from_center_size(middle, vec2(side, side) + vec2(6.0, 6.0));
-        let pen = |alpha: f32| Stroke::new(2.1, WHITE.gamma_multiply(alpha * turning));
+        let pen = |alpha: f32| Stroke::new(2.1, accent().gamma_multiply(alpha * turning));
         let round = f32::from(look::CORNER) + 3.0;
         ui.painter().rect_stroke(ring, round, pen(0.16), egui::StrokeKind::Middle);
         if !look::calm(ui.ctx()) {
@@ -305,7 +310,7 @@ pub fn send(ui: &mut Ui, rect: Rect, ready: bool, busy: bool, stopping: bool) ->
             // It fades towards its tail.
             let points: Vec<Pos2> = (0..=48).map(|n| around(ring, round, start + n as f32 * 0.0075)).collect();
             let head = (points[48] - middle).angle();
-            let white = WHITE.gamma_multiply(turning);
+            let white = accent().gamma_multiply(turning);
             let stroke = egui::epaint::PathStroke::new_uv(2.1, move |_, at| {
                 let behind = (head - (at - middle).angle()).rem_euclid(std::f32::consts::TAU);
                 // Just in front of the head is its round end.
@@ -359,7 +364,7 @@ pub fn picker(ui: &mut Ui, label: &str, logo: Option<Image<'_>>, text: &str, ena
         logo.paint_at(ui, Rect::from_center_size(pos2(rect.left() + PAD + 9.0, rect.center().y), vec2(16.0, 16.0)));
     }
     let cut = words.elided;
-    ui.painter().galley(pos2(rect.left() + PAD + front, rect.center().y - words.size().y / 2.0), words, TEXT);
+    ui.painter().galley(pos2(rect.left() + PAD + front, rect.center().y - words.size().y / 2.0), words, ink());
     if cut && !is_open(&r) { hint(r, text) } else { r }
 }
 
@@ -444,11 +449,11 @@ impl<'a> Row<'a> {
 
     pub fn show(self, ui: &mut Ui) -> Response {
         let enabled = ui.is_enabled();
-        let colour = if !enabled || self.dim { DIM } else { TEXT };
+        let colour = if !enabled || self.dim { dim() } else { ink() };
         let front = PAD + self.indent + if self.icon.is_some() || self.logo.is_some() { TEXT_AT - PAD } else { 0.0 };
         let arrow = self.arrow.filter(|_| !self.only_icon);
         let back = if self.room > 0.0 { self.room + 8.0 } else { PAD } + if self.mark.is_some() || arrow.is_some() { 16.0 + 6.0 } else { 0.0 };
-        let note = (!self.note.is_empty()).then(|| ui.painter().layout_no_wrap(self.note.clone(), TextStyle::Small.resolve(ui.style()), DIM));
+        let note = (!self.note.is_empty()).then(|| ui.painter().layout_no_wrap(self.note.clone(), TextStyle::Small.resolve(ui.style()), dim()));
         let note_width = note.as_ref().map_or(0.0, |n| n.size().x + 16.0);
         let room = if self.fill { ui.available_width() } else { 360.0 } - front - back - note_width;
         let words = WidgetText::from(RichText::new(self.text).color(colour)).into_galley(ui, Some(TextWrapMode::Truncate), room.max(8.0), TextStyle::Button);
@@ -472,11 +477,11 @@ impl<'a> Row<'a> {
         let cut = words.elided && !self.boxed;
         if let Some(open) = arrow {
             let turned = look::moved(ui.ctx(), r.id.with("arrow"), open, 0.18);
-            ui.painter().extend(Icon::Right.shapes(pos2(rect.left() + front + words.size().x + 13.0, middle), DIM, turned));
+            ui.painter().extend(Icon::Right.shapes(pos2(rect.left() + front + words.size().x + 13.0, middle), dim(), turned));
         }
         ui.painter().galley(pos2(rect.left() + front, middle - words.size().y / 2.0), words, colour);
         if let Some(note) = note {
-            ui.painter().galley(pos2(rect.right() - back - note.size().x, middle - note.size().y / 2.0), note, DIM);
+            ui.painter().galley(pos2(rect.right() - back - note.size().x, middle - note.size().y / 2.0), note, dim());
         }
         if let Some(mark) = self.mark {
             mark.paint(ui.painter(), pos2(rect.right() - PAD - 7.0, middle), colour);
@@ -490,25 +495,25 @@ pub const FOLDER: f32 = 46.0;
 
 /// A folder: its name with its path below it, and what a click does at its end. Room for a cross is left after that.
 pub fn folder_line(ui: &mut Ui, name: &str, path: &str, missing: bool, note: &str, chosen: bool) -> Response {
-    let below_colour = if missing { look::AMBER } else { DIM };
+    let below_colour = if missing { look::amber() } else { dim() };
     let about = format!("{name}, {note}{}", if missing { ", not found" } else { "" });
     let r = ui.allocate_response(vec2(ui.available_width(), FOLDER), Sense::click());
     r.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, chosen, &about));
     let near = !r.hovered() && ui.rect_contains_pointer(r.rect);
     plate(ui, &r, true, near);
     let (rect, middle) = (r.rect, r.rect.center().y);
-    Icon::Folder.paint(ui.painter(), pos2(rect.left() + PAD + 9.0, middle), TEXT);
+    Icon::Folder.paint(ui.painter(), pos2(rect.left() + PAD + 9.0, middle), ink());
     let small = TextStyle::Small.resolve(ui.style());
     let end = rect.right() - HEIGHT - 4.0;
     // The words that a click would make true are only shown under the pointer. Their room is always kept.
     let seen = chosen || r.contains_pointer() || r.has_focus();
-    let words = ui.painter().layout_no_wrap(note.to_owned(), small.clone(), if chosen { TEXT } else { DIM });
+    let words = ui.painter().layout_no_wrap(note.to_owned(), small.clone(), if chosen { ink() } else { dim() });
     let front = rect.left() + TEXT_AT;
     let room = end - 74.0 - front - 8.0;
     if seen {
-        ui.painter().galley(pos2(end - words.size().x, middle - words.size().y / 2.0), words, DIM);
+        ui.painter().galley(pos2(end - words.size().x, middle - words.size().y / 2.0), words, dim());
     }
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), TextStyle::Button.resolve(ui.style()), TEXT);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), TextStyle::Button.resolve(ui.style()), ink());
     job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     // The end of a path says more than its beginning.
     let said = if missing { "Not found: " } else { "" };
@@ -521,7 +526,7 @@ pub fn folder_line(ui: &mut Ui, name: &str, path: &str, missing: bool, note: &st
     let name = ui.painter().layout_job(job);
     let elided = name.elided || cut != path;
     for (line, up) in [(name, -9.0), (below, 10.0)] {
-        ui.painter().galley(pos2(front, middle + up - line.size().y / 2.0), line, TEXT);
+        ui.painter().galley(pos2(front, middle + up - line.size().y / 2.0), line, ink());
     }
     if elided { hint(r, path) } else { r }
 }
@@ -533,7 +538,7 @@ pub fn cross_at(ui: &mut Ui, rect: Rect, label: &str) -> bool {
 
 /// A caption above a few lines, in one column with their text.
 pub fn caption(ui: &mut Ui, text: &str) {
-    under(ui, 0.0, RichText::new(text).small().color(DIM));
+    under(ui, 0.0, RichText::new(text).small().color(dim()));
 }
 
 /// One line of words. When there is no room for all of them, a hint shows the rest.
@@ -626,14 +631,14 @@ pub fn cross(ui: &mut Ui, card: Rect, first_line: f32, label: &str) -> bool {
 
 /// A number on a small white disc.
 pub fn badge(painter: &Painter, c: Pos2, number: &str) {
-    painter.circle_filled(c, 5.5, WHITE);
-    painter.text(c, Align2::CENTER_CENTER, number, egui::FontId::proportional(9.0), look::ON_WHITE);
+    painter.circle_filled(c, 5.5, accent());
+    painter.text(c, Align2::CENTER_CENTER, number, egui::FontId::proportional(9.0), look::on_accent());
 }
 
 /// A field for one line of text, as high as a button.
 pub fn field<'t>(text: &'t mut String, about: &str) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text)
         .hint_text(about)
-        .frame(Frame::new().fill(Color32::from_black_alpha(90)).corner_radius(look::CORNER).stroke(look::edge()).inner_margin(Margin::symmetric(PAD as i8, 5)))
+        .frame(Frame::new().fill(look::sunken(90)).corner_radius(look::CORNER).stroke(look::edge()).inner_margin(Margin::symmetric(PAD as i8, 5)))
         .desired_width(f32::INFINITY)
 }

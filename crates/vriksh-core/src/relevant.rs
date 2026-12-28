@@ -45,6 +45,13 @@ pub fn is_vague(text: &str) -> bool {
     words(text).iter().collect::<HashSet<_>>().len() < 2
 }
 
+/// How much of a line stands in a text, from 0 to 1: the share of its words that say something.
+pub fn alike(line: &str, text: &str) -> f64 {
+    let line: HashSet<String> = words(line).into_iter().collect();
+    let text: HashSet<String> = words(text).into_iter().collect();
+    if line.is_empty() { 0.0 } else { line.intersection(&text).count() as f64 / line.len() as f64 }
+}
+
 /// Cuts a long text where a heading begins, and at the end of a line where there is none. Each part says under which heading it stood.
 pub fn split(text: &str) -> Vec<String> {
     let (mut parts, mut now, mut heading): (Vec<String>, String, String) = Default::default();

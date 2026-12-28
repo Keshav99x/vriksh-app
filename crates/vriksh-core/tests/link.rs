@@ -14,6 +14,7 @@ fn look() -> Extra {
         description: "Looks",
         takes: &[("question", "What to find")],
         kind: vriksh_core::link::Kind::Project,
+        only_if: None,
         run: Box::new(|access, said| match said["question"].as_str() {
             Some("panic") => panic!("on purpose"),
             Some(question) => Ok(format!("{question} in {}", access.project.display())),
@@ -31,6 +32,7 @@ fn access(may_ask: bool, extras: bool) -> Access {
         browser: false,
         memory: false,
         earlier: false,
+        old: false,
         main: None,
         list: false,
         tools: Vec::new(),
@@ -243,4 +245,64 @@ fn a_side_chat_reads_its_main_chat_only() {
     assert_eq!(store.side_chat(main).unwrap().unwrap().id, side);
     store.delete_chat(main).unwrap();
     assert!(store.side_chat(main).unwrap().is_none() && store.chat(side).unwrap().is_none());
+}
+
+/// Something from an older chat of the same project can be found again. Other projects, side chats and deleted chats never come up.
+#[test]
+fn an_agent_looks_into_the_other_chats_of_its_project_only() {
+    use vriksh_core::old_chats::{tool, OLD};
+    use vriksh_core::store::{Chat, Role, Store};
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("chats.db");
+    let store = Store::open(&file).unwrap();
+    store.add_first_five().unwrap();
+    let chat = |title: &str, project: &str| Chat {
+        id: 0, title: title.into(), project: project.into(), agent: vriksh_core::agent::AgentKind::Codex,
+        account: "codex-1".into(), model: None, effort: None, mode: "ask".into(), conversation: None, open: false,
+    };
+    let now = store.add_chat(&chat("Now", "C:\\garden")).unwrap();
+    store.add_message(now, Role::User, "Plant something new", &[]).unwrap();
+    let elsewhere = store.add_chat(&chat("Secret plans", "C:\\gardens")).unwrap();
+    store.add_message(elsewhere, Role::User, "Plant the cactus", &[]).unwrap();
+    let nowhere = store.add_chat(&chat("Standalone", "")).unwrap();
+    store.add_message(nowhere, Role::User, "Plant the fern", &[]).unwrap();
+    let links = Links::start(vec![tool(file)], |_| panic!("nothing is asked for")).unwrap();
+    let open = |chat: i64, project: &str| links.open(Access { chat, project: project.into(), old: true, ..access(true, false) }).unwrap();
+    let link = open(now, "C:\\garden");
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    let call = |link: &Link, given: Value| {
+        let said = send(link, &link.token, "", &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": OLD, "arguments": given } }));
+        let said = said.split_once("\r\n\r\n").map_or(said.clone(), |(_, body)| body.to_owned());
+        serde_json::from_str::<Value>(&said).unwrap()["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned()
+    };
+    assert!(!send(&link, &link.token, "", &list).contains(OLD), "with nothing to look into it costs nothing");
+
+    let old = store.add_chat(&chat("Roses", "c:/Garden/")).unwrap();
+    store.add_message(old, Role::Note, "A note", &[]).unwrap();
+    store.add_message(old, Role::User, "Plant the roses, password: hunter22", &[]).unwrap();
+    let long = format!("{}The roses stand by the gate.", "Digging. ".repeat(300));
+    store.add_message(old, Role::Agent, &long, &[]).unwrap();
+    let side = store.add_side_chat(old, &chat("Side", "C:\\garden")).unwrap();
+    store.add_message(side, Role::User, "Which roses?", &[]).unwrap();
+
+    let listed = send(&link, &link.token, "", &list);
+    assert!(listed.contains(OLD));
+    let all = call(&link, json!({}));
+    assert!(all.contains(&format!("Chat {old} \"Roses\"")) && !all.contains("Secret") && !all.contains("Standalone") && !all.contains("Side") && !all.contains("Now"), "{all}");
+    let found = call(&link, json!({ "words": "plant roses" }));
+    assert!(found.contains("#2 User: Plant the roses") && found.contains("#3 Agent: ") && found.contains("by the gate"), "{found}");
+    assert!(!found.contains("hunter22") && !found.contains("cactus") && !found.contains("Which roses") && !found.contains("something new"), "{found}");
+    let whole = call(&link, json!({ "chat": old.to_string(), "from": 3, "part": 2 }));
+    assert!(whole.contains("by the gate"), "{whole}");
+    for other in [elsewhere, nowhere, side, now] {
+        assert!(call(&link, json!({ "chat": other })).starts_with("This project has no other chat"));
+    }
+    let nothing = open(nowhere, "");
+    assert!(call(&nothing, json!({ "words": "plant" })).contains("no other chats"));
+    let shut = links.open(access(true, false)).unwrap();
+    assert!(send(&shut, &shut.token, "", &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": OLD, "arguments": {} } })).contains("Not supported"));
+
+    store.delete_chat(old).unwrap();
+    assert!(call(&link, json!({ "words": "roses" })).contains("no other chats"));
+    assert!(call(&link, json!({ "chat": old })).starts_with("This project has no other chat"));
 }

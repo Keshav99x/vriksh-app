@@ -52,7 +52,7 @@ fn wait(h: &mut Window, what: &str, done: impl Fn(&VrikshApp) -> bool) {
 fn send(h: &mut Window, text: &str) {
     app(h).tabs[0].draft = text.into();
     h.run_steps(3);
-    h.get_by_role(egui::Role::MultilineTextInput).focus();
+    h.get_all_by_role(egui::Role::MultilineTextInput).last().unwrap().focus();
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
@@ -409,7 +409,8 @@ fn a_switch_shows_what_is_handed_over_and_says_when_nobody_asks_any_more() {
     assert!(h.query_by_label_contains("The intro is half done\n").is_none());
     h.get_by_label_contains("Hands over about").click();
     h.run_steps(4);
-    assert!(h.query_by_label_contains("- Never touch art/").is_some() && h.query_by_label_contains("Current user request").is_none());
+    let shown = h.get_all_by_role(egui::Role::MultilineTextInput).filter_map(|field| field.value()).find(|text| text.contains("- Never touch art/")).expect("it can be read");
+    assert!(!shown.contains("Current user request"));
     let all = app(&mut h).tabs[0].hands_over();
     assert!(all.contains("The intro is half done") && !all.contains("Current user request"), "{all}");
     send(&mut h, "Finish it");

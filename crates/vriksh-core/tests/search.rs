@@ -142,3 +142,28 @@ fn the_real_model_finds_what_is_meant() {
         assert!(said.contains(name), "{question}: {said}");
     }
 }
+
+/// Word files of the project, and the texts of files from elsewhere that were added to a message.
+#[test]
+fn word_files_and_added_ones_are_found_too() {
+    use std::io::Write;
+    let folder = tempfile::tempdir().unwrap();
+    let model = tiny(&folder.path().join("model"));
+    let project = folder.path().join("project");
+    let attached = project.join(".vriksh").join(vriksh_core::search::ATTACHED);
+    fs::create_dir_all(&attached).unwrap();
+    fs::write(attached.join("Costs.xlsx.md"), "1: Methane | 12").unwrap();
+    fs::write(project.join(".vriksh/other.md"), long("Methane, too")).unwrap();
+    let mut zip = zip::ZipWriter::new(fs::File::create(project.join("Notes.docx")).unwrap());
+    zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"<w:document><w:p><w:t>Nothing here</w:t></w:p><w:p><w:t>The rocket burns kerosene</w:t></w:p></w:document>").unwrap();
+    zip.finish().unwrap();
+    fs::write(project.join("~$Notes.docx"), "a lock of Word").unwrap();
+    fs::write(project.join("bad.pptx"), "nothing").unwrap();
+    let (read, about) = run(&project, &model);
+    assert_eq!(read, [".vriksh/attached/Costs.xlsx.md", "Notes.docx", "bad.pptx"]);
+    assert_eq!(about.unreadable, [("bad.pptx".to_owned(), "It is damaged.".to_owned())]);
+    let found = find(&project, &model, "kerosene", 1).unwrap();
+    assert!(found.contains("Notes.docx, paragraph 1") && found.contains("burns kerosene"), "{found}");
+    assert!(find(&project, &model, "methane", 1).unwrap().contains(".vriksh/attached/Costs.xlsx.md, line 1"));
+}

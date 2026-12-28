@@ -4,7 +4,7 @@
 //! Agent SDK. Signing in stays with Claude Code: this never sees or stores a credential.
 
 use crate::agent::*;
-use crate::link::{PATIENCE, SERVER, TOKEN_VARIABLE};
+use crate::link::{PATIENCE, SERVER};
 use crate::todo;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -37,6 +37,8 @@ pub struct Claude {
     message: String,
     conversation: Option<String>,
     stopping: bool,
+    /// The message that came while it works and that it has not read yet: our name for it, and Claude Code's.
+    added: Option<(String, String)>,
     limit: Option<Option<i64>>,
     using: String,
     /// All tokens that this run has told of. Unknown at first in a conversation that goes on.
@@ -47,6 +49,7 @@ pub struct Claude {
 const LIMITS: &str = "app-usage";
 /// The question for the settings that are in effect. Older versions do not know it.
 const SETTINGS: &str = "app-settings";
+const TOOLS: &str = "app-tools";
 
 impl Claude {
     pub fn new(launch: Launch) -> Self {
@@ -63,6 +66,7 @@ impl Claude {
             message: String::new(),
             conversation,
             stopping: false,
+            added: None,
             limit: None,
             using: String::new(),
             counted: (!resumed).then(Tokens::default),
@@ -105,6 +109,25 @@ impl Claude {
 
     fn push(&mut self, value: Value) {
         self.out.push(value.to_string());
+    }
+
+    fn say(&mut self, prompt: &Prompt, name: Option<&str>) {
+        let mut said = prompt.whole();
+        if !prompt.images.is_empty() {
+            said.push_str("\n\nImages I pasted, open them with the Read tool:");
+            for image in &prompt.images {
+                said.push_str(&format!("\n- {}", image.display()));
+            }
+        }
+        let mut message = json!({
+            "type": "user",
+            "message": { "role": "user", "content": said },
+            "parent_tool_use_id": null,
+        });
+        if let Some(name) = name {
+            message["uuid"] = name.into();
+        }
+        self.push(message);
     }
 
     fn respond(&mut self, id: &str, response: Value) {
@@ -285,7 +308,12 @@ impl Claude {
             Outcome::Finished
         };
         let message = if outcome == Outcome::Failed { said } else { String::new() };
+        let goes_on = outcome == Outcome::Finished;
         events.push(Event::TurnEnded { outcome, message });
+        if let Some((id, _)) = self.added.take().filter(|_| goes_on) {
+            // It came too late for this turn, so Claude Code begins the next one with it by itself.
+            events.push(Event::Taken { id });
+        }
         events
     }
 
@@ -380,7 +408,7 @@ impl Adapter for Claude {
         command
             .current_dir(&launch.project)
             .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
-            .args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"])
+            .args(["--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"])
             .args(["--permission-mode", mode_or_default(&launch.settings.mode)])
             // Set by a Claude Code that started this app; it would make the new one think it is nested.
             .env_remove("CLAUDECODE")
@@ -415,15 +443,10 @@ impl Adapter for Claude {
         for skill in &launch.skills {
             command.arg("--plugin-dir").arg(skill.plugin());
         }
-        if let Some(link) = &launch.link {
-            // Claude Code fills in the token itself, so it is not on a command line others can read.
-            let token = format!("Bearer ${{{TOKEN_VARIABLE}}}");
-            let server = json!({ "type": "http", "url": link.url, "headers": { "Authorization": token } });
+        if launch.link.is_some() {
             command
-                .arg(format!("--mcp-config={}", json!({ "mcpServers": { SERVER: server } })))
                 // The app asks the user itself, so Claude Code need not ask as well.
                 .arg(format!("--allowedTools=mcp__{SERVER}"))
-                .env(TOKEN_VARIABLE, &link.token)
                 .env("MCP_TOOL_TIMEOUT", PATIENCE.as_millis().to_string());
         }
         command
@@ -431,6 +454,14 @@ impl Adapter for Claude {
 
     fn start(&mut self) {
         self.control(json!({ "subtype": "initialize", "hooks": null }));
+        // With `--mcp-config`, the first message waits until every server of the user has connected or given up. One that cannot be
+        // reached takes up to 30 seconds. Said here, only this one is waited for, and the token is on no command line.
+        // https://code.claude.com/docs/en/agent-sdk/typescript, setMcpServers
+        if let Some(link) = &self.launch.link {
+            let server = json!({ "type": "http", "url": link.url, "headers": { "Authorization": format!("Bearer {}", link.token) } });
+            let request = json!({ "subtype": "mcp_set_servers", "servers": { SERVER: server } });
+            self.push(json!({ "type": "control_request", "request_id": TOOLS, "request": request }));
+        }
     }
 
     fn line(&mut self, line: &str) -> Vec<Event> {
@@ -459,7 +490,16 @@ impl Adapter for Claude {
             Some("tool_progress") => vec![Event::Alive],
             Some("assistant") if !nested => {
                 let using = self.uses(&message["message"]["model"]);
-                using.into_iter().chain(self.assistant(&message)).collect()
+                let mut read = Tokens::default();
+                add_tokens(&mut read, &message["message"]["usage"], ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]);
+                // A message that Claude Code made itself was read by nobody.
+                let size = (read.fresh + read.again > 0).then(|| Event::Size(read.all()));
+                using.into_iter().chain(self.assistant(&message)).chain(size).collect()
+            }
+            // It repeats each message of the user when it reads it.
+            Some("user") if message["isReplay"] == true => {
+                let read = self.added.take_if(|(_, name)| message["uuid"] == **name);
+                read.map(|(id, _)| Event::Taken { id }).into_iter().collect()
             }
             Some("user") if !nested => self.tool_results(&message),
             Some("result") => self.result(&message),
@@ -486,6 +526,11 @@ impl Adapter for Claude {
                         events.push(Event::UsualEffort { id: id.to_owned() });
                     }
                     return events;
+                }
+                if response["request_id"] == TOOLS {
+                    let failed = response["subtype"] == "error" || response["response"]["errors"][SERVER].is_string();
+                    let said = "Claude Code could not connect to the tools of Vriksh, so it cannot ask other agents or look things up here.";
+                    return if failed { vec![Event::Warning(said.into())] } else { Vec::new() };
                 }
                 if response["request_id"] == LIMITS {
                     let limits = limits(&response["response"]["rate_limits"]);
@@ -516,18 +561,19 @@ impl Adapter for Claude {
 
     fn send(&mut self, prompt: &Prompt) {
         self.stopping = false;
-        let mut said = prompt.whole();
-        if !prompt.images.is_empty() {
-            said.push_str("\n\nImages I pasted, open them with the Read tool:");
-            for image in &prompt.images {
-                said.push_str(&format!("\n- {}", image.display()));
-            }
+        self.say(prompt, None);
+    }
+
+    fn add(&mut self, id: &str, prompt: &Prompt) -> bool {
+        if self.stopping || self.added.is_some() {
+            return false;
         }
-        self.push(json!({
-            "type": "user",
-            "message": { "role": "user", "content": said },
-            "parent_tool_use_id": null,
-        }));
+        // The same name twice in a conversation would be taken for the same message.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+        let name = format!("{:08x}-{:04x}-4000-8000-{:012x}", (now >> 64) as u32, (now >> 48) as u16, now & 0xffff_ffff_ffff);
+        self.say(prompt, Some(&name));
+        self.added = Some((id.to_owned(), name));
+        true
     }
 
     fn change(&mut self, settings: &Settings) -> bool {

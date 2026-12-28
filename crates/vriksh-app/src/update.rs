@@ -19,6 +19,8 @@ const NEXT: &str = "Vriksh.exe";
 const SUM: &str = "Vriksh.sha256";
 const BEFORE: &str = "previous.exe";
 const REFUSED: &str = "did-not-start.exe";
+/// Held by the old version until the new one runs or everything is back.
+const EXCHANGE: &str = "exchange.lock";
 /// In front of the file that a new version makes to say that it has started.
 pub const STARTED: &str = "--started";
 /// How long a new version may take until its window is there.
@@ -51,24 +53,63 @@ pub fn make_ready(app: &Path, file: &Path, sum: &str) -> io::Result<()> {
     fs::write(folder.join(SUM), sum)
 }
 
-/// Held as long as the window is open, so that nothing is exchanged below a second one.
+/// Held as long as Vriksh runs, with or without a window, so that nothing is exchanged below it.
 pub fn hold(data: &Path) -> io::Result<File> {
+    lock(data, "open.lock")
+}
+
+fn lock(data: &Path, name: &str) -> io::Result<File> {
     fs::create_dir_all(data)?;
-    File::options().write(true).create(true).truncate(false).share_mode(0).open(data.join("open.lock"))
+    File::options().write(true).create(true).truncate(false).share_mode(0).open(data.join(name))
+}
+
+/// What a start may do.
+pub enum Alone {
+    /// No other Vriksh has this folder. This is held until it ends. It is empty if the folder allows no such file.
+    Yes(Option<File>),
+    /// Another one does, and `shown` was heard by it.
+    Shown,
+    /// Another one does, and does not answer.
+    Silent,
+}
+
+/// Finds out whether another Vriksh has this data folder. While one starts, ends or is exchanged, this waits for it.
+/// `new` is the version that was just put in place: the one before waits for it.
+pub fn alone(data: &Path, new: bool, patience: Duration, shown: impl Fn() -> bool) -> Alone {
+    let since = Instant::now();
+    let busy = |error: &io::Error| error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32);
+    loop {
+        if !new && shown() {
+            return Alone::Shown;
+        }
+        let exchanged = !new && lock(data, EXCHANGE).is_err_and(|error| busy(&error));
+        if !exchanged {
+            match hold(data) {
+                Ok(held) => return Alone::Yes(Some(held)),
+                Err(error) if !busy(&error) => return Alone::Yes(None),
+                Err(_) => {}
+            }
+        }
+        if since.elapsed() > patience {
+            return Alone::Silent;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Takes the version that waits, if there is one.
 pub fn take(app: &Path, data: &Path, patience: Duration) -> Taken {
-    if !waits(app) || hold(data).is_err() {
+    if !waits(app) {
         return Taken::Nothing;
     }
-    match exchange(app, data, patience) {
+    let (Ok(_exchange), Ok(open)) = (lock(data, EXCHANGE), hold(data)) else { return Taken::Nothing };
+    match exchange(app, data, patience, open) {
         Ok(()) => Taken::Runs,
         Err(why) => Taken::Not(why),
     }
 }
 
-fn exchange(app: &Path, data: &Path, patience: Duration) -> Result<(), String> {
+fn exchange(app: &Path, data: &Path, patience: Duration, open: File) -> Result<(), String> {
     let folder = app.with_file_name(FOLDER);
     let (next, sum, before, refused) = (folder.join(NEXT), folder.join(SUM), folder.join(BEFORE), folder.join(REFUSED));
     let good = "Nothing was changed, and this version goes on.";
@@ -90,6 +131,8 @@ fn exchange(app: &Path, data: &Path, patience: Duration) -> Result<(), String> {
     let _ = fs::remove_file(&sum);
     let marker = data.join("started");
     let _ = fs::remove_file(&marker);
+    // The new version holds it from now on.
+    drop(open);
     let Err(why) = runs(app, &marker, patience) else {
         let _ = fs::remove_file(&marker);
         return Ok(());

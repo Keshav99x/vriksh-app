@@ -18,7 +18,8 @@ Vriksh runs on your PC. It has no server of its own, no account, no advertising 
 |---|---|---|
 | Your messages, the notes of the project, and the files and results that the agent works with | The maker of the agent you picked, or the model you chose in it | When you send a message. Their own privacy terms count: [Anthropic](https://www.anthropic.com/legal/privacy), [OpenAI](https://openai.com/policies/privacy-policy/), [xAI](https://x.ai/legal/privacy-policy), [OpenCode](https://opencode.ai/legal/privacy-policy) |
 | The question which version of Vriksh is the newest | GitHub | When Vriksh starts and once a day. Switch it off in **Settings > About** |
-| Downloads of a new version, an agent or the browser tool | GitHub, Anthropic or npm | Only after you click |
+| Downloads of a new version, an agent, the browser tool or dictation | GitHub, Anthropic, npm or Hugging Face | Only after you click |
+| The address of a picture that is named in a reply | The website where the picture is | Only after you click **Load picture** |
 | What a website or an added tool gets | That website or tool | When an agent uses the browser, or a tool that you switched on |
 | Whether you are signed in and how much of your limits is used | The maker of the agent | When its program runs |
 

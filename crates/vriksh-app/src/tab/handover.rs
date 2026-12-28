@@ -18,7 +18,7 @@ impl Tab {
             return String::new();
         }
         let all = self.parts_in(&self.messages, "").0;
-        all.strip_suffix("Current user request:").unwrap_or(&all).trim_end().to_owned()
+        all.strip_suffix(REQUEST).unwrap_or(&all).trim_end().to_owned()
     }
 
     /// What Vriksh says first, and what the user wrote.
@@ -35,13 +35,26 @@ impl Tab {
             // The others find their skills by themselves.
             parts.push(vriksh_core::skills::lines(&self.kit.skills));
         }
-        let turns = if lacks { self.turns(before, text) } else { Vec::new() };
+        if let Some(own) = self.handed.as_ref().filter(|_| lacks) {
+            // The user read all of it and changed it, so nothing is added to it.
+            let own = own.trim();
+            return (if own.is_empty() { String::new() } else { format!("{own}\n\n{REQUEST}") }, text.to_owned());
+        }
+        let since = self.goes_on.filter(|_| lacks).and_then(|upto| Some((upto, self.after(upto)?.min(before.len()))));
+        let turns = match since {
+            Some((_, from)) => self.turns_since(from, &before[from..], text),
+            None if lacks => self.turns(before, text),
+            None => Vec::new(),
+        };
         if self.needs_rules() || lacks {
             parts.push(self.fitting(&turns, text));
         }
         if lacks {
-            parts.push(self.handover_of(before, &turns));
-            parts.push("Current user request:".into());
+            parts.push(match since {
+                Some((upto, _)) => self.news_since(before, upto, text),
+                None => self.handover_of(before, &turns),
+            });
+            parts.push(REQUEST.into());
         }
         parts.retain(|part| !part.is_empty());
         (parts.join("\n\n"), text.to_owned())
@@ -80,10 +93,14 @@ impl Tab {
     /// What the next agent gets of this chat, chosen by fixed rules: the first two requests and the last two whole, how
     /// the replies to them end, the newest reply whole, and one line of each request between. Of a reply that was cut off
     /// goes along all that was said, and what was done on the way.
-    fn handover_of(&self, messages: &[Shown], turns: &[Turn]) -> String {
-        let folders = self.paths();
+    pub(super) fn handover_of(&self, messages: &[Shown], turns: &[Turn]) -> String {
         let look = if self.links.is_some() { " Each message has its number: with it, earlier_messages reads all of it, also what is left out here." } else { "" };
-        let mut said = vec![format!("Carry on with this chat. Check the files first, because its last step may be unfinished.{look}")];
+        self.told_of(format!("Carry on with this chat. Check the files first, because its last step may be unfinished.{look}"), messages, turns)
+    }
+
+    pub(super) fn told_of(&self, first: String, messages: &[Shown], turns: &[Turn]) -> String {
+        let folders = self.paths();
+        let mut said = vec![first];
         let newest = newest(turns);
         let short: Vec<usize> = (0..turns.len()).filter(|at| !is_whole(*at, turns)).collect();
         let listed = &short[short.len().saturating_sub(MOST_LISTED)..];
@@ -153,7 +170,7 @@ impl Tab {
     }
 
     /// Each request with the end of its reply. With all that was said and done if it was cut off and nobody finished it since.
-    fn turns(&self, messages: &[Shown], now: &str) -> Vec<Turn> {
+    pub(super) fn turns(&self, messages: &[Shown], now: &str) -> Vec<Turn> {
         let mut turns = self.turns_in(messages, now, self.left_out);
         if !self.first.is_empty() {
             let mut all = self.turns_in(&self.first, "", 0);
@@ -161,12 +178,14 @@ impl Tab {
             all.append(&mut turns);
             turns = all;
         }
-        // Several agents in a row may have reached their limits.
-        let open = turns.iter().rposition(|turn| !turn.unfinished && !turn.answers.is_empty()).map_or(0, |at| at + 1);
-        for turn in &mut turns[..open] {
-            turn.unfinished = false;
-            turn.answers.drain(..turn.answers.len().saturating_sub(1));
-        }
+        only_the_last_is_open(&mut turns);
+        turns
+    }
+
+    /// The same for the messages that begin here.
+    pub(super) fn turns_since(&self, from: usize, since: &[Shown], now: &str) -> Vec<Turn> {
+        let mut turns = self.turns_in(since, now, self.left_out + from);
+        only_the_last_is_open(&mut turns);
         turns
     }
 
@@ -183,7 +202,7 @@ impl Tab {
         let mut from = 0;
         while from < messages.len() {
             let asked = messages[from].role == Role::User;
-            let end = messages[from + 1..].iter().position(|m| m.role == Role::User).map_or(messages.len(), |at| from + 1 + at);
+            let end = messages[from + 1..].iter().position(Shown::is_request).map_or(messages.len(), |at| from + 1 + at);
             let command = asked && self.is_command(&messages[from].text);
             // The request that is sent now is not told twice.
             let again = end == messages.len() && messages[from].text.trim() == now.trim() && !messages[from..].iter().any(|m| m.role == Role::Agent);
@@ -191,6 +210,11 @@ impl Tab {
             if asked && !command && !again {
                 turn.asked = hide(messages[from].text.trim());
                 turn.images.clone_from(&messages[from].images);
+            }
+            for added in messages[from + 1..end].iter().filter(|m| m.role == Role::User) {
+                let text = hide(added.text.trim());
+                turn.asked = format!("{}\nAdded by the user while you worked: {text}", turn.asked).trim_start().to_owned();
+                turn.images.extend(added.images.iter().cloned());
             }
             let reply: Vec<usize> = (from..end).filter(|at| messages[*at].role == Role::Agent && !messages[*at].visible().trim().is_empty()).collect();
             let of_last = end == messages.len();
@@ -226,13 +250,25 @@ const MOST_LISTED: usize = 40;
 /// All that is chosen because it fits, in bytes: about 1,000 tokens.
 const MOST_FITTING: usize = 3500;
 
+/// Several agents in a row may have reached their limits. What the last one finished is not told in all its steps.
+fn only_the_last_is_open(turns: &mut [Turn]) {
+    let open = turns.iter().rposition(|turn| !turn.unfinished && !turn.answers.is_empty()).map_or(0, |at| at + 1);
+    for turn in &mut turns[..open] {
+        turn.unfinished = false;
+        turn.answers.drain(..turn.answers.len().saturating_sub(1));
+    }
+}
+
+/// Between what Vriksh says and what the user wrote.
+const REQUEST: &str = "Current user request:";
+
 struct Answered {
     number: usize,
     who: String,
     text: String,
 }
 
-struct Turn {
+pub(super) struct Turn {
     number: usize,
     /// Empty for a command.
     asked: String,

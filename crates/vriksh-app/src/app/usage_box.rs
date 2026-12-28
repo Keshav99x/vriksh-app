@@ -47,7 +47,7 @@ fn circle(painter: &egui::Painter, middle: Pos2, used: f32) {
     let colour = colour(used);
     for n in 0..DOTS {
         let at = middle + Vec2::angled((n as f32 / DOTS as f32 - 0.25) * std::f32::consts::TAU) * FAR;
-        painter.circle_filled(at, DOT, Color32::from_white_alpha(58));
+        painter.circle_filled(at, DOT, look::veil(58));
         let part = filled(n, used);
         if part > 0. {
             painter.circle_filled(at, DOT * part.sqrt(), colour);
@@ -100,7 +100,7 @@ fn on_screen(light: f32, strong: f32, hue: f32) -> Option<[f32; 3]> {
 fn inside(ui: &mut Ui, tab: &Tab, limits: Option<&Limits>, now: i64) {
     ui.spacing_mut().item_spacing.y = 6.;
     let current: Vec<&Usage> = limits.into_iter().flat_map(|l| l.current(now)).collect();
-    let words = |ui: &mut Ui, text: String| ui.add(Label::new(RichText::new(text).size(13.).color(DIM)).wrap().selectable(false));
+    let words = |ui: &mut Ui, text: String| ui.add(Label::new(RichText::new(text).size(13.).color(dim())).wrap().selectable(false));
     if current.is_empty() {
         words(ui, no_limits(tab));
     }
@@ -110,7 +110,7 @@ fn inside(ui: &mut Ui, tab: &Tab, limits: Option<&Limits>, now: i64) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(Label::new(RichText::new(format!("{:.0}%", limit.used_percent)).size(13.5)).selectable(false));
                 if let Some(at) = limit.resets_at {
-                    ui.add(Label::new(RichText::new(resets(at, now)).size(12.).color(DIM)).selectable(false));
+                    ui.add(Label::new(RichText::new(resets(at, now)).size(12.).color(dim())).selectable(false));
                 }
             });
         });
@@ -131,7 +131,7 @@ fn line(ui: &mut Ui, part: f32) {
         info.value = Some(part.into());
         info
     });
-    ui.painter().rect_filled(rect, 2.5, Color32::from_white_alpha(38));
+    ui.painter().rect_filled(rect, 2.5, look::veil(38));
     if part > 0. {
         let wide = (rect.width() * part.min(1.)).max(rect.height());
         ui.painter().rect_filled(Rect::from_min_max(rect.min, pos2(rect.left() + wide, rect.bottom())), 2.5, colour(part * 100.));

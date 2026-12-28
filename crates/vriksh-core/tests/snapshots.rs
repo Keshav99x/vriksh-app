@@ -191,6 +191,8 @@ fn two_turns_in_one_folder_know_of_each_other() {
     let p = place();
     let first = p.begin(1);
     let inside = p.snapshots.begin(2, &[p.folder().join("src")], SystemTime::now()).unwrap();
+    // An agent does not write in the same moment either.
+    assert!(p.snapshots.wait(LONG));
     p.write("src/a.txt", "a");
     assert!(p.snapshots.is_working_in(&[p.folder()]));
     assert!(p.end(inside).unwrap().shared && p.end(first).unwrap().shared);

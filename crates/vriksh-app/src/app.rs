@@ -4,8 +4,10 @@ use crate::controls::{self, hint, Icon, Row};
 use crate::find;
 use crate::glass::Glass;
 use crate::look::OverlayScroll;
-use crate::look::{self, Strength, AMBER, DIM, ON_WHITE, RED, TEXT, WHITE};
+use crate::look::{self, Strength, amber, dim, on_accent, red, ink, accent};
 use crate::programs::{self, Programs};
+use crate::rich;
+use crate::whisper;
 use crate::tab::{PageChoice, first_mode, modes, now_seconds, Asking, Edit, Shown, Tab, Tell, STOPPED};
 use vriksh_core::accounts::Account;
 use vriksh_core::agent::*;
@@ -16,7 +18,7 @@ use vriksh_core::trouble::Trouble;
 use vriksh_core::usage::Limits;
 use vriksh_core::{everywhere::{self, Everywhere}, images, memory};
 use egui::{vec2, Align, Button, Color32, Frame, Key, Label, Layout, Margin, Modifiers, RichText, ScrollArea, Sense, Ui};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -32,14 +34,18 @@ use pictures::add_file;
 
 mod accounts;
 mod acts;
+mod away;
 mod beside;
 mod files;
 mod fold;
 mod notices;
 mod pictures;
+mod points;
 pub mod add;
 mod manage;
+mod export;
 mod workspace;
+pub use workspace::Theme;
 mod strip;
 mod composer;
 mod updates;
@@ -60,6 +66,7 @@ const COLUMN: f32 = 820.0;
 /// The name of the saved setting.
 const STRENGTH: &str = "glass strength";
 const CODE: &str = "Vriksh";
+const CODE_LIGHT: &str = "Vriksh light";
 /// The name of the saved setting, and its two values.
 const STYLE: &str = "working style";
 const SHORT_STYLE: &str = "short";
@@ -101,15 +108,17 @@ pub enum News {
 #[derive(Clone, PartialEq)]
 enum Modal {
     Quit,
+    /// The window was closed while an agent works.
+    Leave,
     /// Quit and start again with the new version.
     Restart,
     CloseTab(i64),
     DeleteChat(i64),
     UnsafeMode(&'static str),
     /// Whether the message is a changed one.
-    SameFolder(bool),
+    SameFolder(What),
     /// Rules cannot be read, for the reason given, and the message is a changed one or not.
-    Unread(bool, String),
+    Unread(What, String),
     SignOut(String),
     Remove(String),
     RemoveProject(i64),
@@ -126,9 +135,38 @@ enum Modal {
     ClearCopies,
 }
 
+/// What the user sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Draft,
+    Edit,
+    /// A message that waits, by its id.
+    Waiting(i64),
+}
+
+/// What becomes of a message that waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Do {
+    /// The working agent gets it now.
+    Now,
+    /// It is sent after this turn.
+    Next,
+    /// It is sent, because no agent works.
+    Send,
+    /// It goes back into the message box.
+    Change,
+    Drop,
+}
+
 /// Clicks are gathered while drawing and carried out afterwards.
 enum Act {
     New,
+    /// The list of what was decided, refused and left open in a chat.
+    Points(i64),
+    /// Save this chat as a file.
+    Export(i64),
+    /// Goes to a message of a chat.
+    GoTo(i64, i64),
     NewWith(String),
     /// A new chat in this project.
     NewIn(i64),
@@ -154,6 +192,9 @@ enum Act {
     Mode(&'static str),
     Send,
     HideUpdate,
+    Quit,
+    /// The agent that came back goes on with its own conversation, or begins a new one.
+    GoOn(bool),
     /// Asks GitHub now for the newest version.
     LookForUpdate,
     GetUpdate,
@@ -179,6 +220,10 @@ enum Act {
     Edit(usize),
     CancelEdit,
     SendEdit,
+    /// What is in the box waits until the agent is done, or it gets it at once.
+    Wait(bool),
+    /// Something with a message that waits.
+    Waiting(i64, Do),
     OpenMemory,
     OpenRecipes,
     UndoMemory,
@@ -265,6 +310,7 @@ pub struct VrikshApp {
     missing: HashSet<String>,
     draft: Option<project_box::Draft>,
     modal: Option<Modal>,
+    points: Option<points::Points>,
     markdown: CommonMarkCache,
     versions: Vec<(AgentKind, String)>,
     /// Whether Codex's sandbox works on this PC, once that is known.
@@ -273,6 +319,9 @@ pub struct VrikshApp {
     /// The section of the settings that is open instead of the chats.
     pub settings: Option<settings::Section>,
     quitting: bool,
+    /// The icon, the notices and the sleep of the PC. Tests that are not about them have none.
+    pub outside: Option<Box<dyn crate::background::Outside>>,
+    away: away::Away,
     /// Whether the app starts again once it has ended.
     restart: bool,
     /// The chat whose project.md was last looked at. Another chat may have changed the page since.
@@ -296,6 +345,8 @@ pub struct VrikshApp {
     /// What each account last said about its limits.
     pub limits: HashMap<String, Limits>,
     voice: voice::Voice,
+    /// The fonts of this PC, for the settings.
+    letters: Option<(Vec<&'static str>, Vec<&'static str>)>,
     /// Scrolling with the middle mouse button.
     glide: Option<glide::Glide>,
     pub browsing: browsing::Browsing,
@@ -319,6 +370,7 @@ impl VrikshApp {
             glass.strength = Strength::named(&strength);
         }
         programs.short_style = short_style(&store);
+        rich::Rich::of(ctx).set_reader(programs.own.clone());
         let (sender, news) = channel::<News>();
         ask_versions(&programs, &sender, ctx);
         let (calls, repaint) = (sender.clone(), ctx.clone());
@@ -328,6 +380,7 @@ impl VrikshApp {
         tools.extend(memory.clone().map(everywhere::tool));
         tools.push(vriksh_core::earlier::tool(chats.to_owned()));
         tools.push(vriksh_core::earlier::main_tool(chats.to_owned()));
+        tools.push(vriksh_core::old_chats::tool(chats.to_owned()));
         tools.push(vriksh_core::todo::tool());
         let links = Links::start(tools, move |wish| {
             let _ = calls.send(match wish {
@@ -345,15 +398,24 @@ impl VrikshApp {
         });
         let mut markdown = CommonMarkCache::default();
         markdown.add_syntax_theme_from_bytes(CODE, look::CODE_THEME)?;
+        markdown.add_syntax_theme_from_bytes(CODE_LIGHT, look::CODE_THEME_LIGHT)?;
         let saved = store.chats()?;
         let mut open: Vec<Chat> = saved.iter().filter(|c| c.open).cloned().collect();
         open.sort_by_key(|c| c.id);
         let added = added::Added::load(&store, &programs);
         let own = programs.own.clone();
         let updates = updates::Updates::load(&store);
+        let layout = workspace::Workspace::load(&store);
+        ctx.set_zoom_factor(layout.zoom() as f32 / 100.);
+        let letters = layout.letters();
+        if letters != (None, None) {
+            look::set_letters(ctx, letters.0, letters.1);
+        }
+        let mut voice = voice::Voice::default();
+        (voice.choice, voice.data) = (layout.dictation(), programs.data.clone());
         let mut app = Self {
             added,
-            layout: workspace::Workspace::load(&store),
+            layout,
             limits: store.limits().unwrap_or_default().into_iter().collect(),
             known: HashMap::new(),
             unclear: HashSet::new(),
@@ -366,7 +428,8 @@ impl VrikshApp {
             desk_count: 0,
             ctx: ctx.clone(),
             same_hidden: None,
-            voice: Default::default(),
+            voice,
+            letters: None,
             glide: None,
             browsing: Default::default(),
             sides: HashMap::new(),
@@ -390,12 +453,15 @@ impl VrikshApp {
             missing: HashSet::new(),
             draft: None,
             modal: None,
+            points: None,
             markdown,
             versions: Vec::new(),
             codex_sandbox: None,
             glass,
             settings: None,
             quitting: false,
+            outside: None,
+            away: Default::default(),
             restart: false,
             looked_in: None,
             focused: true,
@@ -566,6 +632,7 @@ impl VrikshApp {
                 self.mark_search();
             }
         }
+        self.look_who_works();
         let (mut changed, mut renamed) = (Vec::new(), false);
         while let Ok(news) = self.news.try_recv() {
             match news {
@@ -663,6 +730,8 @@ impl VrikshApp {
         if self.tabs.iter().chain(self.sides.values()).any(|t| t.stopping.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+        self.go_on(ctx);
+        self.look_outside(ctx);
     }
 
     /// Chats that use the same account learn that it was signed in or out.
@@ -698,12 +767,42 @@ impl VrikshApp {
     }
 
     fn working(&self) -> usize {
-        self.tabs.iter().filter(|t| t.busy).count()
+        self.tabs.iter().chain(self.sides.values()).filter(|t| t.busy).count()
     }
 
-    /// Whether something is typed, attached or recorded that was not sent. It is not saved anywhere.
-    fn unsent(&self) -> bool {
-        !self.voice.idle() || self.unsaved_settings() || self.tabs.iter().chain(self.sides.values()).any(|t| t.quote.is_some() || !t.draft.trim().is_empty() || !t.images.is_empty() || t.editing.is_some())
+    /// Whether something would be lost with the window. What is typed or attached is kept.
+    fn unsaved(&self) -> bool {
+        !self.voice.idle() || self.unsaved_settings()
+    }
+
+    /// Sends what waits in chats whose agent is done, and writes down what is typed.
+    fn go_on(&mut self, ctx: &egui::Context) {
+        if self.quitting {
+            return;
+        }
+        let mut sent = false;
+        for tab in &mut self.tabs {
+            let Some(id) = tab.next_waiting() else { continue };
+            if let Some(why) = tab.missing_rules() {
+                // The user decides about this, as with every other message.
+                tab.hold();
+                tab.problem = Some(format!("Some of your rules cannot be read, so the next message waits. {why}"));
+                continue;
+            }
+            sent |= tab.send_waiting(&self.store, &self.programs, &self.tell, id);
+        }
+        let beside: Vec<(i64, i64)> = self.sides.iter().filter_map(|(main, side)| Some((*main, side.next_waiting()?))).collect();
+        for (main, id) in beside {
+            self.ask_side_of(main, What::Waiting(id));
+        }
+        if sent {
+            self.reload();
+        }
+        for tab in self.tabs.iter_mut().chain(self.sides.values_mut()) {
+            if tab.keep_unsent(&self.store, false) {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
@@ -721,19 +820,19 @@ impl VrikshApp {
     }
 
     /// Sends unless the agent would begin without rules that are there but cannot be read.
-    fn send_with_rules(&mut self, changed: bool) {
+    fn send_with_rules(&mut self, what: What) {
         match self.tabs.get(self.active).and_then(Tab::missing_rules) {
-            Some(why) => self.modal = Some(Modal::Unread(changed, why)),
-            None => self.send(changed),
+            Some(why) => self.modal = Some(Modal::Unread(what, why)),
+            None => self.send(what),
         }
     }
 
-    fn send(&mut self, changed: bool) {
+    fn send(&mut self, what: What) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        if changed {
-            tab.send_edit(&self.store, &self.programs, &self.tell);
-        } else {
-            tab.send(&self.store, &self.programs, &self.tell);
+        match what {
+            What::Draft => _ = tab.send(&self.store, &self.programs, &self.tell),
+            What::Edit => tab.send_edit(&self.store, &self.programs, &self.tell),
+            What::Waiting(id) => _ = tab.send_waiting(&self.store, &self.programs, &self.tell, id),
         }
         self.reload();
     }
@@ -788,8 +887,11 @@ impl VrikshApp {
         if tab.started() {
             tab.chat.open = false;
             tab.save(&self.store);
-        } else {
-            let _ = self.store.delete_if_empty(chat);
+        } else if self.store.delete_if_empty(chat).is_ok_and(|gone| !gone) {
+            // Something is typed in it.
+            tab.chat.open = false;
+            tab.name_unsent(&self.store);
+            tab.save(&self.store);
         }
         if self.active > at || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -820,6 +922,7 @@ impl VrikshApp {
         if tab.started() {
             tab.note(&self.store, format!("Switched from {} to {}", tab.agent_name(), account.name));
         }
+        tab.leave(&self.store);
         tab.disconnect();
         tab.set_auto_calls(&self.store, false);
         tab.usual_sandbox = false;
@@ -835,8 +938,7 @@ impl VrikshApp {
             Self::light_model(&self.store, tab, &main);
         }
         tab.recall_names(&self.store);
-        tab.chat.conversation = None;
-        tab.tell_again(&self.store);
+        tab.arrive(&self.store);
         // What one agent was allowed does not count for the next.
         self.added.runner.ask_again(tab.chat.id);
         (tab.account, tab.sign_in, tab.limit, tab.problem) = (None, None, None, None);
@@ -852,6 +954,8 @@ impl VrikshApp {
         self.take_news(&ctx);
         self.try_waiting_notes(&ctx);
         self.pictures(&ctx);
+        self.files_read(&ctx);
+        self.follow_look(&ctx);
         self.glass.draw(ui);
         // Before anything else that Escape may do.
         if !self.voice.idle() && ctx.input(|i| i.key_pressed(Key::Escape)) && self.voice.cancel() {
@@ -859,12 +963,14 @@ impl VrikshApp {
         }
         glide::check(&mut self.glide, &ctx);
         self.turn_tabs(&ctx);
+        self.voice.check_setup();
         self.voice.leave_other_chats(self.tabs.get(self.active).map(|t| t.chat.id));
         self.update_browsing(&ctx);
         self.workspace(ui);
         self.selection(&ctx);
         self.rest_sides();
         self.close_desks(&ctx);
+        self.draw_points(&ctx);
         self.dialog(&ctx);
         self.add_dialog(&ctx);
         self.rename_dialog(&ctx);
@@ -875,7 +981,13 @@ impl VrikshApp {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.working() > 0 {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.modal = Some(Modal::Quit);
+            if self.outside.is_none() {
+                self.modal = Some(Modal::Quit);
+            } else if self.layout.keep_working() {
+                self.work_without_window(&ctx);
+            } else {
+                self.modal = Some(Modal::Leave);
+            }
         }
     }
 
@@ -936,7 +1048,7 @@ impl VrikshApp {
             let mut shadow = rect;
             shadow.max.y = area.bottom();
             shadow.min.y += 20.;
-            dock.painter().rect_filled(shadow, 0., Color32::from_rgba_unmultiplied(22, 22, 23, 248));
+            dock.painter().rect_filled(shadow, 0., look::dock());
         }
         // A question gets more room, so that its buttons are in view in a small window too.
         let share = if tab.asks.is_empty() && !self.browsing.asks(id) { 0.48 } else { 0.7 };
@@ -946,9 +1058,9 @@ impl VrikshApp {
             } else {
                 self.updates.line(ui, acts);
             }
-            notices(ui, tab, Color32::from_gray(37), no_sandbox, same_account, acts);
+            notices(ui, tab, look::raised(), no_sandbox, same_account, acts);
             for ask in &mut tab.asks {
-                asking(ui, ask, Color32::from_gray(37), acts);
+                asking(ui, ask, look::raised(), acts);
             }
             self.browsing.files(ui, &tab.chat, self.programs.downloads.as_deref(), acts);
             if tab.page_asked {
@@ -958,7 +1070,8 @@ impl VrikshApp {
                 ui.push_id(("propose", id), |ui| memory_page::propose(ui, *id, line, acts));
             }
         });
-        composer::compose(&mut dock, tab, acts, &self.limits, &self.accounts, &mut self.voice, self.layout.small());
+        self.voice.words(&mut dock, id);
+        composer::compose(&mut dock, tab, acts, &self.limits, &self.accounts, &mut self.voice);
         let h = dock.min_rect().height();
         if (height - h).abs() > 0.5 {
             ui.data_mut(|d| d.insert_temp(height_id, h));
@@ -972,6 +1085,8 @@ impl eframe::App for VrikshApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.take_news(ctx);
         self.look_for_update();
+        // Without the window nothing else would ask for the next look.
+        ctx.request_repaint_after(Duration::from_secs(60));
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -990,6 +1105,8 @@ impl eframe::App for VrikshApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Whoever starts Vriksh from now on gets a new one, which waits until this one has ended.
+        self.outside = None;
         self.voice = Default::default();
         self.tabs.iter_mut().chain(self.sides.values_mut()).for_each(|tab| tab.end(&self.store));
         if let Some(snapshots) = &self.snapshots {

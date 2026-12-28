@@ -571,6 +571,7 @@ pub fn tool(memory: Arc<Everywhere>) -> Extra {
             the user speaks of other or earlier work. It uses no limits.",
         takes: &[("words", "A few words to look for")],
         kind: Kind::Memory,
+        only_if: None,
         run: Box::new(move |access, said| memory.recall(&access.project, said["words"].as_str().or(said["query"].as_str()).unwrap_or_default())),
     }
 }

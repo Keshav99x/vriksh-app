@@ -217,7 +217,7 @@ impl Tab {
             said.push_str(&format!(" Around it stands:\n{}", hide(&around)));
         }
         if shown.role != Role::User {
-            if let Some(asked) = self.messages[..at].iter().rposition(|m| m.role == Role::User) {
+            if let Some(asked) = self.messages[..at].iter().rposition(Shown::is_request) {
                 said.push_str(&format!("\nIt belongs to the request #{}: {}", self.number(asked), one_line(&hide(&self.messages[asked].text), 200)));
             }
         }
@@ -241,13 +241,16 @@ impl Tab {
             return format!("{} {} Nothing new since your last answer.", said[0], self.stands());
         }
         said.push(self.stands());
-        let asked = self.messages.iter().rposition(|m| m.role == Role::User);
+        let asked = self.messages.iter().rposition(Shown::is_request);
         let known = |at: usize| seen.is_some_and(|seen| self.number(at) <= seen);
         if let Some(at) = asked {
             let text = hide(self.messages[at].text.trim());
             let most = if known(at) { 160 } else { MOST_ASKED };
             let text = if known(at) { one_line(&text, most) } else { shortened(&text, most) };
             said.push(format!("Newest request #{} ({}): {text}", self.number(at), clock(self.messages[at].at)));
+            for more in (at + 1..self.messages.len()).filter(|at| self.messages[*at].role == Role::User) {
+                said.push(format!("Added to it while the agent worked, #{} ({}): {}", self.number(more), clock(self.messages[more].at), shortened(&hide(self.messages[more].text.trim()), MOST_ASKED)));
+            }
         }
         let turn = asked.map_or(0, |at| at + 1);
         said.push(self.points());
@@ -364,7 +367,7 @@ impl Tab {
 
     /// How long its earlier turns took. The time of a message is when it began, so this is about right.
     fn took(&self) -> String {
-        let starts: Vec<usize> = self.messages.iter().enumerate().filter(|(_, m)| m.role == Role::User).map(|(at, _)| at).collect();
+        let starts: Vec<usize> = self.messages.iter().enumerate().filter(|(_, m)| m.is_request()).map(|(at, _)| at).collect();
         let mut took: Vec<String> = Vec::new();
         for (n, from) in starts.iter().enumerate() {
             let end = starts.get(n + 1).copied().unwrap_or(self.messages.len());
@@ -381,7 +384,7 @@ impl Tab {
     /// One line of each earlier request, so that a question about it can be looked up.
     fn requests(&self, newest: Option<usize>, seen: Option<usize>) -> String {
         let line = |number: usize, m: &Shown, most: usize| format!("#{number} ({}): {}", clock(m.at), one_line(&hide(&m.text), most));
-        let earlier: Vec<usize> = (0..self.messages.len()).filter(|at| self.messages[*at].role == Role::User && Some(*at) != newest && seen.is_none_or(|seen| self.number(*at) > seen)).collect();
+        let earlier: Vec<usize> = (0..self.messages.len()).filter(|at| self.messages[*at].is_request() && Some(*at) != newest && seen.is_none_or(|seen| self.number(*at) > seen)).collect();
         let mut lines = Vec::new();
         let first = self.first.iter().position(|m| m.role == Role::User).map(|at| (at + 1, &self.first[at]));
         let first = first.or_else(|| earlier.first().map(|at| (self.number(*at), &self.messages[*at])));

@@ -26,6 +26,10 @@ use std::time::{Duration, Instant, SystemTime};
 pub mod files;
 mod handover;
 mod models;
+mod points;
+pub mod own;
+pub mod queue;
+pub mod reading;
 pub(crate) mod side;
 pub use side::{Quote, Side};
 pub use models::plain_name;
@@ -66,6 +70,9 @@ impl Adapter for Agent {
     }
     fn send(&mut self, prompt: &Prompt) {
         each!(self, a => a.send(prompt))
+    }
+    fn add(&mut self, id: &str, prompt: &Prompt) -> bool {
+        each!(self, a => a.add(id, prompt))
     }
     fn change(&mut self, settings: &Settings) -> bool {
         each!(self, a => a.change(settings))
@@ -129,13 +136,20 @@ pub struct Shown {
     pub status: Option<ToolStatus>,
     /// Width and height when last drawn, so far-away messages need no drawing.
     pub drawn: Option<(f32, f32)>,
-    /// Drawing it as Markdown failed once. Plain text is used from then on.
+    /// Drawing it failed once. Plain text is used from then on.
     pub plain: bool,
+    /// The agent read it in the middle of its work, so it belongs to the request before it.
+    pub added: bool,
 }
 
 impl Shown {
     fn new(id: Option<i64>, role: Role, text: String) -> Self {
-        Self { id, item: String::new(), role, text, images: Vec::new(), at: now_seconds(), liked: None, told: false, undo: None, page: None, files: None, open: false, steps_open: false, status: None, drawn: None, plain: false }
+        Self { id, item: String::new(), role, text, images: Vec::new(), at: now_seconds(), liked: None, told: false, undo: None, page: None, files: None, open: false, steps_open: false, status: None, drawn: None, plain: false, added: false }
+    }
+
+    /// A message of the user that began a turn.
+    pub fn is_request(&self) -> bool {
+        self.role == Role::User && !self.added
     }
 
     /// One of the agent's own steps. A helper it asked says more, so that one stands alone.
@@ -245,6 +259,21 @@ pub struct Tab {
     pub quote: Option<Quote>,
     pub images: Vec<PathBuf>,
     pub editing: Option<Edit>,
+    /// Messages that were written while the agent worked, in their order.
+    pub queue: Vec<queue::Waiting>,
+    /// What of the message box is saved, and since when.
+    unsent: queue::Unsent,
+    unsent_at: Instant,
+    /// The last message that this agent knows from before. It goes on with its own conversation, and has not answered yet.
+    pub goes_on: Option<i64>,
+    /// The agent of this chat was here before.
+    pub earlier: Option<own::Earlier>,
+    /// What the user made of the handover. It goes as it is, once.
+    pub handed: Option<String>,
+    /// Files whose copies are being made for the message.
+    pub reading: Vec<reading::Reading>,
+    /// The user sent the message before they were done.
+    pub sends_then: bool,
     pub models: Vec<Model>,
     /// The names of models that were told before, for a chat whose agent is not connected yet.
     pub(crate) known_names: HashMap<String, String>,
@@ -316,6 +345,8 @@ pub struct Tab {
     pub page_asked: bool,
     /// The user opened or closed something in the chat, so for a few frames the page stays where it is.
     pub steady: u8,
+    /// The message that the user wants to see, by its id, and when it came into view.
+    pub look_at: Option<(i64, Option<f64>)>,
     /// Why something for the memory is still waiting.
     pub unkept: Option<String>,
     /// A question of the browser that the user has not answered yet.
@@ -408,6 +439,14 @@ impl Tab {
             selected: String::new(),
             images: Vec::new(),
             editing: None,
+            queue: Vec::new(),
+            unsent: Default::default(),
+            unsent_at: Instant::now(),
+            goes_on: None,
+            earlier: None,
+            handed: None,
+            reading: Vec::new(),
+            sends_then: false,
             models: Vec::new(),
             using: None,
             skills: Vec::new(),
@@ -447,6 +486,7 @@ impl Tab {
             proposals: Vec::new(),
             page_asked: false,
             steady: 0,
+            look_at: None,
             unkept: None,
             own_asks: Vec::new(),
             in_git: Default::default(),
@@ -486,6 +526,9 @@ impl Tab {
         if let Some(words) = tab.keep(store.setting(&git_setting(&tab.chat.project))).flatten() {
             tab.hidden.insert("git", words);
         }
+        if tab.unread.is_none() {
+            tab.read_unsent(store);
+        }
         tab.recall_names(store);
         tab.tokens = tab.keep(store.tokens(chat_id)).flatten();
         tab.read_proposals(store);
@@ -496,6 +539,10 @@ impl Tab {
         }
         let mut pages = tab.keep(store.page_saved(chat_id)).unwrap_or_default();
         let failed = tab.keep(store.failed_steps(chat_id)).unwrap_or_default();
+        let added = tab.keep(store.added(chat_id)).unwrap_or_default();
+        for shown in tab.messages.iter_mut().chain(&mut tab.first) {
+            shown.added = shown.id.is_some_and(|id| added.contains(&id));
+        }
         for shown in &mut tab.messages {
             let Some(id) = shown.id else { continue };
             shown.page = pages.remove(&id);
@@ -507,6 +554,7 @@ impl Tab {
             tab.note(store, INTERRUPTED.into());
             tab.keep(store.drop_setting(&turn_setting(chat_id)));
         }
+        tab.arrive_again(store);
         tab.owes_notes = tab.messages.last().is_some_and(|m| m.role == Role::Note && was_cut_off(&m.text));
         // Notes that could not be written last time.
         tab.write_notes(store);
@@ -638,9 +686,9 @@ impl Tab {
         if let Some(side) = &self.side {
             // It looks into the main chat, and has none of the other tools: each one costs tokens with every message.
             let main = Some(side.main);
-            return links.open(Access { chat: self.chat.id, project, may_ask: false, extras: false, browser: false, memory: false, earlier: false, main, list: false, tools: Vec::new() }).map(Some);
+            return links.open(Access { chat: self.chat.id, project, may_ask: false, extras: false, browser: false, memory: false, earlier: false, old: false, main, list: false, tools: Vec::new() }).map(Some);
         }
-        links.open(Access { chat: self.chat.id, project, may_ask, extras: self.search, browser: may_ask, memory: may_ask && self.recalls, earlier: may_ask && self.carries_on(), main: None, list: may_ask && self.chat.agent == AgentKind::Claude, tools: if may_ask { self.kit.tools.clone() } else { Vec::new() } }).map(Some)
+        links.open(Access { chat: self.chat.id, project, may_ask, extras: self.search, browser: may_ask, memory: may_ask && self.recalls, earlier: may_ask && self.carries_on(), old: may_ask && !self.chat.project.is_empty(), main: None, list: may_ask && self.chat.agent == AgentKind::Claude, tools: if may_ask { self.kit.tools.clone() } else { Vec::new() } }).map(Some)
     }
 
     /// Whether the agent did something in its last turn, so that files may have changed.
@@ -702,6 +750,7 @@ impl Tab {
         self.chat.project = folder.to_owned();
         if self.chat.agent != AgentKind::Codex {
             self.chat.conversation = None;
+            (self.goes_on, self.earlier) = (None, None);
             self.forgotten = true;
             (self.told, self.rules) = (None, None);
         }
@@ -717,6 +766,7 @@ impl Tab {
             links.close(self.chat.id);
         }
         self.run += 1;
+        self.lost();
         self.asks.clear();
         (self.signing_in, self.sign_in_page) = (false, None);
     }
@@ -838,6 +888,7 @@ impl Tab {
         let text = std::mem::replace(&mut self.draft, kept.0);
         self.images = kept.1;
         self.quote = quote;
+        self.keep_unsent(store, true);
         if !sent {
             self.editing = Some(Edit { text, new: true, ..edit });
         } else if gone > 0 {
@@ -881,8 +932,25 @@ impl Tab {
 
     /// Shows and saves the user's message.
     pub fn sent(&mut self, store: &Store, text: String) {
-        self.asked_images = self.images.clone();
-        let images: Vec<String> = std::mem::take(&mut self.images).iter().map(|p| p.display().to_string()).collect();
+        let images = std::mem::take(&mut self.images);
+        self.begin(store, text, images);
+        self.draft.clear();
+        self.quote = None;
+        // So that it does not come back after a sudden end.
+        self.keep_unsent(store, true);
+    }
+
+    fn show_own(&mut self, store: &Store, text: &str, images: &[PathBuf]) -> Option<i64> {
+        let images: Vec<String> = images.iter().map(|p| p.display().to_string()).collect();
+        let id = self.keep(store.add_message(self.chat.id, Role::User, text, &images));
+        let mut shown = Shown::new(id, Role::User, text.to_owned());
+        shown.images = images;
+        self.messages.push(shown);
+        id
+    }
+
+    /// A turn of the agent begins with this message.
+    fn begin(&mut self, store: &Store, text: String, images: Vec<PathBuf>) {
         if self.messages.is_empty() {
             // The user's own words say more than what they selected.
             let words = match side::quote_of(&text) {
@@ -892,12 +960,8 @@ impl Tab {
             self.chat.title = first_line(if words.is_empty() { "Picture" } else { &words }, 48);
             self.save(store);
         }
-        let id = self.keep(store.add_message(self.chat.id, Role::User, &text, &images));
-        let mut shown = Shown::new(id, Role::User, text.clone());
-        shown.images = images;
-        self.messages.push(shown);
-        self.draft.clear();
-        self.quote = None;
+        self.show_own(store, &text, &images);
+        self.asked_images = images;
         // It belongs to the last request.
         self.plan.clear();
         self.plan_folded = false;
@@ -978,6 +1042,8 @@ impl Tab {
 
     /// Before the tab or the window closes. What the agent wrote so far is kept.
     pub fn end(&mut self, store: &Store) {
+        // Before the message of a turn that ends here comes back into the box. It was sent.
+        self.keep_unsent(store, true);
         self.finish(store, Outcome::Stopped, "");
         self.disconnect();
     }
@@ -1163,7 +1229,11 @@ impl Tab {
             }
             let signed_in = matches!(event, Event::Account { signed_in: true, .. });
             self.apply(store, event);
-            if std::mem::take(&mut self.again) || signed_in && self.session_project != self.chat.project {
+            let again = std::mem::take(&mut self.again);
+            if again && self.may_try_again() {
+                // The agent that ended had the message, but not begun with it.
+                self.try_again(store, programs, tell);
+            } else if again || signed_in && self.session_project != self.chat.project {
                 self.connect(programs, tell);
             }
         } else {
@@ -1173,9 +1243,11 @@ impl Tab {
 
     /// The agent no longer has this conversation, or never kept it. A new one begins, with what was said here.
     fn start_over(&mut self, store: &Store, programs: &Programs, tell: &Tell) {
-        let now = self.messages.iter().rposition(|m| m.role == Role::User).filter(|_| self.busy);
+        let now = self.messages.iter().rposition(Shown::is_request).filter(|_| self.busy);
         let knew = !self.lacks_the_chat_in(&self.messages[..now.unwrap_or(self.messages.len())]);
         self.chat.conversation = None;
+        (self.goes_on, self.earlier) = (None, None);
+        self.keep(store.forget_own_chat(self.chat.id, &self.chat.account));
         self.forgotten = true;
         self.tell_again(store);
         self.save(store);
@@ -1203,6 +1275,9 @@ impl Tab {
     pub fn apply(&mut self, store: &Store, event: Event) {
         if matches!(event, Event::Text { .. } | Event::Message { .. } | Event::Tool { .. }) {
             self.forgotten &= self.is_command(&self.asked);
+            if !matches!(event, Event::Tool { .. }) && !self.is_command(&self.asked) {
+                (self.goes_on, self.earlier, self.handed) = (None, None, None);
+            }
             if let Some(side) = &mut self.side {
                 side.heard();
             }
@@ -1215,6 +1290,7 @@ impl Tab {
                 self.save_rules(store);
             }
             if let Some(id) = self.begun.take() {
+                self.keep(store.forget_own_chat(self.chat.id, &self.chat.account));
                 self.chat.conversation = Some(id);
                 self.save(store);
             }
@@ -1237,6 +1313,7 @@ impl Tab {
                 self.using = Some(model);
             }
             Event::Tokens(used) => self.count(store, used),
+            Event::Size(tokens) => _ = self.keep(store.set_size(self.chat.id, &self.chat.account, tokens)),
             Event::Skills(skills) => self.skills = skills,
             Event::Account { signed_in, label } => self.set_account(signed_in, label),
             // Only a normal web page, so an agent cannot make Windows open anything else.
@@ -1290,6 +1367,8 @@ impl Tab {
                 self.asks.push(Asking::new(id, ask));
             }
             Event::AskWithdrawn { id } => self.asks.retain(|a| a.id != id),
+            Event::Taken { id } => self.taken(store, &id),
+            Event::NotTaken { id } => self.not_taken(&id),
             Event::Plan(points) => self.plan = points,
             // They belong to the account, so the window keeps them.
             Event::Usage(_) => {}
@@ -1308,6 +1387,7 @@ impl Tab {
             Event::TurnEnded { outcome, message } => self.finish(store, outcome, &message),
             Event::Exited { stderr, code } => {
                 self.session = None;
+                self.lost();
                 self.asks.clear();
                 (self.signing_in, self.sign_in_page) = (false, None);
                 if self.busy {
@@ -1332,6 +1412,7 @@ impl Tab {
             return;
         }
         self.last_failed = outcome == Outcome::Failed;
+        self.hold_after(outcome);
         // A list that is done makes room for the answer.
         self.plan_folded |= self.plan.iter().all(|point| point.status == Some(ToolStatus::Done));
         let mut notes = None;
@@ -1366,9 +1447,8 @@ impl Tab {
                 self.note(store, STOPPED.into());
                 // The user may want to send it again in other words. What is there already stays.
                 if self.draft.trim().is_empty() && self.images.is_empty() && self.quote.is_none() {
-                    let (quote, words) = side::quote_of(&self.asked);
-                    (self.quote, self.draft) = (quote.map(|text| Quote { text, at: None }), words.to_owned());
-                    self.images.clone_from(&self.asked_images);
+                    let (asked, images) = (self.asked.clone(), self.asked_images.clone());
+                    self.put_back(&asked, images);
                 }
                 // An agent can leave the command it ran behind, so everything is ended. The next
                 // message starts it again, in the same conversation.
@@ -1398,6 +1478,7 @@ impl Tab {
     }
 
     fn take_notes(&mut self, store: &Store, outcome: &str, mut notes: Notes) {
+        self.keep_points(store, &notes);
         let asked = notes.why == "asked";
         let worth = self.is_worth_it(&mut notes);
         self.remember_everywhere(store, &mut notes, worth, asked);

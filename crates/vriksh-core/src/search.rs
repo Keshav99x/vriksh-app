@@ -113,6 +113,9 @@ pub(crate) fn holds_secret(text: &str) -> bool {
     text.contains("PRIVATE KEY-----") || marks.iter().any(|mark| text.match_indices(mark).any(|(at, _)| long(&text[at + mark.len()..])))
 }
 
+/// In Vriksh's own folder of a project: the texts of files from elsewhere that were added to a message.
+pub const ATTACHED: &str = "attached";
+
 struct Found {
     /// From the project's folder, with forward slashes.
     name: String,
@@ -138,7 +141,7 @@ fn documents(project: &Path) -> Vec<Found> {
         let Ok(about) = entry.metadata() else { continue };
         let end = entry.path().extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let long_text = TEXT_ENDS.contains(&end.as_str()) && about.len() >= SHORTEST_TEXT;
-        if !about.is_file() || !(end == "pdf" || long_text) {
+        if !about.is_file() || !(end == "pdf" || long_text || crate::office::ENDS.contains(&end.as_str()) && !entry.file_name().to_string_lossy().starts_with("~$")) {
             continue;
         }
         let Ok(inside) = entry.path().strip_prefix(project) else { continue };
@@ -149,6 +152,15 @@ fn documents(project: &Path) -> Vec<Found> {
         }
         let changed = about.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |t| t.as_millis() as i64);
         found.push(Found { name, path: entry.path().to_owned(), size: about.len(), changed });
+    }
+    // Hidden and kept from Git, so the walk passes them by.
+    let own = format!("{}/{ATTACHED}", crate::memory::folder_name(project));
+    for entry in fs::read_dir(project.join(&own)).into_iter().flatten().flatten() {
+        let (name, Ok(about)) = (entry.file_name().to_string_lossy().into_owned(), entry.metadata()) else { continue };
+        if about.is_file() && name.ends_with(".md") && !looks_secret(&name) {
+            let changed = about.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |t| t.as_millis() as i64);
+            found.push(Found { name: format!("{own}/{name}"), path: entry.path(), size: about.len(), changed });
+        }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found
@@ -272,10 +284,13 @@ type Passages = Vec<(usize, String)>;
 
 /// The passages of a file with their page or line, and a note if a part has no text.
 fn read(found: &Found) -> Result<(Passages, String), String> {
-    if found.size > if found.is_pdf() { LONGEST_PDF } else { LONGEST_TEXT } {
+    if found.size > if found.is_pdf() || crate::office::is_office(&found.name) { LONGEST_PDF } else { LONGEST_TEXT } {
         return Err("It is too big.".into());
     }
     let bytes = fs::read(&found.path).map_err(|error| format!("It could not be opened: {error}"))?;
+    if crate::office::is_office(&found.name) {
+        return office(&found.name, &bytes).map(|passages| (passages, String::new()));
+    }
     if !found.is_pdf() {
         let text = decode(&bytes);
         if text.contains('\0') {
@@ -286,13 +301,7 @@ fn read(found: &Found) -> Result<(Passages, String), String> {
         }
         return Ok((split(&text), String::new()));
     }
-    // The reader gives up on some files by panicking.
-    let pages = catch_unwind(AssertUnwindSafe(|| pdf_extract::extract_text_from_mem_by_pages(&bytes)));
-    let pages = match pages {
-        Ok(Ok(pages)) => pages,
-        Ok(Err(error)) if error.to_string().to_lowercase().contains("crypt") => return Err("It is locked with a password.".into()),
-        _ => return Err("It is damaged or of an unusual kind.".into()),
-    };
+    let pages = pages(&bytes)?;
     if pages.iter().any(|page| holds_secret(page)) {
         return Err("It seems to hold a key or password, so it was left out.".into());
     }
@@ -310,7 +319,47 @@ fn read(found: &Found) -> Result<(Passages, String), String> {
     Ok((passages.collect(), note))
 }
 
-fn decode(bytes: &[u8]) -> String {
+fn pages(bytes: &[u8]) -> Result<Vec<String>, String> {
+    // The reader gives up on some files by panicking.
+    match catch_unwind(AssertUnwindSafe(|| pdf_extract::extract_text_from_mem_by_pages(bytes))) {
+        Ok(Ok(pages)) => Ok(pages),
+        Ok(Err(error)) if error.to_string().to_lowercase().contains("crypt") => Err("It is locked with a password.".into()),
+        _ => Err("It is damaged or of an unusual kind.".into()),
+    }
+}
+
+/// All text of a PDF, Word, Excel, PowerPoint or e-book file, with a heading for each of its parts.
+pub fn text_of(path: &Path) -> Result<String, String> {
+    if path.metadata().is_ok_and(|about| about.len() > LONGEST_PDF) {
+        return Err("It is too big.".into());
+    }
+    let bytes = fs::read(path).map_err(|error| format!("It could not be opened: {error}"))?;
+    let name = path.to_string_lossy();
+    if crate::office::is_office(&name) {
+        return Ok(crate::office::as_text(&name, &crate::office::read(&name, &bytes)?));
+    }
+    let pages = pages(&bytes)?;
+    if pages.iter().all(|page| page.trim().is_empty()) {
+        return Err("It is a scan or a picture, with no text.".into());
+    }
+    Ok(pages.iter().enumerate().map(|(at, page)| format!("# Page {}\n\n{}\n\n", at + 1, page.trim())).collect())
+}
+
+/// The passages of a Word, Excel, PowerPoint or e-book file. Its place is the number of its paragraph, sheet, slide or chapter.
+fn office(name: &str, bytes: &[u8]) -> Result<Passages, String> {
+    let parts = catch_unwind(AssertUnwindSafe(|| crate::office::read(name, bytes))).unwrap_or_else(|_| Err("It is damaged or of an unusual kind.".into()))?;
+    if parts.iter().any(|part| holds_secret(&part.text)) {
+        return Err("It seems to hold a key or password, so it was left out.".into());
+    }
+    if crate::office::unit(name) == "paragraph" {
+        return Ok(parts.iter().flat_map(|part| split(&part.text)).collect());
+    }
+    Ok(parts.iter().enumerate().flat_map(|(at, part)| {
+        split(&part.text).into_iter().map(move |(_, text)| (at + 1, if part.title.is_empty() { text } else { format!("{}\n{text}", part.title) }))
+    }).collect())
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let wide = |of: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|pair| of(*pair)).collect();
         String::from_utf16_lossy(&units)
@@ -415,7 +464,11 @@ fn find_in(db: &Connection, model: &Model, question: &str, most: usize) -> rusql
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        let unit = if name.to_lowercase().ends_with(".pdf") { "page" } else { "line" };
+        let unit = match () {
+            () if name.to_lowercase().ends_with(".pdf") => "page",
+            () if crate::office::is_office(&name) => crate::office::unit(&name),
+            () => "line",
+        };
         out.push_str(&format!("[{}] {name}, {unit} {place}\n{text}\n\n", at + 1));
     }
     let about = summary(db)?;

@@ -285,6 +285,7 @@ pub fn readable(title: String, detail: String) -> (String, String) {
     let plain = match () {
         () if ours && said.contains(DOCUMENTS) && !title.contains("ToolSearch") => "Search the documents",
         () if ours && said.contains(vriksh_core::earlier::EARLIER) && !title.contains("ToolSearch") => "Read earlier messages of this chat",
+        () if ours && said.contains(vriksh_core::old_chats::OLD) && !title.contains("ToolSearch") => "Look into the other chats of this project",
         () if ours && said.contains(CODE) && !title.contains("ToolSearch") => "Look at the code map",
         () if ours && said.contains(everywhere::RECALL) && !title.contains("ToolSearch") => "Look into the memory of all projects",
         () => {
@@ -342,6 +343,7 @@ pub fn tools(programs: &Programs) -> Vec<Extra> {
                 and page or line. Use it before opening long documents. It runs on this PC and uses no limits.",
             takes: &[("question", "What to look for, in plain words. Use the words the documents would use.")],
             kind: Kind::Project,
+            only_if: None,
             run: Box::new(documents),
         },
         Extra {
@@ -354,6 +356,7 @@ pub fn tools(programs: &Programs) -> Vec<Extra> {
                 ("question", "Or a question, such as: what saves the chats?"),
             ],
             kind: Kind::Project,
+            only_if: None,
             run: Box::new(code),
         },
     ]

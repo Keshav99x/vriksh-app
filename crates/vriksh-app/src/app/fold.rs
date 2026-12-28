@@ -23,8 +23,8 @@ pub(super) fn line(ui: &mut Ui, label: &str, words: &[(&str, Color32)], open: bo
     plate(ui, &r, true, false);
     let middle = r.rect.center().y;
     let turned = look::moved(ui.ctx(), r.id.with("arrow"), open, 0.18);
-    ui.painter().extend(Icon::Right.shapes(pos2(r.rect.left() + 12.0, middle), DIM, turned));
-    ui.painter().galley(pos2(r.rect.left() + WORDS, middle - words.size().y / 2.0), words, TEXT);
+    ui.painter().extend(Icon::Right.shapes(pos2(r.rect.left() + 12.0, middle), dim(), turned));
+    ui.painter().galley(pos2(r.rect.left() + WORDS, middle - words.size().y / 2.0), words, ink());
     r
 }
 
@@ -51,9 +51,9 @@ pub(super) fn section(ui: &mut Ui, run: &[Shown], at: usize, working: bool, acts
             Some(step) => {
                 let (title, about) = steps::parts(step);
                 let about = if about.is_empty() { title } else { &about };
-                line(ui, "Running commands", &[("Running commands", TEXT), (&failed, AMBER), (about, DIM)], open, true)
+                line(ui, "Running commands", &[("Running commands", ink()), (&failed, amber()), (about, dim())], open, true)
             }
-            None => line(ui, &[&said, &failed].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", "), &[(&said, DIM), (&failed, AMBER)], open, true),
+            None => line(ui, &[&said, &failed].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", "), &[(&said, dim()), (&failed, amber())], open, true),
         };
         if r.clicked() {
             acts.push(Act::Open(at, true));
@@ -71,16 +71,16 @@ pub(super) fn section(ui: &mut Ui, run: &[Shown], at: usize, working: bool, acts
 fn step(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) {
     let (title, about) = steps::parts(shown);
     let mark = match shown.status {
-        Some(ToolStatus::Running) => ("running", TEXT),
-        Some(ToolStatus::Failed) => ("failed", AMBER),
-        _ => ("", DIM),
+        Some(ToolStatus::Running) => ("running", ink()),
+        Some(ToolStatus::Failed) => ("failed", amber()),
+        _ => ("", dim()),
     };
     ui.horizontal(|ui| {
         ui.add_space(WORDS - 12.0);
         // The words of a command say enough.
         let title = if title == "Run a command" && !about.is_empty() { "" } else { title };
         let label = [title, &about].join(" ");
-        if line(ui, label.trim(), &[mark, (title, DIM), (&about, DIM)], shown.open, true).clicked() {
+        if line(ui, label.trim(), &[mark, (title, dim()), (&about, dim())], shown.open, true).clicked() {
             acts.push(Act::Open(at, false));
         }
     });
@@ -93,36 +93,73 @@ fn step(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) {
     }
 }
 
-/// What the next agent gets of the chat: closed one line with its size, and open the whole text.
-pub(super) fn hands_over(ui: &mut Ui, tab: &Tab) {
+/// What the next agent gets of the chat: closed one line with its size, and open the whole text, which can be changed.
+pub(super) fn hands_over(ui: &mut Ui, tab: &mut Tab, acts: &mut Vec<Act>) {
     let id = ui.scope_id().with(("hands over", tab.chat.id));
     let open_id = id.with("open");
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     // Its parts are read from files, so it is made again only when the chat goes on, another agent is chosen or it is opened.
-    let state = (tab.messages.len(), tab.chat.account.clone(), ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false));
-    let known = ui.data(|d| d.get_temp::<((usize, String, bool), std::sync::Arc<str>)>(id)).filter(|known| known.0 == state);
+    let state = (tab.messages.len(), tab.chat.account.clone(), open, tab.goes_on.is_some());
+    type Known = ((usize, String, bool, bool), std::sync::Arc<str>);
+    let known = ui.data(|d| d.get_temp::<Known>(id)).filter(|known| known.0 == state);
     let text = known.map_or_else(|| {
+        let handed = tab.handed.take();
         let text: std::sync::Arc<str> = tab.hands_over().into();
-        ui.data_mut(|d| d.insert_temp(id, (state.clone(), text.clone())));
+        tab.handed = handed;
+        ui.data_mut(|d| d.insert_temp::<Known>(id, (state, text.clone())));
         text
     }, |known| known.1);
     if text.is_empty() {
         return;
     }
-    let open = state.2;
-    let tokens = (text.len() * 2 / 7).max(1);
-    let size = if tokens < 1000 { format!("{}", tokens.div_ceil(100) * 100) } else { format!("{},{}00", tokens / 1000, tokens % 1000 / 100) };
-    let words = format!("Hands over about {size} tokens");
-    if hint(line(ui, &words, &[(&words, DIM)], open, false), "What the new agent gets with your next message. Click to read all of it.").clicked() {
+    let size = about_tokens(tab.handed.as_deref().unwrap_or(&text).len() as u64 * 2 / 7);
+    let own = tab.goes_on.is_some();
+    let words = match (own, tab.handed.is_some()) {
+        (_, true) => format!("Hands over your version, about {size} tokens"),
+        (true, _) => format!("Goes on with its own chat and gets what is new, about {size} tokens"),
+        _ => format!("Hands over about {size} tokens"),
+    };
+    if hint(line(ui, &words, &[(&words, dim())], open, false), "What the new agent gets with your next message. Click to read or change it.").clicked() {
         ui.data_mut(|d| d.insert_temp(open_id, !open));
     }
-    if open {
-        Frame::new().fill(look::card()).corner_radius(look::CARD_CORNER).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.add(Label::new(RichText::new("Goes along with your next message. Parts of context.md and of older messages that fit it are added then.").small().color(DIM)).wrap());
-            ui.add(Label::new(RichText::new(&*text).color(DIM)).wrap());
-        });
+    if !open {
+        return;
     }
+    Frame::new().fill(look::card()).corner_radius(look::CARD_CORNER).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 8.0;
+        if let Some(earlier) = &tab.earlier {
+            ui.label(RichText::new(two_ways(tab.agent_name(), earlier)).small().color(dim()));
+            if let Some(on) = settings::pick(ui, own, &[(true, "Go on with its own chat"), (false, "Begin a new one")]) {
+                acts.push(Act::GoOn(on));
+            }
+        }
+        let about = if tab.handed.is_some() { "Goes exactly like this with your next message, once. The chat itself stays as it is." } else { "Goes along with your next message. Parts of context.md and of older messages that fit it are added then. You can change it here for this one time." };
+        ui.label(RichText::new(about).small().color(dim()));
+        let mut words = tab.handed.clone().unwrap_or_else(|| text.to_string());
+        let field = egui::TextEdit::multiline(&mut words).frame(Frame::NONE).margin(Margin::ZERO).text_color(dim()).desired_width(f32::INFINITY);
+        if ui.add(field).changed() {
+            tab.handed = Some(words).filter(|words| **words != *text);
+        }
+        if tab.handed.is_some() && ui.button("Take my changes back").clicked() {
+            tab.handed = None;
+        }
+    });
+}
+
+fn about_tokens(tokens: u64) -> String {
+    match tokens.max(1) {
+        few @ ..1000 => format!("{}", few.div_ceil(100) * 100),
+        more => format!("{},{}00", more / 1000, more % 1000 / 100),
+    }
+}
+
+/// Why it goes on with its own chat or not. Both numbers are what is read for the first time, without the files.
+fn two_ways(name: String, earlier: &crate::tab::own::Earlier) -> String {
+    let Some(going_on) = earlier.going_on else {
+        return format!("{name} was here before, but it does not say how large its own chat is. Going on may cost more than a new one, which is about {} tokens.", about_tokens(earlier.fresh));
+    };
+    format!("{name} was here before. Going on with its own chat reads about {} tokens again. A new one begins with about {}, the changed files included.", about_tokens(going_on), about_tokens(earlier.fresh))
 }
 
 fn reason(why: &str) -> &'static str {
@@ -142,10 +179,10 @@ pub(super) fn saved(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let words = shown.text.clone();
-        if line(ui, &words, &[(&words, DIM)], shown.open, false).clicked() {
+        if line(ui, &words, &[(&words, dim())], shown.open, false).clicked() {
             acts.push(Act::Open(at, false));
         }
-        let undo = ui.add(controls::quiet(RichText::new("Undo").color(DIM).underline()));
+        let undo = ui.add(controls::quiet(RichText::new("Undo").color(dim()).underline()));
         let about = if shown.page.is_some() { "Takes this out of project.md and context.md again. What came later stays." } else { "Takes this out of the memory of all projects. project.md stays as it is." };
         if hint(undo, about).clicked() {
             acts.push(Act::UndoSaved(at));
@@ -177,12 +214,12 @@ pub(super) fn saved(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) 
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
         if !reason(why).is_empty() {
-            ui.label(RichText::new(reason(why)).color(DIM));
+            ui.label(RichText::new(reason(why)).color(dim()));
         }
         for (title, gone, added) in groups {
             ui.add_space(4.0);
-            ui.label(RichText::new(title).small().color(DIM));
-            for (lines, sign, colour) in [(gone, "\u{2212}", DIM), (added, "+", TEXT)] {
+            ui.label(RichText::new(title).small().color(dim()));
+            for (lines, sign, colour) in [(gone, "\u{2212}", dim()), (added, "+", ink())] {
                 for text in lines {
                     let text = vriksh_core::memory::readable(text).trim_start_matches("- ").trim_start_matches("### ").trim_start_matches("## ").replace("**", "");
                     ui.add(Label::new(RichText::new(format!("{sign} {text}")).color(colour)).wrap());

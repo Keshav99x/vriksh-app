@@ -216,6 +216,18 @@ impl VrikshApp {
         }
     }
 
+    /// Whether an agent of this chat waits for a yes about the browser or a download.
+    pub(super) fn waits_for_yes(&self, chat: i64) -> bool {
+        self.browsing.waiting.iter().any(|wish| wish.chat == chat) && !self.browsing.getting() || self.browsing.asks(chat)
+    }
+
+    /// Nobody sees the picture of the browser now, so it is not sent.
+    pub(super) fn look_away(&mut self) {
+        if let (Some(browser), Some((chat, _))) = (&self.browsing.running, self.browsing.watched.take()) {
+            browser.watch(chat, false);
+        }
+    }
+
     fn answer_waiting(&mut self, why: &str) {
         self.browsing.card_shown = false;
         for wish in std::mem::take(&mut self.browsing.waiting) {
@@ -446,7 +458,7 @@ impl Browsing {
     /// The line about the browser in the chat, while the panel is closed.
     pub(super) fn line(&self, ui: &mut Ui, chat: i64, acts: &mut Vec<Act>) {
         let Some(page) = self.pages.get(&chat).filter(|p| !p.url().is_empty()) else { return };
-        let r = ui.add(controls::quiet(RichText::new(format!("Browser: {}", first_line(&page.place(), 60))).color(DIM)));
+        let r = ui.add(controls::quiet(RichText::new(format!("Browser: {}", first_line(&page.place(), 60))).color(dim())));
         if hint(r, "Shows the browser beside this chat").clicked() {
             acts.push(Act::ShowSide(true));
         }
@@ -466,8 +478,8 @@ impl Browsing {
         page.paint(ui, top, corner, true);
         let line = Rect::from_min_max(egui::pos2(rect.left() + 10., top.bottom()), egui::pos2(rect.right() - 10., rect.bottom()));
         let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(line).layout(Layout::left_to_right(Align::Center)));
-        controls::cut(&mut foot, RichText::new(page.place()).small().color(DIM));
-        let edge = if r.hovered() || r.has_focus() { Stroke::new(1.5, Color32::from_white_alpha(120)) } else { look::edge() };
+        controls::cut(&mut foot, RichText::new(page.place()).small().color(dim()));
+        let edge = if r.hovered() || r.has_focus() { Stroke::new(1.5, look::veil(120)) } else { look::edge() };
         ui.painter().rect_stroke(rect, corner, edge, egui::StrokeKind::Inside);
         if hint(r, "The browser of this chat. Click to see it large and to take over.").clicked() {
             acts.push(Act::ShowBrowser(true));
@@ -518,9 +530,9 @@ impl Browsing {
             let site = site(page.url()).unwrap_or_else(|| "No page yet".into());
             ui.label(RichText::new(site).strong());
             let (words, colour) = if taken {
-                ("You have the browser. The agent waits and sees nothing until you give it back.", look::AMBER)
+                ("You have the browser. The agent waits and sees nothing until you give it back.", look::amber())
             } else {
-                ("You are watching. Take over to click and type yourself.", DIM)
+                ("You are watching. Take over to click and type yourself.", dim())
             };
             controls::cut(ui, RichText::new(words).color(colour));
         });
@@ -548,7 +560,7 @@ impl Browsing {
         let r = ui.interact(rect, ui.scope_id().with("page"), if taken { Sense::click_and_drag() } else { Sense::hover() });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "The page"));
         page.paint(ui, rect, 0, false);
-        ui.painter().rect_stroke(rect, 0, if taken { Stroke::new(2., look::AMBER) } else { look::edge() }, egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(rect, 0, if taken { Stroke::new(2., look::amber()) } else { look::edge() }, egui::StrokeKind::Outside);
         if taken {
             self.pass_on(ui, &r, rect, rect.width() / points.x, acts);
         }
@@ -658,18 +670,18 @@ impl Page {
                     let chosen = at == self.seen;
                     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, chosen, format!("Tab {}: {name}", at + 1)));
                     let fill = if chosen { 34 } else if r.hovered() || r.has_focus() { 22 } else { 9 };
-                    ui.painter().rect_filled(rect, look::CORNER, Color32::from_white_alpha(fill));
+                    ui.painter().rect_filled(rect, look::CORNER, look::veil(fill));
                     let mut inner = rect.shrink2(vec2(10., 0.));
                     // Where the agent works, if the user looks at something else.
                     if at == self.active && self.active != self.seen {
-                        ui.painter().circle_filled(egui::pos2(inner.left() + 3., rect.center().y), 3., look::AMBER);
+                        ui.painter().circle_filled(egui::pos2(inner.left() + 3., rect.center().y), 3., look::amber());
                         inner.min.x += 12.;
                     }
                     if taken {
                         inner.max.x -= height - 14.;
                     }
                     let mut words = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-                    let colour = if chosen { TEXT } else { DIM };
+                    let colour = if chosen { ink() } else { dim() };
                     words.add(Label::new(RichText::new(&name).color(colour)).selectable(false).truncate());
                     let about = if at == self.active && self.active != self.seen { format!("{name}\n{}\nThe agent is working in this tab", tab.url) } else { format!("{name}\n{}", tab.url) };
                     if chosen && ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(ui.scope_id().with("shown tab"), (usize::MAX, false)), (at, taken))) != (at, taken) {
@@ -691,7 +703,7 @@ impl Page {
 
     fn paint(&self, ui: &Ui, rect: Rect, corner: u8, fill: bool) {
         if fill || self.picture.is_none() {
-            ui.painter().rect_filled(rect, corner, Color32::from_gray(28));
+            ui.painter().rect_filled(rect, corner, look::still());
         }
         if let Some(picture) = &self.picture {
             egui::Image::new(picture).corner_radius(corner).paint_at(ui, rect);

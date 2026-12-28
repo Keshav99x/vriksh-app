@@ -90,6 +90,10 @@ impl Tab {
 
     /// The model that uses the least, for quick questions. If none is known to be light, the chosen one stays.
     fn take_lightest(&mut self, store: &Store) {
+        if self.busy && !self.may_try_again() {
+            // It answers already, and a change could end it.
+            return;
+        }
         const LIGHT: [&str; 7] = ["haiku", "nano", "mini", "luna", "flash", "lite", "sol"];
         let is = |m: &Model, word: &str| [&m.id, &m.name].iter().any(|name| name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|part| part == word));
         let light = LIGHT.iter().find_map(|word| self.models.iter().find(|m| m.id != "default" && is(m, word)));
@@ -99,7 +103,10 @@ impl Tab {
         if self.model().is_some_and(|m| m.efforts.iter().any(|effort| effort == "low")) {
             self.chat.effort = Some("low".into());
         }
+        let ran = self.connected();
         self.changed(store);
+        // Some choices need a new start. A question that waits goes with it, see `event`.
+        self.again |= ran && !self.connected();
     }
 
     /// The next new chat with this agent begins with the same model and effort.

@@ -75,8 +75,8 @@ pub(super) fn draw(glide: &Option<Glide>, ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("glide")).order(egui::Order::Tooltip).fixed_pos(all.min).fade_in(false).show(ctx, |ui| {
         ui.allocate_exact_size(all.size(), Sense::click_and_drag());
         let painter = ui.painter();
-        painter.circle(on.from, 13., Color32::from_white_alpha(14), Stroke::new(1., Color32::from_white_alpha(60)));
-        painter.circle_filled(on.from, 2., Color32::from_white_alpha(90));
+        painter.circle(on.from, 13., look::veil(14), Stroke::new(1., look::veil(60)));
+        painter.circle_filled(on.from, 2., look::veil(90));
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
             pointer(painter, at);
             ctx.set_cursor_icon(egui::CursorIcon::None);

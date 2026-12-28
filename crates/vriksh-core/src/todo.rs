@@ -18,6 +18,7 @@ pub fn tool() -> Extra {
         description: "Shows the user your to-do list. Send all points each time.",
         takes: &[("points", "One in each line: \"[x] \" before a done one, \"[>] \" before the one in progress, \"[ ] \" before the others")],
         kind: Kind::List,
+        only_if: None,
         run: Box::new(|_, said| {
             if read(said["points"].as_str().unwrap_or_default()).is_empty() { Err("No points were found.".into()) } else { Ok("Shown.".into()) }
         }),

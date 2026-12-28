@@ -210,6 +210,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS memory_saves (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, changes TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS page_saves (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, saved TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS failed_steps (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS added_messages (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS drafts (chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE, saved TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS waiting_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL REFERENCES chats (id) ON DELETE CASCADE, saved TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS step_outputs (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, text TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS about_me_lines (id INTEGER PRIMARY KEY, chat INTEGER NOT NULL, line TEXT NOT NULL UNIQUE, answered INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS waiting_notes (id INTEGER PRIMARY KEY, project TEXT NOT NULL, entry TEXT NOT NULL);
@@ -229,6 +232,8 @@ impl Store {
         }
         projects::prepare(&change, make_projects)?;
         crate::usage::prepare(&change)?;
+        crate::own_chats::prepare(&change)?;
+        crate::points::prepare(&change)?;
         change.pragma_update(None, "user_version", VERSION)?;
         change.commit()?;
         let store = Self { db, accounts: Accounts::default() };
@@ -513,6 +518,50 @@ impl Store {
         rows.collect()
     }
 
+    /// A message that the agent read in the middle of its work, so it belongs to the request before it.
+    pub fn set_added(&self, message: i64) -> Result<()> {
+        self.db.execute("INSERT OR IGNORE INTO added_messages VALUES (?1)", [message]).map(drop)
+    }
+
+    pub fn added(&self, chat: i64) -> Result<Vec<i64>> {
+        let mut query = self.db.prepare("SELECT message FROM added_messages WHERE message IN (SELECT id FROM messages WHERE chat = ?1)")?;
+        let rows = query.query_map([chat], |row| row.get(0))?;
+        rows.collect()
+    }
+
+    /// What is typed in this chat but not sent.
+    pub fn draft(&self, chat: i64) -> Result<Option<String>> {
+        self.db.query_row("SELECT saved FROM drafts WHERE chat = ?1", [chat], |row| row.get(0)).optional()
+    }
+
+    pub fn set_draft(&self, chat: i64, draft: Option<&str>) -> Result<()> {
+        match draft {
+            Some(draft) => self.db.execute("INSERT OR REPLACE INTO drafts VALUES (?1, ?2)", params![chat, draft]),
+            None => self.db.execute("DELETE FROM drafts WHERE chat = ?1", [chat]),
+        }
+        .map(drop)
+    }
+
+    /// Messages that wait until the agent has finished, in their order.
+    pub fn waiting(&self, chat: i64) -> Result<Vec<(i64, String)>> {
+        let mut query = self.db.prepare("SELECT id, saved FROM waiting_messages WHERE chat = ?1 ORDER BY id")?;
+        let all = query.query_map([chat], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        all.collect()
+    }
+
+    pub fn add_waiting(&self, chat: i64, message: &str) -> Result<i64> {
+        self.db.execute("INSERT INTO waiting_messages (chat, saved) VALUES (?1, ?2)", params![chat, message])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn set_waiting(&self, id: i64, message: &str) -> Result<()> {
+        self.db.execute("UPDATE waiting_messages SET saved = ?2 WHERE id = ?1", params![id, message]).map(drop)
+    }
+
+    pub fn drop_waiting(&self, id: i64) -> Result<()> {
+        self.db.execute("DELETE FROM waiting_messages WHERE id = ?1", [id]).map(drop)
+    }
+
     /// The end of what a command said, for an agent that looks it up later. The caller has hidden what is secret.
     pub fn set_output(&self, message: i64, text: &str) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO step_outputs VALUES (?1, ?2)", params![message, text]).map(drop)
@@ -569,10 +618,14 @@ impl Store {
     }
 
     /// Deletes the chat and all its messages. Stop its agent first.
-    /// Removes a chat in which nothing was ever said. The database itself is asked, so a chat whose messages
+    /// Removes a chat in which nothing was ever said and nothing is typed, also not beside it. The database itself is asked, so a chat whose messages
     /// could not be shown is never taken for an empty one.
     pub fn delete_if_empty(&self, id: i64) -> Result<bool> {
-        let gone = self.db.execute("DELETE FROM chats WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM messages WHERE chat = ?1)", [id])?;
+        let gone = self.db.execute(
+            "DELETE FROM chats WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM messages WHERE chat = ?1)
+             AND NOT EXISTS (SELECT 1 FROM drafts WHERE chat = ?1 OR chat IN (SELECT chat FROM side_chats WHERE main = ?1))",
+            [id],
+        )?;
         if gone > 0 {
             self.db.execute(ITS_SIDE_CHATS, [id])?;
         }

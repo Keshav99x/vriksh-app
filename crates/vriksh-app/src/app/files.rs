@@ -16,7 +16,7 @@ pub(super) enum Wish {
 }
 
 fn link(ui: &mut Ui, words: &str, label: &str, about: &str) -> bool {
-    let r = ui.add(controls::quiet(RichText::new(words).color(DIM).underline()));
+    let r = ui.add(controls::quiet(RichText::new(words).color(dim()).underline()));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     hint(r, about).clicked()
 }
@@ -26,7 +26,7 @@ pub(super) fn show(ui: &mut Ui, files: &Files, at: usize, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let (words, count) = (files.words(), files.count());
-        if fold::line(ui, &words, &[(&words, DIM), (&count, DIM)], files.open, false).clicked() {
+        if fold::line(ui, &words, &[(&words, dim()), (&count, dim())], files.open, false).clicked() {
             wish = Some(Wish::Open);
         }
         if files.changes.shared {
@@ -50,7 +50,7 @@ pub(super) fn show(ui: &mut Ui, files: &Files, at: usize, acts: &mut Vec<Act>) {
             let more = if more > 0 { format!("{more} more files are not listed here. ") } else { String::new() };
             let shared = if files.changes.shared { "Another chat worked in this folder at the same time, so some of these may be from there. That is why you can only undo single files. " } else { "" };
             let about = format!("{more}{shared}What you changed yourself while the agent worked is in the list too. Files that Git ignores and folders such as node_modules are not. Undo does not take back Git commits.");
-            Frame::new().inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 8 }).show(ui, |ui| ui.add(Label::new(RichText::new(about).small().color(DIM)).wrap()));
+            Frame::new().inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 8 }).show(ui, |ui| ui.add(Label::new(RichText::new(about).small().color(dim())).wrap()));
         });
     }
     acts.extend(wish.map(|wish| Act::Files(at, wish)));
@@ -67,7 +67,7 @@ fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
                 wish = Some(does);
             }
         } else {
-            hint(ui.add(controls::quiet(RichText::new("No copy").color(DIM))), "The file is large, holds keys, or was changed before Vriksh could read it. It cannot be undone here.");
+            hint(ui.add(controls::quiet(RichText::new("No copy").color(dim()))), "The file is large, holds keys, or was changed before Vriksh could read it. It cannot be undone here.");
         }
         let kind = match () {
             () if change.undone => "undone",
@@ -76,7 +76,7 @@ fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
             () => "",
         };
         let counted = change.lines.map_or(String::new(), |(added, removed)| count(added, removed));
-        if fold::line(ui, &change.path, &[(&change.path, if change.undone { DIM } else { TEXT }), (kind, DIM), (&counted, DIM)], lines.is_some(), true).clicked() {
+        if fold::line(ui, &change.path, &[(&change.path, if change.undone { dim() } else { ink() }), (kind, dim()), (&counted, dim())], lines.is_some(), true).clicked() {
             wish = Some(Wish::Look(change.id));
         }
     });
@@ -85,10 +85,10 @@ fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
             Ok((lines, more)) => {
                 for line in lines {
                     let (sign, colour, fill) = match line.sign {
-                        Sign::Gap => ("\u{2026}", DIM, Color32::TRANSPARENT),
-                        Sign::Same => (" ", DIM, Color32::TRANSPARENT),
-                        Sign::Added => ("+", TEXT, Color32::from_white_alpha(26)),
-                        Sign::Removed => ("\u{2212}", DIM, Color32::from_black_alpha(70)),
+                        Sign::Gap => ("\u{2026}", dim(), Color32::TRANSPARENT),
+                        Sign::Same => (" ", dim(), Color32::TRANSPARENT),
+                        Sign::Added => ("+", ink(), look::veil(26)),
+                        Sign::Removed => ("\u{2212}", dim(), look::sunken(70)),
                     };
                     Frame::new().fill(fill).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -96,10 +96,10 @@ fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
                     });
                 }
                 if *more > 0 {
-                    ui.label(RichText::new(format!("{more} more lines")).small().color(DIM));
+                    ui.label(RichText::new(format!("{more} more lines")).small().color(dim()));
                 }
             }
-            Err(why) => _ = ui.add(Label::new(RichText::new(why).color(DIM)).wrap()),
+            Err(why) => _ = ui.add(Label::new(RichText::new(why).color(dim())).wrap()),
         });
     }
     wish
@@ -174,7 +174,7 @@ impl VrikshApp {
         });
         settings::group(ui, "Copies", "", |ui| {
             let size = snapshots.size().unwrap_or(0) as f64 / f64::from(1 << 20);
-            ui.add(Label::new(RichText::new(if size < 1.0 { "They take less than 1 MB on this PC.".to_owned() } else { format!("They take {size:.0} MB on this PC.") }).color(DIM)).wrap());
+            ui.add(Label::new(RichText::new(if size < 1.0 { "They take less than 1 MB on this PC.".to_owned() } else { format!("They take {size:.0} MB on this PC.") }).color(dim())).wrap());
             let r = ui.add_enabled(self.working() == 0, Button::new("Delete all copies"));
             if r.on_disabled_hover_text("Wait until no agent is working.").clicked() {
                 self.modal = Some(Modal::ClearCopies);

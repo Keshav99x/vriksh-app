@@ -54,7 +54,7 @@ impl Updates {
     }
 
     fn offer(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let quiet = |ui: &mut Ui, text: String| _ = ui.label(RichText::new(text).color(DIM));
+        let quiet = |ui: &mut Ui, text: String| _ = ui.label(RichText::new(text).color(dim()));
         match &self.state {
             State::Found(release) => {
                 quiet(ui, format!("Vriksh {} is out.", release.version));
@@ -77,13 +77,13 @@ impl Updates {
             State::Unknown | State::Looking | State::Newest => {}
         }
         if let Some(problem) = &self.problem {
-            ui.add(Label::new(RichText::new(problem).color(AMBER)).wrap());
+            ui.add(Label::new(RichText::new(problem).color(amber())).wrap());
         }
     }
 
     /// The same in the settings, with the switch.
     pub(super) fn part(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let quiet = |ui: &mut Ui, text: &str| _ = ui.add(Label::new(RichText::new(text).color(DIM)).wrap());
+        let quiet = |ui: &mut Ui, text: &str| _ = ui.add(Label::new(RichText::new(text).color(dim())).wrap());
         match &self.state {
             State::Unknown if self.problem.is_none() => quiet(ui, "Vriksh has not looked for a newer version yet."),
             State::Looking => quiet(ui, "Looking for a newer version\u{2026}"),

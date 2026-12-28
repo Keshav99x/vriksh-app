@@ -5,6 +5,60 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.30.0 - 2026-12-28
+
+### Added
+- **Word, Excel, PowerPoint, e-books and photos of iPhones** can be added to a message. The agent gets the text, or a picture that it can open. Large files can be searched
+  by meaning. A process of its own reads each file, so a damaged one cannot take the window down.
+- **Formulas, diagrams and pictures in replies.** Formulas are drawn where they stand, and Mermaid diagrams can be switched to their text. A picture of your project is
+  shown. A picture from the internet says where it is and loads only when you click. **Copy** still gives the original text.
+- **Dictation without an NVIDIA card.** Settings > Dictation gets it after one click, about 70 MB, and it runs on your processor. You choose between **Quick** and **Exact**, and see
+  how long your last text took. With an NVIDIA card it goes on as it was set up.
+- **Words while you speak,** above the message box. When you are done, the text goes into the message as before. You can also choose your language.
+- **A light window.** Settings > Look has **Dark**, **Light** and **Like Windows**. Dark looks as it did.
+- **Size and letters.** Everything from 80 to 160 percent, also with Ctrl and + or -, and other fonts for text and code. Both are kept.
+- **Save a chat as a file,** with a right click on it: a page for any browser, which can also be printed, or Markdown.
+
+### Fixed
+- **Dictation said "No speech detected"** after every recording, also with an NVIDIA card. Whisper understood the words and did not hand them over.
+
+## 0.29.0 - 2026-12-28
+
+### Added
+- **An agent that comes back goes on with its own chat,** and gets only what came since: the messages, the changed files and the new rules. It does so only when that costs
+  fewer tokens than a new start. A click on the line about the handover shows both costs, and there you can choose the other way.
+- **Change the handover before it goes.** Open the line, write in it, and see the size as you type. Your version is used once, and the chat itself stays as it is.
+- **Agents can look into the other chats of the project** when something from before is needed. They never see chats of other projects, side chats, or a chat that you deleted.
+- **Decisions and open points,** with a right click on a chat: what you decided, what you turned down and what is still open. A click on a line goes to the message that it
+  came from. A line that stands in no message is not kept, and each line can be removed. It comes from the notes that agents write anyway, so it uses no more tokens.
+
+## 0.28.0 - 2026-12-28
+
+### Added
+- **Close the window and the agents work on.** Vriksh asks once. It is then an icon beside the clock that says how many chats work. A click opens the window
+  again, and a right click lets you quit. With no agent at work, closing ends Vriksh as before.
+- **Notices of Windows** when a chat that you are not looking at is done, could not finish or has a question. A click opens that chat. They say only which agent
+  it is. The words of the chat are in them only if you turn that on.
+- **The PC stays awake while an agent works,** and only then. The screen may turn off. A chat that waits for your answer lets the PC sleep.
+- **Settings > Background** has a choice for each of these.
+
+### Changed
+- **A second start opens the window that is there,** in place of a second one on the same chats. A start in the middle of an update waits until that is done.
+
+## 0.27.0 - 2026-12-28
+
+### Added
+- **Write while an agent works.** Enter puts your message in line above the message box, and it is sent when the agent is done. **Send now**, or Ctrl+Enter,
+  gives it to Claude Code and Codex at once: they read it before their next step and go on. Each waiting message can be changed or taken out. After a stop, an
+  error or a limit the messages stay there on hold until you send them. The side chat can do the same.
+- **What you typed is still there after a restart,** also after a crash: the message box with its pictures, a message you were changing, messages that wait,
+  and the side chat. A new chat in which you only typed is kept too, under your first words.
+- **One message that cannot be drawn** is shown as plain words. The rest of the chat and the window go on.
+
+### Fixed
+- The side chat sometimes never answered its first question, when it was asked before Claude Code had told its models.
+- Claude Code answers the first message sooner. It waited for every connection of its plugins, up to half a minute when one could not be reached.
+
 ## 0.26.0 - 2026-12-27
 
 ### Added

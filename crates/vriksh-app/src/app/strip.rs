@@ -59,7 +59,7 @@ impl VrikshApp {
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
         let status = self.sign(ui, &painter, pos2(rect.left() + 19., rect.center().y), tab);
         let left = rect.left() + 38.;
-        let colour = if active || near { TEXT } else { DIM };
+        let colour = if active || near { ink() } else { dim() };
         // The name has the place of the cross while that is not there.
         let end = if active || near || r.has_focus() { cross.left() - 4. } else { rect.right() - 10. };
         let mut job = egui::text::LayoutJob::simple_singleline(first_line(&tab.chat.title, 80), egui::TextStyle::Button.resolve(ui.style()), colour);
@@ -72,6 +72,14 @@ impl VrikshApp {
             close |= icon_with(ui, r.id.with("close"), cross, Icon::Close, "Close tab", true).clicked();
         }
         context_menu(&r, |ui| {
+            if Row::new(points::NAME).show(ui).clicked() {
+                self.acts.push(Act::Points(id));
+                ui.close();
+            }
+            if Row::new(export::NAME).show(ui).clicked() {
+                self.acts.push(Act::Export(id));
+                ui.close();
+            }
             if Row::new("Close chat").show(ui).clicked() {
                 close = true;
                 ui.close();
@@ -96,7 +104,7 @@ impl VrikshApp {
         if types {
             self.typed = now;
         }
-        let in_front = self.settings.is_some() || self.modal.is_some() || self.adding.is_some() || self.renaming.is_some() || Popup::is_any_open(ctx);
+        let in_front = self.settings.is_some() || self.modal.is_some() || self.points.is_some() || self.adding.is_some() || self.renaming.is_some() || Popup::is_any_open(ctx);
         if !self.layout.tab_key() || self.tabs.len() < 2 || in_front || !self.voice.idle() || now - self.typed < TYPING {
             return;
         }

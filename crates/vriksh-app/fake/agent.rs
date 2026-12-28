@@ -14,10 +14,21 @@ fn say(value: Value) {
     println!("{value}");
 }
 
+/// Claude Code tells when it reads a message.
+fn repeat(message: &Value) {
+    if message["uuid"].is_string() {
+        say(json!({ "type": "user", "uuid": message["uuid"], "isReplay": true, "message": message["message"] }));
+    }
+}
+
+fn write(name: &str, text: &str) {
+    say(json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": name } } }));
+    say(json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } } }));
+}
+
 fn finish(text: &str) {
     say(json!({ "type": "system", "subtype": "init", "session_id": "s" }));
-    say(json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": "m" } } }));
-    say(json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } } }));
+    write("m", text);
     say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": text }));
 }
 
@@ -25,7 +36,7 @@ fn finish(text: &str) {
 fn call(config: &str, tool: &str, arguments: Value) -> String {
     let config: Value = serde_json::from_str(config).unwrap();
     let server = &config["mcpServers"]["vriksh"];
-    let token = server["headers"]["Authorization"].as_str().unwrap().replace("${VRIKSH_LINK}", &std::env::var("VRIKSH_LINK").unwrap());
+    let token = server["headers"]["Authorization"].as_str().unwrap();
     let host = server["url"].as_str().unwrap().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }).to_string();
     let mut stream = TcpStream::connect(host).unwrap();
@@ -99,12 +110,18 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "auth") {
         return auth(&args[2]);
     }
-    let config = args.iter().find_map(|a| a.strip_prefix("--mcp-config=")).map(str::to_owned);
+    let mut config = None;
     let model = args.iter().find_map(|a| a.strip_prefix("--model=")).unwrap_or("usual").to_owned();
     let mode = args.iter().position(|a| a == "--permission-mode").map(|at| args[at + 1].clone()).unwrap_or_default();
     let mut current = model;
-    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-        let message: Value = serde_json::from_str(&line).unwrap();
+    let (sender, lines) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let _ = sender.send(serde_json::from_str(&line).unwrap());
+        }
+    });
+    let mut later = std::collections::VecDeque::new();
+    while let Some(message) = later.pop_front().or_else(|| lines.recv().ok()) {
         let id = message["request_id"].clone();
         let request = &message["request"];
         match message["type"].as_str().unwrap_or_default() {
@@ -112,12 +129,24 @@ fn main() {
                 if let Some(model) = request["model"].as_str() {
                     current = model.to_owned();
                 }
-                let models = json!([{ "value": "default", "displayName": "Default" }, { "value": "small", "displayName": "Small One" }]);
+                if request["subtype"] == "mcp_set_servers" {
+                    config = Some(json!({ "mcpServers": request["servers"] }).to_string());
+                }
+                // A test can make it name a light model, which takes a moment.
+                let light = request["subtype"] == "initialize" && std::fs::exists("light.txt").unwrap_or(false);
+                if light {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                let mut models = json!([{ "value": "default", "displayName": "Default" }, { "value": "small", "displayName": "Small One" }]);
+                if light {
+                    models.as_array_mut().unwrap().push(json!({ "value": "haiku", "displayName": "Haiku 5.5", "supportedEffortLevels": ["low", "high"] }));
+                }
                 let response = if request["subtype"] == "initialize" { json!({ "models": models }) } else { json!({}) };
                 say(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } }));
             }
             "user" => {
                 let said = message["message"]["content"].as_str().unwrap_or_default();
+                repeat(&message);
                 // A test can keep what it was really given.
                 if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("given.txt") {
                     write!(file, "{said}\n----\n").unwrap();
@@ -157,6 +186,15 @@ fn main() {
                         say(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "l", "content": "" }] } }));
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "plant --all" } }] } }));
                         while std::fs::remove_file("go.txt").is_err() {
+                            // A message that comes meanwhile is read at once.
+                            match lines.try_recv() {
+                                Ok(more) if more["uuid"].is_string() => {
+                                    repeat(&more);
+                                    write(more["uuid"].as_str().unwrap(), &format!("Also: {}", more["message"]["content"].as_str().unwrap()));
+                                }
+                                Ok(more) => later.push_back(more),
+                                Err(_) => {}
+                            }
                             std::thread::sleep(Duration::from_millis(20));
                         }
                         say(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "planted" }] } }));
@@ -164,6 +202,13 @@ fn main() {
                         finish("All seeds are in the ground.");
                     }
                     (Some(("say", rest)), _) => finish(rest),
+                    // Reads nothing until the test lets it go on.
+                    _ if task == "write a poem" => {
+                        while std::fs::remove_file("go.txt").is_err() {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        finish("A poem.");
+                    }
                     _ if task == "args" => finish(&args.join("\n")),
                     (_, None) if task == "wait" => {
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "sleep" } }] } }));
@@ -171,7 +216,7 @@ fn main() {
                     }
                     (_, None) if task == "write" => say(json!({ "type": "control_request", "request_id": "ask", "request": {
                         "subtype": "can_use_tool", "tool_name": "Write", "input": { "file_path": "a.txt", "content": "x" } } })),
-                    (_, None) if task == "limit" => {
+                    _ if task == "limit" => {
                         say(json!({ "type": "assistant", "error": "rate_limit", "message": { "content": [] } }));
                         say(json!({ "type": "result", "subtype": "success", "is_error": true, "result": "All used up." }));
                     }

@@ -9,7 +9,7 @@ impl VrikshApp {
         self.mark_search();
         self.mark_tools();
         // These lead to a chat.
-        if matches!(act, Act::New | Act::NewIn(_) | Act::Show(_) | Act::Reopen(_) | Act::ShowBrowser(true) | Act::ShowAccounts) && self.settings.is_some() {
+        if matches!(act, Act::New | Act::NewIn(_) | Act::Show(_) | Act::Reopen(_) | Act::GoTo(..) | Act::ShowBrowser(true) | Act::ShowAccounts) && self.settings.is_some() {
             self.close_settings();
         }
         match act {
@@ -57,6 +57,17 @@ impl VrikshApp {
                     self.open_tab(chat).keep(saved);
                 }
                 self.connect();
+            }
+            Act::Points(chat) => self.open_points(chat),
+            Act::Export(chat) => self.ask_where_to_save(chat),
+            Act::GoTo(chat, message) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.chat.id == chat) {
+                    if tab.messages.iter().any(|m| m.id == Some(message)) {
+                        tab.look_at = Some((message, None));
+                    } else {
+                        tab.problem = Some("This message is too far back to be shown here.".into());
+                    }
+                }
             }
             Act::CloseTab(id) => {
                 if self.tabs.iter().any(|t| t.chat.id == id && t.busy) {
@@ -125,18 +136,33 @@ impl VrikshApp {
                 Ok(()) => self.programs.short_style = on,
                 Err(error) => self.tell_problem(format!("This choice could not be saved: {error}")),
             },
-            Act::Restart if self.working() > 0 || self.unsent() => self.modal = Some(Modal::Restart),
+            Act::GoOn(on) => {
+                if let Some(tab) = self.tabs.get_mut(active).filter(|t| !t.busy) {
+                    tab.disconnect();
+                    tab.go_on(&self.store, on);
+                }
+                self.connect();
+            }
+            Act::Quit if self.working() > 0 => self.modal = Some(Modal::Quit),
+            Act::Quit => self.quit(ctx),
+            Act::Restart if self.working() > 0 || self.unsaved() => self.modal = Some(Modal::Restart),
             Act::Restart => {
                 self.restart = true;
                 self.quit(ctx);
             }
             Act::Hide(SAME, who) => self.same_hidden = Some(who),
-            Act::Send | Act::SendEdit => {
-                let changed = matches!(act, Act::SendEdit);
+            // It goes out as soon as its files are read.
+            Act::Send if self.tabs.get(active).is_some_and(|tab| !tab.reading.is_empty()) => self.tabs[active].sends_then = true,
+            Act::Send | Act::SendEdit | Act::Waiting(_, Do::Send) => {
+                let what = match act {
+                    Act::SendEdit => What::Edit,
+                    Act::Waiting(id, _) => What::Waiting(id),
+                    _ => What::Draft,
+                };
                 if self.same_folder().is_some() {
-                    self.modal = Some(Modal::SameFolder(changed));
+                    self.modal = Some(Modal::SameFolder(what));
                 } else {
-                    self.send_with_rules(changed);
+                    self.send_with_rules(what);
                 }
             }
             Act::Account(id) => self.switch_agent(active, &id, false),
@@ -149,12 +175,12 @@ impl VrikshApp {
             Act::NewSide => self.new_side(),
             Act::Files(at, wish) => self.files_wish(at, wish),
             Act::Quote(picked, beside) => self.quote(picked, beside),
-            act => self.act_in(act, false),
+            act => self.act_in(act, false, ctx),
         }
     }
 
     /// What a click does in the chat on screen, or in its side chat.
-    pub(super) fn act_in(&mut self, act: Act, beside: bool) {
+    pub(super) fn act_in(&mut self, act: Act, beside: bool, ctx: &egui::Context) {
         let shown = self.tabs.get(self.active).map(|t| t.chat.id).unwrap_or_default();
         let Some(tab) = (if beside { self.sides.get_mut(&shown) } else { self.tabs.get_mut(self.active) }) else { return };
         match act {
@@ -183,11 +209,23 @@ impl VrikshApp {
                 self.added.runner.stop(tab.chat.id);
                 tab.stop(&self.store);
             }
+            Act::Wait(at_once) => tab.wait(&self.store, at_once),
+            Act::Waiting(id, what) => match what {
+                Do::Now => tab.add(id),
+                Do::Next => tab.wait_again(id),
+                Do::Change => {
+                    tab.change_waiting(&self.store, id);
+                    self.beside.focus = Some(tab.chat.id);
+                }
+                Do::Drop => _ = tab.drop_waiting(&self.store, id),
+                // Above, because another chat may be working in the folder.
+                Do::Send => {}
+            },
             Act::Again => tab.try_again(&self.store, &self.programs, &self.tell),
             Act::Attach => {
 
                 for path in rfd::FileDialog::new().set_title("Add photos and files").pick_files().unwrap_or_default() {
-                    add_file(tab, &self.programs, &path);
+                    add_file(tab, &self.programs, &path, ctx);
                 }
             }
             Act::DropImage(at) => {

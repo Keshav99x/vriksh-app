@@ -57,7 +57,7 @@ pub(super) struct Beside {
     /// Chats whose page of the browser the user has seen. The panel opens by itself only for the first one.
     seen_pages: HashSet<i64>,
     /// The next frame puts the cursor into this message box.
-    focus: Option<i64>,
+    pub(super) focus: Option<i64>,
     /// The side chat in whose message box the cursor is.
     writes: Option<i64>,
 }
@@ -160,10 +160,15 @@ impl VrikshApp {
 
     pub(super) fn new_side(&mut self) {
         let Some(main) = self.main() else { return };
+        let unsent = self.sides.get_mut(&main).map(|side| side.take_unsent(&self.store));
         self.end_side(main);
         self.beside.seen_pages.insert(main);
         if let Err(error) = self.open_side(main, None) {
             self.tell_problem(format!("The side chat could not be saved: {error}"));
+        }
+        // The old one cannot be opened again, so what waits there comes along.
+        if let Some((side, (text, images, quote))) = self.sides.get_mut(&main).zip(unsent) {
+            (side.draft, side.images, side.quote) = (text, images, quote);
         }
         self.focus_side();
     }
@@ -206,12 +211,16 @@ impl VrikshApp {
     }
 
     /// Asks the side chat, which learns first how the main chat stands.
-    fn ask_side(&mut self, changed: bool) {
+    fn ask_side(&mut self, what: What) {
         let Some(main) = self.main() else { return };
-        if self.side_tab(main).is_none() {
-            return;
+        if self.side_tab(main).is_some() {
+            self.ask_side_of(main, what);
         }
-        let (Some(tab), Some(side)) = (self.tabs.get(self.active), self.sides.get_mut(&main)) else { return };
+    }
+
+    pub(super) fn ask_side_of(&mut self, main: i64, what: What) {
+        let tab = self.tabs.iter().find(|t| t.chat.id == main);
+        let (Some(tab), Some(side)) = (tab, self.sides.get_mut(&main)) else { return };
         if side.busy {
             return;
         }
@@ -220,17 +229,19 @@ impl VrikshApp {
             side.save(&self.store);
         }
         side.project = tab.project.clone();
-        side.selected = side.quote.as_ref().filter(|_| !changed).map(|quote| tab.about_quote(quote)).unwrap_or_default();
+        side.selected = side.quote.as_ref().filter(|_| what == What::Draft).map(|quote| tab.about_quote(quote)).unwrap_or_default();
         if let Some(beside) = &mut side.side {
             beside.look(tab);
         }
-        if changed {
-            side.send_edit(&self.store, &self.programs, &self.tell);
-        } else {
-            if side.draft.trim().is_empty() && side.quote.is_some() {
-                side.draft = "What is this?".into();
+        match what {
+            What::Edit => side.send_edit(&self.store, &self.programs, &self.tell),
+            What::Waiting(id) => _ = side.send_waiting(&self.store, &self.programs, &self.tell, id),
+            What::Draft => {
+                if side.draft.trim().is_empty() && side.quote.is_some() {
+                    side.draft = "What is this?".into();
+                }
+                side.send(&self.store, &self.programs, &self.tell);
             }
-            side.send(&self.store, &self.programs, &self.tell);
         }
     }
 
@@ -238,7 +249,7 @@ impl VrikshApp {
     pub(super) fn ask_beside(&mut self, question: &str) {
         let Some(side) = self.main().and_then(|main| self.side_tab(main)) else { return };
         let typed = std::mem::replace(&mut side.draft, question.to_owned());
-        self.ask_side(false);
+        self.ask_side(What::Draft);
         if let Some(side) = self.main().and_then(|main| self.sides.get_mut(&main)).filter(|side| side.busy) {
             side.draft = typed;
         }
@@ -247,11 +258,12 @@ impl VrikshApp {
     /// A click in the side chat.
     pub(super) fn act_beside(&mut self, act: Act, ctx: &egui::Context) {
         match act {
-            Act::Send => self.ask_side(false),
-            Act::SendEdit => self.ask_side(true),
+            Act::Send => self.ask_side(What::Draft),
+            Act::SendEdit => self.ask_side(What::Edit),
+            Act::Waiting(id, Do::Send) => self.ask_side(What::Waiting(id)),
             Act::Account(id) => self.switch_agent(self.active, &id, true),
-            Act::Model(_) | Act::Effort(_) | Act::Stop | Act::Again | Act::Attach | Act::DropImage(_) | Act::Answer(..) | Act::SignIn
-            | Act::CancelSignIn | Act::Hide(..) | Act::Edit(_) | Act::CancelEdit | Act::Open(..) | Act::UsualSandbox | Act::Unquote => self.act_in(act, true),
+            Act::Model(_) | Act::Effort(_) | Act::Stop | Act::Again | Act::Wait(_) | Act::Waiting(..) | Act::Attach | Act::DropImage(_) | Act::Answer(..) | Act::SignIn
+            | Act::CancelSignIn | Act::Hide(..) | Act::Edit(_) | Act::CancelEdit | Act::Open(..) | Act::UsualSandbox | Act::Unquote => self.act_in(act, true, ctx),
             act => self.act(act, ctx),
         }
     }
@@ -292,7 +304,7 @@ impl VrikshApp {
         self.beside.side_over = Rect::NOTHING;
         let Some(main) = self.main() else { return };
         let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0., Color32::from_white_alpha(5));
+        ui.painter().rect_filled(area, 0., look::veil(5));
         let large = self.browsing.big == Some(main);
         let page = self.browsing.pages.contains_key(&main);
         let head = Rect::from_min_size(area.min + vec2(8., 4.), vec2(area.width() - 14., HEIGHT + 4.));
@@ -303,7 +315,7 @@ impl VrikshApp {
                 continue;
             }
             let chosen = large == browser;
-            let text = RichText::new(words).color(if chosen { TEXT } else { DIM });
+            let text = RichText::new(words).color(if chosen { ink() } else { dim() });
             // With nothing to switch to, it is only a title.
             if !page {
                 row.add_space(controls::PAD);
@@ -371,7 +383,7 @@ impl VrikshApp {
                     if !low {
                         ui.scope(|ui| {
                             ui.set_max_width((over.width() - 40.).min(300.));
-                            ui.add(Label::new(RichText::new(about).small().color(DIM)).wrap());
+                            ui.add(Label::new(RichText::new(about).small().color(dim())).wrap());
                         });
                         ui.add_space(8.);
                     }
@@ -391,12 +403,12 @@ impl VrikshApp {
         let mut dock = ui.new_child(egui::UiBuilder::new().id_salt(("side dock", id)).max_rect(rect));
         dock.spacing_mut().item_spacing.y = 5.;
         ScrollArea::vertical().id_salt("side alerts").max_height((area.height() * 0.55).max(100.)).overlay(&mut dock, |ui| {
-            notices(ui, side, Color32::from_gray(37), self.codex_sandbox == Some(false), None, &mut acts);
+            notices(ui, side, look::raised(), self.codex_sandbox == Some(false), None, &mut acts);
             for ask in &mut side.asks {
-                asking(ui, ask, Color32::from_gray(37), &mut acts);
+                asking(ui, ask, look::raised(), &mut acts);
             }
         });
-        composer::compose(&mut dock, side, &mut acts, &self.limits, &self.accounts, &mut self.voice, false);
+        composer::compose(&mut dock, side, &mut acts, &self.limits, &self.accounts, &mut self.voice);
         let writes = ui.memory(|m| m.has_focus(composer::draft_id(id)));
         // Its agent starts when the user begins to write, so that the answer comes sooner.
         if writes && self.beside.writes != Some(main) {
@@ -417,7 +429,7 @@ impl VrikshApp {
             ctx.memory_mut(|m| m.request_focus(composer::draft_id(chat)));
         }
         let settled = ctx.with_plugin(|selected: &mut Selected| selected.0.take()).flatten();
-        let Some(main) = self.main().filter(|_| self.settings.is_none() && self.modal.is_none()) else {
+        let Some(main) = self.main().filter(|_| self.settings.is_none() && self.modal.is_none() && self.points.is_none()) else {
             (self.beside.offer, self.beside.press) = (None, None);
             return;
         };

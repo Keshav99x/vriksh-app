@@ -112,7 +112,7 @@ impl VrikshApp {
             caption(ui, "Agents work in this folder.");
         }
         if let Some(problem) = &draft.problem {
-            inside(ui, |ui| ui.add(Label::new(RichText::new(problem).small().color(AMBER)).wrap()));
+            inside(ui, |ui| ui.add(Label::new(RichText::new(problem).small().color(amber())).wrap()));
         }
         ui.add_space(6.0);
         let mut close = false;
@@ -140,7 +140,7 @@ impl VrikshApp {
         }
         self.folder_list(ui);
         if let Some(problem) = self.draft.as_ref().and_then(|d| d.problem.as_ref()) {
-            inside(ui, |ui| ui.add(Label::new(RichText::new(problem).small().color(AMBER)).wrap()));
+            inside(ui, |ui| ui.add(Label::new(RichText::new(problem).small().color(amber())).wrap()));
         }
         ui.separator();
         if Row::new(if project.pinned { "Unpin project" } else { "Pin project" }).icon(Icon::Pin).fill().show(ui).clicked() {
