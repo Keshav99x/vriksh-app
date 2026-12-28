@@ -22,6 +22,21 @@ pub fn take(reply: &mut String) -> Option<String> {
     Some(name)
 }
 
+/// A light model may write only `<what it is about>`, as all of its first words. That is a name too, and no tag of HTML.
+pub fn take_odd(reply: &mut String) -> Option<String> {
+    let whole = reply.trim_start();
+    let (line, rest) = whole.split_once('\n').unwrap_or((whole, ""));
+    let name = line.trim_end().strip_prefix('<')?.strip_suffix('>')?;
+    let words = name.split([' ', '-']).filter(|word| !word.is_empty()).count();
+    let plain = name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-')) && name.chars().any(char::is_alphabetic);
+    if !plain || !(2..=4).contains(&words) || name.chars().count() > LONGEST || rest.contains(&format!("</{name}")) {
+        return None;
+    }
+    let name = name.trim().replace('-', " ");
+    *reply = rest.trim_start().to_owned();
+    Some(name)
+}
+
 /// Whether the reply is only the beginning of a name so far, so there is nothing to show yet.
 pub fn arriving(reply: &str) -> bool {
     let reply = reply.trim();
@@ -43,6 +58,21 @@ mod tests {
         assert_eq!(later, "Write <chat-name>x</chat-name> first.");
         let mut long = format!("<chat-name>{}</chat-name>", "w\u{f6}rd ".repeat(20));
         assert!(take(&mut long).unwrap().chars().count() <= LONGEST + 1);
+    }
+
+    /// GPT-5.6-Luna wrote `<roses files>` as a message of its own.
+    #[test]
+    fn a_name_in_the_wrong_form_is_taken_too() {
+        for (said, name, rest) in [("<roses files>", "roses files", ""), ("<file-creation>\n\nDone.", "file creation", "Done.")] {
+            let mut reply = said.to_owned();
+            assert_eq!(take_odd(&mut reply).as_deref(), Some(name));
+            assert_eq!(reply, rest);
+        }
+        for whole in ["<div>", "<b>Hi</b>", "<my-tag>\nx\n</my-tag>", "<a href=\"x y\">", "Hi <roses files>", "<roses files> is it", "<one two three four five>", ""] {
+            let mut reply = whole.to_owned();
+            assert_eq!(take_odd(&mut reply), None, "{whole}");
+            assert_eq!(reply, whole);
+        }
     }
 
     #[test]

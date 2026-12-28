@@ -185,7 +185,7 @@ fn visible(reply: &str) -> String {
         }
     }
     let line = shown.rfind('\n').map_or(0, |at| at + 1);
-    if shown.len() - line > 3 && memory::TAG.starts_with(shown[line..].trim_end()) {
+    if shown.len() - line > 3 && [memory::TAG, memory::COMMENT].iter().any(|mark| mark.starts_with(shown[line..].trim_end())) {
         shown.truncate(line);
     }
     shown
@@ -1455,6 +1455,13 @@ impl Tab {
         self.plan_folded |= self.plan.iter().all(|point| point.status == Some(ToolStatus::Done));
         let mut notes = None;
         let mut broken = false;
+        // No name came in the right form. The first words may still be one.
+        let first = (self.turn_from.min(self.messages.len())..self.messages.len()).find(|at| self.messages[*at].role == Role::Agent).filter(|_| self.naming);
+        if let Some(name) = first.and_then(|at| naming::take_odd(&mut self.messages[at].text)) {
+            self.naming = false;
+            self.chat.title = name;
+            self.save(store);
+        }
         for at in self.turn_from.min(self.messages.len())..self.messages.len() {
             let shown = &mut self.messages[at];
             if shown.status == Some(ToolStatus::Running) {

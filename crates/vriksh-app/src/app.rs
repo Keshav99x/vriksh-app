@@ -1117,7 +1117,8 @@ impl VrikshApp {
         dock.spacing_mut().item_spacing.y = 5.;
         if tab.started() {
             let mut shadow = rect;
-            shadow.max.y = area.bottom();
+            // The line around a column stays whole.
+            shadow.max.y = area.bottom() - if column.is_some() { 2. } else { 0. };
             shadow.min.y += 20.;
             dock.painter().rect_filled(shadow, 0., look::dock());
         }

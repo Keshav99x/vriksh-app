@@ -456,6 +456,20 @@ impl Store {
         .map(drop)
     }
 
+    /// Of the notes from a copy those go to the project that are true of it. See [`Entry::part`].
+    pub fn part_notes(&self, from: &str, project: &str, taken: &[String], left: &[String]) -> Result<()> {
+        let change = self.db.unchecked_transaction()?;
+        for (id, entry) in self.notes(from)? {
+            self.drop_notes(id)?;
+            let (now, later) = entry.part(taken, left);
+            self.add_notes(project, &now)?;
+            if let Some(later) = later {
+                self.add_notes(from, &later)?;
+            }
+        }
+        change.commit()
+    }
+
     /// The chats that do one job together: which job, and the place among them.
     pub fn jobs(&self) -> Result<HashMap<i64, (i64, i64)>> {
         let mut query = self.db.prepare("SELECT chat, job, place FROM job_chats")?;

@@ -32,12 +32,12 @@ fn ended(outcome: Outcome) -> Event {
 fn hidden_notes_never_show_while_they_arrive() {
     let folder = tempfile::tempdir().unwrap();
     let (store, mut tab) = chat(folder.path());
-    for (id, start) in ["```vriksh-no", "```combi", "```combiagent-notes\n{", "<vri", "<vriksh-notes>\n{\"why"].into_iter().enumerate() {
+    for (id, start) in ["```vriksh-no", "```combi", "```combiagent-notes\n{", "<vri", "<vriksh-notes>\n{\"why", "<!-- vri", "<!-- vriksh-notes\n{\"why"].into_iter().enumerate() {
         tab.apply(&store, text(&id.to_string(), &format!("Fine.\n{start}")));
         assert_eq!(tab.messages[id].visible().trim(), "Fine.", "{start}");
     }
     tab.apply(&store, text("code", "Look:\n```cpp\nint x;"));
-    assert!(tab.messages[5].visible().contains("int x;"));
+    assert!(tab.messages[7].visible().contains("int x;"));
 }
 
 #[test]
@@ -58,6 +58,18 @@ fn a_reply_streams_is_saved_and_updates_project_md() {
     let again = Tab::open(&store, store.chat(tab.chat.id).unwrap().unwrap());
     assert_eq!(again.chat.title, "Make a button");
     assert_eq!(again.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Make a button", "All done.", "Saved to context.md"]);
+}
+
+/// GPT-5.6-Luna wrote its notes as a comment, and the user saw them.
+#[test]
+fn notes_in_a_comment_are_hidden_and_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let (store, mut tab) = chat(folder.path());
+    tab.sent(&store, "Make the roses pink".into());
+    tab.apply(&store, text("m2", "Done.\n\n<!-- vriksh-notes\n{\"why\":\"decision\",\"decisions\":[\"Roses are pink\"]}\n-->"));
+    tab.apply(&store, ended(Outcome::Finished));
+    assert_eq!(tab.messages[1].text, "Done.");
+    assert!(std::fs::read_to_string(folder.path().join("project.md")).unwrap().contains("Roses are pink"));
 }
 
 #[test]

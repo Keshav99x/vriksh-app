@@ -5,6 +5,13 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.32.1 - 2026-12-28
+
+### Fixed
+- Codex with a light model could show its notes for Vriksh, or the name of the chat, as part of its reply. Both are hidden and used now, also in the forms that it wrote them in.
+- When you take only some files of an agent that worked in a copy, `project.md` and `context.md` no longer say what it did in the others. That waits until you take them.
+- The line around a column stays whole at the bottom.
+
 ## 0.32.0 - 2026-12-28
 
 ### Added

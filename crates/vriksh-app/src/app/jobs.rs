@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use vriksh_core::copies::{self, Copy, Kind, Offer, Stands};
+use vriksh_core::snapshots::State;
 use vriksh_core::store::held_notes;
 
 /// So many agents fit side by side, and use the limits of the user at the same time.
@@ -442,6 +443,7 @@ impl VrikshApp {
         }
         let snapshots = self.snapshots.clone();
         let mut project = None;
+        let mut taken_from: Vec<(usize, Vec<Offer>)> = Vec::new();
         for (at, files) in chosen {
             let tab = &mut self.tabs[at];
             let (Some(copy), Some(snapshots)) = (tab.copy.clone(), &snapshots) else {
@@ -458,6 +460,8 @@ impl VrikshApp {
                 tab.note(&self.store, String::new());
                 let Some(message) = tab.messages.last().and_then(|m| m.id) else { continue };
                 let (changes, wrong) = snapshots.take(tab.chat.id, message, &to, &files);
+                let came = changes.iter().flat_map(|changes| &changes.all).filter_map(|c| compare.of(tab.chat.id).find(|o| (o.folder, &o.path) == (folder, &c.path)));
+                taken_from.push((at, came.cloned().collect()));
                 let taken = changes.as_ref().map_or(0, |changes| changes.all.len());
                 problems.extend(wrong);
                 let last = tab.messages.len() - 1;
@@ -469,13 +473,24 @@ impl VrikshApp {
                 tab.save_message(&self.store, last);
                 if let Some(changes) = changes {
                     tab.told_files(vriksh_core::snapshots::Told::Changes(changes));
-                    // Now that it is true of the project, its memory may have it too.
-                    let moved = self.store.move_notes(&held_notes(tab.chat.id), Some(&tab.chat.project));
-                    tab.keep(moved);
-                    tab.write_waiting(&self.store);
                     project = Some(tab.chat.project.clone());
                 }
             }
+        }
+        // What is true of the project now, its memory may have too. What is about other files waits for them.
+        let all: Vec<Offer> = taken_from.iter().flat_map(|(_, files)| files.clone()).collect();
+        let mut agents: Vec<usize> = taken_from.iter().filter(|(_, files)| !files.is_empty()).map(|(at, _)| *at).collect();
+        agents.dedup();
+        for at in agents {
+            let chat = self.tabs[at].chat.id;
+            // Two agents may have made the same file.
+            let there = |o: &Offer| o.stands == Stands::There || all.iter().any(|a| (a.folder, &a.path, a.made) == (o.folder, &o.path, o.made) && a.made != State::Seen);
+            let (taken, left): (Vec<&Offer>, Vec<&Offer>) = compare.of(chat).partition(|o| there(o) || taken_from.iter().any(|(from, files)| *from == at && files.contains(o)));
+            let paths = |offers: Vec<&Offer>| offers.into_iter().map(|o| o.path.clone()).collect::<Vec<_>>();
+            let moved = self.store.part_notes(&held_notes(chat), &self.tabs[at].chat.project, &paths(taken), &paths(left));
+            let tab = &mut self.tabs[at];
+            tab.keep(moved);
+            tab.write_waiting(&self.store);
         }
         if let Some(compare) = self.jobs.all.get_mut(&job).and_then(|job| job.compare.as_mut()) {
             compare.problems = problems;

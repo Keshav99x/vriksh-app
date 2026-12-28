@@ -223,6 +223,34 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Of what an agent did in a copy only some files were `taken`. Parts it: what is true of the project, and what waits because
+    /// it is about a file that was `left`. What the user decided is true in any case.
+    pub fn part(mut self, taken: &[String], left: &[String]) -> (Self, Option<Self>) {
+        if left.is_empty() {
+            return (self, None);
+        }
+        let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
+        let names: Vec<String> = left.iter().map(|path| path.to_lowercase())
+            // The name alone is enough, unless a file that was taken has the same.
+            .chain(left.iter().map(|path| last(path)).filter(|name| !taken.iter().any(|path| last(path) == *name))).collect();
+        let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+        let about_left = |line: &str| {
+            let line = line.replace('\\', "/").to_lowercase();
+            names.iter().any(|name| line.match_indices(name.as_str()).any(|(at, _)| !part(line[..at].chars().next_back()) && !part(line[at + name.len()..].chars().next())))
+        };
+        let mut rest = Self { notes: Notes { why: self.notes.why.clone(), ..Notes::default() }, ..self.clone() };
+        let (from, to) = (&mut self.notes, &mut rest.notes);
+        for (from, to) in [(&mut from.changes, &mut to.changes), (&mut from.worked, &mut to.worked), (&mut from.how, &mut to.how), (&mut from.chat.done, &mut to.chat.done)] {
+            (*to, *from) = std::mem::take(from).into_iter().partition(|line| about_left(line));
+        }
+        (to.facts, from.facts) = std::mem::take(&mut from.facts).into_iter().partition(|(name, value)| about_left(name) || about_left(value));
+        if !from.state.is_empty() {
+            to.state = std::mem::replace(&mut from.state, format!("The agent worked in a copy. Of its files the user took only: {}", taken.join(", ")));
+        }
+        let waits = rest.notes != Notes { why: rest.notes.why.clone(), ..Notes::default() };
+        (self, waits.then_some(rest))
+    }
+
     pub fn write(&self, project: &Path) -> Result<Saved, Trouble> {
         let Self { when, agent, asked, outcome, notes, chat, title } = self;
         record(project, &Task { when, agent, asked, outcome, chat: *chat, title }, notes)
@@ -780,15 +808,21 @@ pub const FENCES: [&str; 2] = ["```vriksh-notes", "```combiagent-notes"];
 /// Some models write a tag in place of the backticks that they were asked for.
 pub const TAG: &str = "<vriksh-notes>";
 const TAG_END: &str = "</vriksh-notes>";
+/// Or a comment of HTML.
+pub const COMMENT: &str = "<!-- vriksh-notes";
+const COMMENT_END: &str = "-->";
 
-/// Where the notes begin, and where their text does. A tag counts only as a block of its own, because a reply can also be about it.
+/// Where the notes begin, and where their text does. A tag or a comment counts only as a block of its own, because a reply can also be about it.
 fn notes_at(reply: &str) -> Option<(usize, usize)> {
     let fence = FENCES.iter().filter_map(|fence| reply.rfind(fence).map(|at| (at, at + fence.len()))).max();
-    let own = |at: &usize| {
-        let after = reply[at + TAG.len()..].trim_start();
-        (*at == 0 || reply[..*at].ends_with('\n')) && (after.is_empty() || after.starts_with(['{', '`']))
+    let own = |mark: &'static str| {
+        let block = |(at, _): &(usize, &str)| {
+            let after = reply[at + mark.len()..].trim_start();
+            (*at == 0 || reply[..*at].ends_with('\n')) && (after.is_empty() || after.starts_with(['{', '`']))
+        };
+        reply.rmatch_indices(mark).find(block).map(|(at, _)| (at, at + mark.len()))
     };
-    let tag = reply.rmatch_indices(TAG).map(|(at, _)| at).find(own).map(|at| (at, at + TAG.len()));
+    let tag = own(TAG).max(own(COMMENT));
     // Backticks inside of the tag belong to it.
     match (fence, tag) {
         (Some(fence), Some(tag)) if fence.0 > tag.0 && reply[tag.1..fence.0].trim().is_empty() => Some((tag.0, fence.1)),
@@ -833,13 +867,17 @@ pub fn split_notes(reply: &str) -> (String, Option<Notes>) {
     let Some((start, from)) = notes_at(reply) else { return (reply.to_owned(), None) };
     let shown = reply[..start].trim_end().to_owned();
     let body = &reply[from..];
-    let close = if reply[start..].starts_with(TAG) { TAG_END } else { "```" };
+    let close = match &reply[start..] {
+        block if block.starts_with(TAG) => TAG_END,
+        block if block.starts_with(COMMENT) => COMMENT_END,
+        _ => "```",
+    };
     // While the reply is still arriving, the block has no end yet: hide it, and save nothing.
     let Some(end) = body.rfind(close) else { return (shown, None) };
     let after = body[end + close.len()..].trim();
     let shown = if after.is_empty() { shown } else { format!("{shown}\n\n{after}") };
     let json = body[..end].trim();
-    let json = if close == TAG_END { json.trim_start_matches("```json").trim_matches('`').trim() } else { json };
+    let json = if close != "```" { json.trim_start_matches("```json").trim_matches('`').trim() } else { json };
     let Ok(value) = serde_json::from_str::<Value>(json) else { return (shown, None) };
     let list_in = |value: &Value, key: &str| -> Vec<String> {
         let items = value[key].as_array().into_iter().flatten();

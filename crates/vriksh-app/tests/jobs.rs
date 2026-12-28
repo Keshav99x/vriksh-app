@@ -150,7 +150,9 @@ fn two_agents_work_in_copies_and_the_user_takes_files_of_both() {
     assert_eq!([now("roses.txt"), now("new.txt"), now("oaks.txt"), now("notes.txt"), now("beds/weeds.txt")], [Some("blue".into()), Some("one".into()), Some("mine".into()), Some("first\nsecond".into()), None]);
     // What both noted is true of the project now.
     let page = now("project.md").unwrap() + &now("context.md").unwrap_or_default();
-    assert!(page.contains("new.txt=one") && page.contains("roses.txt=blue"), "{page}");
+    assert!(page.contains("new.txt=one was put") && page.contains("roses.txt=blue was put"), "{page}");
+    // What is about a file that was left waits for it.
+    assert!(!["oaks.txt=old was put", "roses.txt=pink was put", "notes.txt=first was put"].iter().any(|left| page.contains(left)), "{page}");
     shot(&mut h, "taken");
 
     // The conflict can be taken too, when the user says so, and every file can be undone in the chat it came from.
@@ -159,6 +161,7 @@ fn two_agents_work_in_copies_and_the_user_takes_files_of_both() {
     click(&mut h, "Take 1 file");
     wait(&mut h, "the file", |a| a.tabs[0].messages.iter().filter(|m| m.text.contains("in the project now")).count() == 2);
     assert_eq!(now("oaks.txt").unwrap(), "old");
+    assert!(now("context.md").unwrap().contains("oaks.txt=old was put"));
     click(&mut h, "Back to the agents");
     let a = app(&mut h);
     for tab in &mut a.tabs {

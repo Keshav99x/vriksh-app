@@ -619,6 +619,7 @@ become JPEG. `heic-decoder` was chosen because it reads all kinds that were trie
 - **Taking files** uses the same store as the undo of a turn: the change is written down as undone and then done, so there is one way to write and one way back. A file that differs from the start of
   the copies in the project too is a conflict. It is told, and "All from" leaves it out.
 - **Notes** wait in the database under the name of the copy. They go to `project.md` when files of that agent were taken, and are dropped with the job.
+  Lines that name a file that was left wait until it is taken too. What the user decided goes in any case.
 - **No chains:** the rule for asking another agent stays as it was. Each chat has one open question at most, and the one that is asked cannot ask on.
 - **The browser** has tabs for each chat. A lock lets only one agent of a job act in it at a time.
 

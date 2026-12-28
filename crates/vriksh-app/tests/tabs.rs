@@ -155,6 +155,13 @@ fn ctrl_tab_goes_round_but_not_while_typing_or_when_it_is_off() {
 
 #[test]
 fn the_first_answer_names_the_chat() {
+    // A light model may write the name in a form of its own.
+    for name in ["<chat-name>Export button</chat-name>", "<Export button>"] {
+        names_the_chat(name);
+    }
+}
+
+fn names_the_chat(name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let mut h = open(dir.path(), [1180.0, 780.0]);
     let send = |h: &mut Window, text: &str| {
@@ -173,8 +180,7 @@ fn the_first_answer_names_the_chat() {
         h.run_steps(3);
     };
     // The stand-in repeats these words, so its answer begins with the name.
-    let long = "say <chat-name>Export button</chat-name>\n\nThe button on the export page does nothing.";
-    send(&mut h, long);
+    send(&mut h, &format!("say {name}\n\nThe button on the export page does nothing."));
     let a = app(&mut h);
     assert_eq!(a.tabs[0].chat.title, "Export button");
     let reply = a.tabs[0].messages.last().unwrap().text.clone();

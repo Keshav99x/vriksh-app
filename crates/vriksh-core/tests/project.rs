@@ -1,5 +1,5 @@
 use vriksh_core::agent::AgentKind;
-use vriksh_core::memory::{record, split_notes, undo, Notes, Recipe, Task};
+use vriksh_core::memory::{record, split_notes, undo, Entry, Notes, Recipe, Task};
 use vriksh_core::store::{Chat, Role, Store};
 use vriksh_core::{images, memory};
 use std::fs;
@@ -526,7 +526,7 @@ fn a_helper_gets_the_rules_and_nothing_else() {
 fn notes_in_a_tag_are_hidden_and_kept_too() {
     let json = "{\"why\": \"\", \"changes\": [\"Added a.txt\"]}";
     for block in [format!("<vriksh-notes>\n{json}\n</vriksh-notes>"), format!("<vriksh-notes>{json}</vriksh-notes>"), format!("<vriksh-notes>\n```json\n{json}\n```\n</vriksh-notes>"),
-        format!("<vriksh-notes>\n```vriksh-notes\n{json}\n```\n</vriksh-notes>")] {
+        format!("<vriksh-notes>\n```vriksh-notes\n{json}\n```\n</vriksh-notes>"), format!("<!-- vriksh-notes\n{json}\n-->"), format!("<!-- vriksh-notes {json} -->")] {
         let (shown, notes) = split_notes(&format!("Done.\n\n{block}\n"));
         assert_eq!((shown.as_str(), notes.expect(&block).changes), ("Done.", vec!["Added a.txt".to_owned()]), "{block}");
     }
@@ -534,8 +534,31 @@ fn notes_in_a_tag_are_hidden_and_kept_too() {
     assert_eq!(split_notes(broken), ("Done.".to_owned(), None));
     assert!(vriksh_core::memory::broken_notes(broken));
     // A reply about the tag stays whole.
-    for about in ["Look for `<vriksh-notes>` in memory.rs, then go on.", "Tags:\n<vriksh-notes> is one of them.\nDone."] {
+    for about in ["Look for `<vriksh-notes>` in memory.rs, then go on.", "Tags:\n<vriksh-notes> is one of them.\nDone.", "Use `<!-- vriksh-notes` for it.", "So:\n<!-- vriksh-notes: see memory.rs -->\nDone."] {
         assert_eq!(split_notes(about), (about.to_owned(), None));
         assert!(!vriksh_core::memory::broken_notes(about));
     }
+}
+
+/// Claude Code changed two files in a copy, and the user took one. The memory said both.
+#[test]
+fn notes_from_a_copy_are_parted_by_what_was_taken() {
+    let words = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let facts = vec![("roses.txt".to_owned(), "pink".to_owned()), ("tulips.txt".to_owned(), "orange".to_owned())];
+    let notes = Notes {
+        decisions: words(&["Roses and tulips.txt are bright"]), changes: words(&["roses.txt: white to pink", "In beds\\Tulips.txt yellow is orange", "wild-tulips.txt is new"]),
+        facts, state: "All edits done".into(), ..Notes::default()
+    };
+    let entry = Entry { when: "2026-12-28".into(), agent: "Claude Code".into(), asked: "x".into(), notes, chat: 1, ..Entry::default() };
+    let (now, later) = entry.clone().part(&words(&["roses.txt"]), &words(&["beds/tulips.txt"]));
+    assert_eq!(now.notes.changes, words(&["roses.txt: white to pink", "wild-tulips.txt is new"]));
+    assert_eq!((now.notes.facts.len(), now.notes.decisions.len()), (1, 1));
+    assert!(now.notes.state.ends_with("took only: roses.txt"), "{}", now.notes.state);
+    let later = later.unwrap();
+    assert_eq!((later.notes.changes.len(), later.notes.facts[0].0.as_str(), later.notes.state.as_str()), (1, "tulips.txt", "All edits done"));
+    assert!(later.notes.decisions.is_empty());
+    assert_eq!(entry.clone().part(&words(&["roses.txt", "beds/tulips.txt"]), &[]), (entry.clone(), None));
+    // With two files of one name only the whole path tells which one is meant.
+    let (now, _) = entry.part(&words(&["pots/tulips.txt"]), &words(&["beds/tulips.txt"]));
+    assert_eq!((now.notes.facts.len(), now.notes.changes.len()), (2, 2));
 }

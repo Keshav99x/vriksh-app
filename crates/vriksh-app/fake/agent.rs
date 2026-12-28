@@ -186,7 +186,7 @@ fn main() {
                             if text.is_empty() { std::fs::remove_file(name).unwrap() } else { std::fs::write(name, format!("{text}\n")).unwrap() }
                         }
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "w", "name": "Write", "input": {} }] } }));
-                        finish(&format!("I put {files}.\n\n```vriksh-notes\n{{\"why\": \"files\", \"decisions\": [\"Now it is {files}\"]}}\n```"));
+                        finish(&format!("I put {files}.\n\n```vriksh-notes\n{{\"why\": \"files\", \"decisions\": [\"Bright colours\"], \"changes\": {}}}\n```", json!(files.split("; ").map(|file| format!("{file} was put")).collect::<Vec<_>>())));
                     }
                     // Works on a list of three until the test lets it go on.
                     _ if task.starts_with("work") => {
