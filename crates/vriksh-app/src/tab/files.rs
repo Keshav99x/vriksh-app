@@ -108,7 +108,7 @@ impl Tab {
     }
 
     /// Takes one file back to before the turn, or all of them, or puts them back.
-    pub fn turn_back(&mut self, at: usize, which: Option<i64>, undo: bool) {
+    pub fn turn_back(&mut self, store: &Store, at: usize, which: Option<i64>, undo: bool) {
         let paths = self.paths();
         let Some((snapshots, shown)) = self.snapshots.clone().zip(self.messages.get_mut(at)) else { return };
         let Some(files) = &mut shown.files else { return };
@@ -126,6 +126,55 @@ impl Tab {
             let more = if more > 0 { format!("\nand {more} more") } else { String::new() };
             format!("Not everything could be done:\n{}{more}", wrong[..wrong.len().min(MOST)].join("\n"))
         });
+        self.memory_follows(store, at);
+    }
+
+    /// The message of the user that began the turn before this place.
+    pub(super) fn asked_in(&self, at: usize) -> Option<i64> {
+        self.messages[..at.min(self.messages.len())].iter().rev().find(|m| m.role == Role::User)?.id
+    }
+
+    /// Where the chat says what the project's memory got to know about the files of this message.
+    fn pages_of(&self, at: usize) -> Vec<usize> {
+        let nothing_else = |m: &&Shown| m.role == Role::Note && m.files.is_none();
+        let after = at..at + 1 + self.messages[at + 1..].iter().take_while(nothing_else).count();
+        let page = |at: &usize| self.messages[*at].page.is_some();
+        // Files out of a copy come one after another, each time with a note of their own.
+        if crate::app::jobs::is_taken(&self.messages[at]) {
+            return after.filter(page).collect();
+        }
+        let asked = self.asked_in(at);
+        let from = at - self.messages[..at].iter().rev().take_while(nothing_else).count();
+        (0..self.messages.len()).filter(page).filter(|place| match self.messages[*place].page.as_ref().and_then(|page| page.message) {
+            Some(message) => Some(message) == asked,
+            // Saved by an earlier version.
+            None => (from..after.end).contains(place),
+        }).collect()
+    }
+
+    /// The project's memory says of the files of this message what is true now: that they changed, or nothing.
+    pub(super) fn memory_follows(&mut self, store: &Store, at: usize) {
+        let Some(files) = self.messages[at].files.as_ref().filter(|_| !self.chat.project.is_empty()) else { return };
+        let paths = |undone: bool| files.changes.all.iter().filter(|c| c.undone == undone).map(|c| c.path.clone()).collect::<Vec<_>>();
+        let (undone, kept) = (paths(true), paths(false));
+        for place in self.pages_of(at) {
+            let others: Vec<&memory::Saved> = self.messages.iter().enumerate().filter(|(other, _)| *other != place).filter_map(|(_, m)| m.page.as_ref()).collect();
+            let Some(saved) = &self.messages[place].page else { continue };
+            match memory::follow(Path::new(&self.chat.project), saved, &undone, &kept, &others, &self.chat.title) {
+                Ok(now) if now == *saved => {}
+                Ok(now) => {
+                    if let Some(message) = self.messages[place].id {
+                        self.keep(store.set_page_saved(message, Some(&now)));
+                    }
+                    self.messages[place].page = Some(now);
+                    self.redraw(place);
+                }
+                Err(error) => {
+                    let why = format!("The project's memory could not follow. {error}");
+                    self.problem = Some(self.problem.take().map_or(why.clone(), |known| format!("{known}\n{why}")));
+                }
+            }
+        }
     }
 
     /// Shows the lines of one file, or hides them.

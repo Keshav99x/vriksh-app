@@ -119,6 +119,11 @@ fn mode(kind: AgentKind) -> &'static str {
     modes(kind)[1].id
 }
 
+/// The note under which files of a copy came into the project.
+pub fn is_taken(shown: &Shown) -> bool {
+    shown.role == Role::Note && (shown.text.ends_with(" file of this copy is in the project now") || shown.text.ends_with(" files of this copy are in the project now"))
+}
+
 impl VrikshApp {
     /// The open chats of a job, by their places among the tabs.
     fn mates(&self, job: i64) -> Vec<usize> {

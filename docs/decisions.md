@@ -262,6 +262,9 @@ a command or a helper.
 - **Not copied:** files above 10 MB, the largest ones when a folder has more than 300 MB, and files whose name says that they hold keys. A
   change of them is listed. What Git ignores, folders such as `node_modules` and Vriksh's own notes are not looked at. A folder with more than 60,000 files is left alone, and the chat says so.
 - **Undo writes the bytes from before,** keeps what was in the file until then, and so can always be taken back. It asks when the file was changed after the turn.
+- **The memory follows** (`memory::follow`), because an agent would else read of files that are not there. With all files undone, what tells of the work goes: changes, what worked, how a part works, facts and where the
+  chat stands, and a finished task is open again. With some, only lines that name one of them. The user's decisions and wishes, errors, recipes and the log stay. Each line that went is kept with the message, so
+  Put back works after a restart. A line that somebody changed since is never touched, and a newer value is never replaced by an older one.
   Put back never goes over something newer. A file below a folder that has become a link is left alone. Neither works while an agent is busy in the folder.
 - **Two chats in one folder** cannot be told apart, so there is no undo for the whole turn then, only for single files.
 - **The agent is told** with the next message, because it would else believe in its changes. An agent that takes over reads it in the handover.

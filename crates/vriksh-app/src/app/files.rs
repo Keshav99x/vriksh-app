@@ -151,11 +151,11 @@ impl VrikshApp {
                 tab.look_into(at, change);
                 tab.redraw(at);
             }
-            Wish::Redo(which) => tab.turn_back(at, which, false),
+            Wish::Redo(which) => tab.turn_back(&self.store, at, which, false),
             Wish::Undo(which) => {
                 let again = tab.changed_since(at, which);
                 if again.is_empty() {
-                    tab.turn_back(at, which, true);
+                    tab.turn_back(&self.store, at, which, true);
                 } else {
                     self.modal = Some(Modal::UndoFiles(at, which, again));
                 }

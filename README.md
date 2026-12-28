@@ -77,7 +77,7 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
 - Give one job to **several agents** (press **+**, then **Several agents on one job**). Up to four work side by side, each in its own copy of the project. **Compare** shows what each changed, and you choose
   file by file what comes into your project. You can undo it. Each agent uses its own limits, so four agents use about four times as much.
 - Below each reply you see which files the agent changed. Click for the list and for the lines that came and went, and press **Undo** for one file or for all
-  of them. **Put back** takes an undo back. It works for 30 days, without Git, and not for files above 10 MB, files that hold keys or what Git ignores.
+  of them. **Put back** takes an undo back. The notes in `project.md` about these files go and come with them. It works for 30 days, without Git, and not for files above 10 MB, files that hold keys or what Git ignores.
   **Settings > Files** turns it off.
 - In a long task the agent keeps a to-do list, and you see in the chat what is done and what is left.
 - Agents can ask each other for help. You are asked each time, or you set a chat to automatic.

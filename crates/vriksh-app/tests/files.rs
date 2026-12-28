@@ -46,6 +46,10 @@ fn settle(h: &mut Window) {
 
 /// One whole turn, in which a command does `act`.
 fn turn(h: &mut Window, asked: &str, act: impl FnOnce()) {
+    turn_with(h, asked, "Done.", act);
+}
+
+fn turn_with(h: &mut Window, asked: &str, said: &str, act: impl FnOnce()) {
     std::thread::sleep(Duration::from_millis(80));
     let a = app(h);
     a.tabs[0].sent(&a.store, asked.into());
@@ -53,7 +57,7 @@ fn turn(h: &mut Window, asked: &str, act: impl FnOnce()) {
     act();
     let a = app(h);
     let step = |status| Event::Tool { item: "t".into(), title: "Run a command".into(), detail: "do it".into(), status };
-    for event in [step(ToolStatus::Running), step(ToolStatus::Done), Event::Message { item: "m".into(), text: "Done.".into() }, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() }] {
+    for event in [step(ToolStatus::Running), step(ToolStatus::Done), Event::Message { item: "m".into(), text: said.into() }, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() }] {
         a.tabs[0].apply(&a.store, event);
     }
     settle(h);
@@ -123,7 +127,7 @@ fn undo_asks_when_a_file_was_changed_again_and_waits_for_an_agent() {
     let a = app(&mut h);
     a.tabs[0].sent(&a.store, "More".into());
     let at = a.tabs[0].messages.iter().position(|m| m.files.is_some()).unwrap();
-    a.tabs[0].turn_back(at, None, true);
+    a.tabs[0].turn_back(&a.store, at, None, true);
     assert!(a.tabs[0].problem.as_ref().unwrap().contains("An agent is working in this folder"));
     assert_eq!(fs::read_to_string(&file).unwrap(), "pink, and mine");
     a.tabs[0].apply(&a.store, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() });
@@ -150,4 +154,61 @@ fn the_settings_turn_it_off_and_delete_the_copies() {
     turn(&mut h, "Again", || fs::write(&file, "white").unwrap());
     assert!(h.query_by_label("1 file changed").is_none());
     assert_eq!(app(&mut h).store.setting("undo files").unwrap().as_deref(), Some("off"));
+}
+
+#[test]
+fn the_memory_of_the_project_follows_the_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path());
+    let garden = folder.path().join("garden");
+    let page = || fs::read_to_string(garden.join("project.md")).unwrap_or_default() + &fs::read_to_string(garden.join("context.md")).unwrap_or_default();
+    let has = |words: &[&str]| words.iter().map(|word| page().contains(word)).collect::<Vec<_>>();
+    let said = |notes: &str| format!("Done.\n```vriksh-notes\n{{{notes}}}\n```");
+    turn_with(&mut h, "Plant roses", &said(r#""why": "decision", "decisions": ["No plastic pots"], "state": "The roses and oaks stand", "changes": ["roses.txt holds the colour", "oaks.txt holds the height"]"#), || {
+        fs::write(garden.join("roses.txt"), "red\n").unwrap();
+        fs::write(garden.join("oaks.txt"), "tall\n").unwrap();
+    });
+    let words = ["No plastic pots", "The roses and oaks stand", "roses.txt holds", "oaks.txt holds", "The tulips stand"];
+    assert_eq!(has(&words), [true, true, true, true, false], "{}", page());
+    let before = page();
+    click(&mut h, "2 files changed");
+    click(&mut h, "Undo roses.txt");
+    assert_eq!(has(&words), [true, true, false, true, false], "only what names this file");
+    assert!(h.query_by_label_contains("1 line went out with the files").is_some());
+    click(&mut h, "Undo all");
+    assert_eq!(has(&words), [true, false, false, false, false], "what the user decided stays");
+    if let Ok(to) = std::env::var("SHOTS") {
+        click(&mut h, "Saved to project.md, 3 lines went out with the files");
+        h.render().unwrap().save(format!("{to}memory-follows.png")).unwrap();
+        click(&mut h, "Saved to project.md, 3 lines went out with the files");
+    }
+
+    // After a restart everything can still come back.
+    let a = app(&mut h);
+    let mut again = Tab::open(&a.store, a.store.chat(a.tabs[0].chat.id).unwrap().unwrap());
+    again.use_snapshots(a.snapshots.clone());
+    let at = again.messages.iter().position(|m| m.files.is_some()).unwrap();
+    again.turn_back(&a.store, at, None, false);
+    assert_eq!((again.problem.as_deref(), page().as_str()), (None, before.as_str()));
+    again.turn_back(&a.store, at, None, true);
+    a.tabs[0] = again;
+    h.run_steps(6);
+
+    // Another turn knows only its own files.
+    turn_with(&mut h, "Plant tulips", &said(r#""state": "The tulips stand", "changes": ["tulips.txt is new"]"#), || fs::write(garden.join("tulips.txt"), "yellow\n").unwrap());
+    let a = app(&mut h);
+    let at = a.tabs[0].messages.iter().position(|m| m.files.is_some()).unwrap();
+    a.tabs[0].turn_back(&a.store, at, None, false);
+    assert_eq!(has(&words), [true, false, true, true, true], "the newer state stays");
+    a.tabs[0].turn_back(&a.store, at, None, true);
+    let last = a.tabs[0].messages.iter().rposition(|m| m.files.is_some()).unwrap();
+    a.tabs[0].turn_back(&a.store, last, None, true);
+    assert_eq!(has(&words), [true, false, false, false, false]);
+    assert!(!page().contains("tulips.txt is new"));
+
+    // The memory's own Undo takes the rest, and then the files bring nothing back.
+    let place = a.tabs[0].messages.iter().position(|m| m.page.is_some()).unwrap();
+    a.tabs[0].undo_saved(&a.store, place);
+    a.tabs[0].turn_back(&a.store, at, None, false);
+    assert_eq!(has(&words), [false; 5], "{}", page());
 }

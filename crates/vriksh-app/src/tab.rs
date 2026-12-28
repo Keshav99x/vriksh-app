@@ -1540,7 +1540,7 @@ impl Tab {
         }
         let agent = self.agent_name();
         let asked = if standalone { String::new() } else { self.asked.clone() };
-        let mut entry = Entry { when: now(), agent, asked, outcome: outcome.to_owned(), notes, chat: self.chat.id, title: self.chat.title.clone() };
+        let mut entry = Entry { when: now(), agent, asked, outcome: outcome.to_owned(), notes, chat: self.chat.id, title: self.chat.title.clone(), message: self.asked_in(self.messages.len()) };
         if standalone {
             everywhere::standalone_entry(&mut entry);
         }
@@ -1590,6 +1590,7 @@ impl Tab {
             return;
         }
         self.unsaved = None;
+        let from = self.messages.len();
         for (id, entry) in waiting {
             if entry.notes == Notes::default() {
                 // An earlier version kept a line about every question.
@@ -1618,6 +1619,14 @@ impl Tab {
             if let Some(message) = self.messages.last().and_then(|m| m.id) {
                 if self.keep(store.set_page_saved(message, Some(&saved))).is_some() {
                     self.messages.last_mut().unwrap().page = Some(saved);
+                }
+            }
+        }
+        // It may have waited until after the user undid the files.
+        if self.messages[from..].iter().any(|m| m.page.is_some()) {
+            for at in 0..from {
+                if self.messages[at].files.as_ref().is_some_and(|files| files.left(true) > 0) {
+                    self.memory_follows(store, at);
                 }
             }
         }

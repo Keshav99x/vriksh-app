@@ -179,6 +179,36 @@ pub struct Saved {
     recipe: Option<String>,
     /// The recipe that this one took the place of, and the name that it has now in the folder `removed`.
     replaced: Option<(String, String)>,
+    /// The message of the user that began the task.
+    pub message: Option<i64>,
+    /// What went out of the pages again, because the user undid the files that it is about.
+    pub out: Vec<Out>,
+}
+
+/// One line that went out together with the files, and those that came back in its place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Out {
+    key: String,
+    chat: Option<i64>,
+    /// Without one, only older lines came back.
+    line: Option<String>,
+    back: Vec<String>,
+    /// How many lines stood below it.
+    below: usize,
+    /// It still stood there. If not, somebody changed it since.
+    there: bool,
+}
+
+impl Out {
+    /// The line, if it was the files' undo that took it out.
+    pub fn line(&self) -> Option<&str> {
+        self.line.as_deref().filter(|_| self.there)
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        self.key == other.key && self.chat == other.chat && self.line == other.line && (self.line.is_some() || self.back == other.back)
+    }
 }
 
 /// The lines of one section.
@@ -220,6 +250,21 @@ pub struct Entry {
     pub notes: Notes,
     pub chat: i64,
     pub title: String,
+    /// The message of the user that began the task.
+    pub message: Option<i64>,
+}
+
+/// Tells whether a line names one of these files.
+fn about(files: &[String], others: &[String]) -> impl Fn(&str) -> bool {
+    let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let names: Vec<String> = files.iter().map(|path| path.to_lowercase())
+        // The name alone is enough, unless one of the other files has the same.
+        .chain(files.iter().map(|path| last(path)).filter(|name| !others.iter().any(|path| last(path) == *name))).collect();
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+    move |line| {
+        let line = line.replace('\\', "/").to_lowercase();
+        names.iter().any(|name| line.match_indices(name.as_str()).any(|(at, _)| !part(line[..at].chars().next_back()) && !part(line[at + name.len()..].chars().next())))
+    }
 }
 
 impl Entry {
@@ -229,15 +274,7 @@ impl Entry {
         if left.is_empty() {
             return (self, None);
         }
-        let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        let names: Vec<String> = left.iter().map(|path| path.to_lowercase())
-            // The name alone is enough, unless a file that was taken has the same.
-            .chain(left.iter().map(|path| last(path)).filter(|name| !taken.iter().any(|path| last(path) == *name))).collect();
-        let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
-        let about_left = |line: &str| {
-            let line = line.replace('\\', "/").to_lowercase();
-            names.iter().any(|name| line.match_indices(name.as_str()).any(|(at, _)| !part(line[..at].chars().next_back()) && !part(line[at + name.len()..].chars().next())))
-        };
+        let about_left = about(left, taken);
         let mut rest = Self { notes: Notes { why: self.notes.why.clone(), ..Notes::default() }, ..self.clone() };
         let (from, to) = (&mut self.notes, &mut rest.notes);
         for (from, to) in [(&mut from.changes, &mut to.changes), (&mut from.worked, &mut to.worked), (&mut from.how, &mut to.how), (&mut from.chat.done, &mut to.chat.done)] {
@@ -252,8 +289,9 @@ impl Entry {
     }
 
     pub fn write(&self, project: &Path) -> Result<Saved, Trouble> {
-        let Self { when, agent, asked, outcome, notes, chat, title } = self;
-        record(project, &Task { when, agent, asked, outcome, chat: *chat, title }, notes)
+        let Self { when, agent, asked, outcome, notes, chat, title, message } = self;
+        let saved = record(project, &Task { when, agent, asked, outcome, chat: *chat, title }, notes)?;
+        Ok(Saved { message: *message, ..saved })
     }
 }
 
@@ -584,7 +622,9 @@ fn beginning(page: &str, Section { key, title, .. }: &Section) -> Option<usize> 
 fn cut(page: &mut String, section: &Section) {
     if let (Some(from), Some((_, end))) = (beginning(page, section), find(page, section.key)) {
         let close = page[end..].find("-->").map_or(page.len(), |at| end + at + 3);
-        page.replace_range(from..close, "\n");
+        // No more empty lines than there were before the section came.
+        let close = page.len() - page[close..].trim_start_matches('\n').len();
+        page.replace_range(from..close, if page[..from].ends_with("\n\n") { "" } else { "\n" });
     }
 }
 
@@ -1129,6 +1169,10 @@ fn unlabelled(line: &str) -> &str {
     LABELS[..6].iter().find_map(|label| line.strip_prefix(label)).unwrap_or(line)
 }
 
+fn in_order(lines: &mut [String]) {
+    lines.sort_by_key(|line| LABELS.iter().position(|label| line.get(2..).is_some_and(|line| line.starts_with(label))).unwrap_or(LABELS.len()));
+}
+
 /// Brings the part of this chat up to date. Returns what came and went there, and what is finished.
 fn put_chat(page: &mut String, task: &Task, day: &str, notes: &Notes) -> (Part, Vec<String>) {
     let ChatNotes { objective, decisions, corrections, rejected, todo, done } = &notes.chat;
@@ -1176,8 +1220,7 @@ fn put_chat(page: &mut String, task: &Task, day: &str, notes: &Notes) -> (Part, 
         lines.retain(|line| !line.starts_with("- Now ("));
         lines.push(format!("- Now ({day}): {state}"));
     }
-    let place = |line: &String| LABELS.iter().position(|label| line[2.min(line.len())..].starts_with(label)).unwrap_or(LABELS.len());
-    lines.sort_by_key(place);
+    in_order(&mut lines);
     let new = |all: &[String], other: &[String]| all.iter().filter(|line| !other.contains(line)).cloned().collect::<Vec<_>>();
     let part = Part { key: "chats".into(), chat: Some(task.chat), made: find(page, "chats").is_none(), added: new(&lines, &before), gone: new(&before, &lines) };
     if !part.added.is_empty() || !part.gone.is_empty() {
@@ -1365,15 +1408,16 @@ fn write_page(project: &Path, task: &Task, notes: &Notes, recipe_file: &mut Opti
 pub fn take_back(project: &Path, saved: &Saved) -> Result<bool, Trouble> {
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     chosen(project)?;
-    let home = home(project);
     let old = Pages::read(project)?;
     let mut pages = old.clone().upgraded();
     for part in &saved.parts {
         // Saved by an earlier version.
         let key = if part.key == "preferences" { "instructions" } else { &part.key };
         let page = pages.of(key);
-        let now = part.chat.map_or_else(|| body(page, key).lines().map(str::to_owned).collect(), |chat| chat_lines(page, chat));
+        let now = lines_of(page, key, part.chat);
         let mut gone = part.gone.clone();
+        // These came back with the files.
+        gone.retain(|line| !saved.out.iter().any(|out| out.there && out.key == part.key && out.chat == part.chat && out.back.contains(line)));
         let mut left: Vec<String> = Vec::new();
         for line in now {
             if part.added.contains(&line) {
@@ -1387,12 +1431,7 @@ pub fn take_back(project: &Path, saved: &Saved) -> Result<bool, Trouble> {
             gone.retain(|line| !left.contains(line));
             left.append(&mut gone);
         }
-        if let Some(chat) = part.chat {
-            let title = body(page, "chats").lines().filter_map(chat_head).find(|(id, _)| *id == chat).map(|(_, title)| title.to_owned());
-            set_chat(page, chat, &title.unwrap_or_default(), &left);
-        } else {
-            set(page, key, &left.join("\n"));
-        }
+        set_lines(page, key, part.chat, "", &left);
         if let Some(section) = SECTIONS.iter().find(|s| s.key == key).filter(|_| part.made && body(page, key).is_empty()) {
             cut(page, section);
         }
@@ -1406,12 +1445,29 @@ pub fn take_back(project: &Path, saved: &Saved) -> Result<bool, Trouble> {
     if let Some((name, moved)) = &saved.replaced {
         put_back(project, name, moved)?;
     }
-    keep_copy(project, &old)?;
+    put_down(project, &old, &pages, saved)?;
+    Ok(true)
+}
+
+fn lines_of(page: &str, key: &str, chat: Option<i64>) -> Vec<String> {
+    chat.map_or_else(|| body(page, key).lines().map(str::to_owned).collect(), |chat| chat_lines(page, chat))
+}
+
+fn set_lines(page: &mut String, key: &str, chat: Option<i64>, title: &str, lines: &[String]) {
+    let Some(chat) = chat else { return set(page, key, &lines.join("\n")) };
+    let known = body(page, "chats").lines().filter_map(chat_head).find(|(id, _)| *id == chat).map(|(_, title)| title.to_owned());
+    set_chat(page, chat, known.as_deref().unwrap_or(title), lines);
+}
+
+/// Writes the pages after something of `saved` was taken out. A file that came with it goes with it.
+fn put_down(project: &Path, old: &Pages, pages: &Pages, saved: &Saved) -> Result<(), Trouble> {
+    let home = home(project);
+    keep_copy(project, old)?;
     for (path, before, text, made, head) in [
         (home.join(FILE), &old.project, &pages.project, saved.made && home == project, HEAD),
         (context_file(project), &old.context, &pages.context, saved.made_context, CONTEXT_HEAD),
     ] {
-        if made && text.trim() == head.trim() {
+        if made && (text.trim() == head.trim() || text.trim().is_empty()) {
             if path.is_file() {
                 at("remove", &path, fs::remove_file(&path))?;
             }
@@ -1419,7 +1475,151 @@ pub fn take_back(project: &Path, saved: &Saved) -> Result<bool, Trouble> {
             replace(&path, &format!("{}\n", text.trim_end()))?;
         }
     }
-    Ok(true)
+    Ok(())
+}
+
+/// Of these there is only one: what a fact is called, or where a chat stands.
+fn only_one(key: &str, line: &str) -> Option<String> {
+    match key {
+        "facts" => line.trim_start_matches("- ").split_once(": ").map(|(name, _)| plain(name)),
+        "chats" if line.starts_with("- Now (") => Some(String::new()),
+        _ => None,
+    }
+}
+
+/// What of `saved` is not true without the files that were `undone`: all that tells of the work, or if some files were
+/// `kept` only the lines that name one that was not. What the user decided or wished stays, and so does what went wrong.
+fn untrue(saved: &Saved, undone: &[String], kept: &[String]) -> Vec<Out> {
+    if undone.is_empty() {
+        return Vec::new();
+    }
+    let names = about(undone, kept);
+    let gone = |line: &str| kept.is_empty() || names(line);
+    let done: Vec<&String> = saved.parts.iter().filter(|part| part.key == "done").flat_map(|part| &part.added).collect();
+    let noted = |label: &str, line: &str| done.iter().find(|known| known.starts_with(&format!("- {label}: {line} ("))).map(|known| (*known).clone());
+    let mut all = Vec::new();
+    for part in &saved.parts {
+        let mut out = |key: &str, line: Option<&String>, back: Vec<String>| {
+            all.push(Out { key: key.to_owned(), chat: part.chat.filter(|_| key == part.key), line: line.cloned(), back, ..Out::default() });
+        };
+        match part.key.as_str() {
+            "chats" | "facts" => {
+                for line in part.added.iter().filter(|line| gone(line)) {
+                    let Some(name) = only_one(&part.key, line) else { continue };
+                    let back: Vec<String> = part.gone.iter().filter(|old| only_one(&part.key, old).as_ref() == Some(&name)).cloned().collect();
+                    for old in back.iter().filter(|_| part.key == "facts") {
+                        if let Some(noted) = noted("No longer", old.trim_start_matches("- ")) {
+                            out("done", Some(&noted), Vec::new());
+                        }
+                    }
+                    out(&part.key, Some(line), back);
+                }
+                // A task that was finished is open again.
+                for line in part.gone.iter().filter(|line| line.starts_with("- To do: ") && gone(line)) {
+                    if let Some(noted) = noted("Done", unlabelled(line)) {
+                        out("done", Some(&noted), Vec::new());
+                        out(&part.key, None, vec![line.clone()]);
+                    }
+                }
+            }
+            "changes" | "worked" | "how" => {
+                part.added.iter().filter(|line| gone(line)).for_each(|line| out(&part.key, Some(line), Vec::new()));
+                part.gone.iter().filter(|line| gone(line)).for_each(|line| out(&part.key, None, vec![line.clone()]));
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+/// Brings what one task saved in line with its files: what tells of files that are `undone` goes out, and comes back when
+/// they are put back. A line that somebody changed since stays as it is. `others` is what else this chat saved. Returns the
+/// same with what is out now.
+pub fn follow(project: &Path, saved: &Saved, undone: &[String], kept: &[String], others: &[&Saved], title: &str) -> Result<Saved, Trouble> {
+    let want = untrue(saved, undone, kept);
+    let (stay, again): (Vec<Out>, Vec<Out>) = saved.out.iter().cloned().partition(|out| want.iter().any(|want| want.is(out)));
+    let new: Vec<Out> = want.into_iter().filter(|want| !stay.iter().any(|out| out.is(want))).collect();
+    if again.is_empty() && new.is_empty() {
+        return Ok(saved.clone());
+    }
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    chosen(project)?;
+    let old = Pages::read(project)?;
+    let mut pages = old.clone().upgraded();
+    let mut now = Saved { out: stay, ..saved.clone() };
+    let write = |page: &mut String, out: &Out, lines: &mut [String]| {
+        if out.chat.is_some() {
+            in_order(lines);
+        }
+        set_lines(page, &out.key, out.chat, title, lines);
+    };
+    let place = |lines: &[String], at: usize| at.min(lines.iter().position(|line| line.starts_with(OLDER)).unwrap_or(lines.len()));
+    // From the last to the first, so that each finds its place.
+    for out in again.into_iter().rev() {
+        let page = pages.of(&out.key);
+        let mut lines = lines_of(page, &out.key, out.chat);
+        let Some(line) = out.line.clone() else {
+            if out.back.iter().any(|line| lines.contains(line)) {
+                lines.retain(|line| !out.back.contains(line));
+                write(page, &out, &mut lines);
+            }
+            continue;
+        };
+        let name = only_one(&out.key, &line);
+        let same: Vec<usize> = (0..lines.len()).filter(|at| name.is_some() && only_one(&out.key, &lines[*at]) == name).collect();
+        let was = saved.parts.iter().filter(|part| part.key == out.key && part.chat == out.chat).flat_map(|part| &part.gone);
+        let ours: Vec<&String> = was.chain(&out.back).chain(others.iter().flat_map(|other| &other.out).filter(|other| other.there).flat_map(|other| &other.back)).collect();
+        let changed = same.iter().any(|at| !ours.contains(&&lines[*at])) || !out.there && same.is_empty();
+        if changed || lines.contains(&line) {
+            continue;
+        }
+        let at = place(&lines, same.first().copied().unwrap_or(lines.len().saturating_sub(out.below)));
+        same.iter().rev().for_each(|at| drop(lines.remove(*at)));
+        lines.insert(at, line);
+        if page.is_empty() {
+            page.push_str(if in_context(&out.key) { CONTEXT_HEAD } else { HEAD });
+        }
+        ensure(page, &out.key);
+        write(page, &out, &mut lines);
+    }
+    for mut out in new {
+        let page = pages.of(&out.key);
+        let mut lines = lines_of(page, &out.key, out.chat);
+        let at = out.line.as_ref().map(|line| lines.iter().position(|known| known == line));
+        out.there = at != Some(None);
+        if out.there {
+            // What came back may itself be of a task whose files were undone while this line stood in its place.
+            let dead = |line: &String| others.iter().flat_map(|other| &other.out).find(|other| !other.there && other.key == out.key && other.chat == out.chat && other.line.as_ref() == Some(line));
+            let mut back = std::mem::take(&mut out.back);
+            for _ in 0..others.len() {
+                back = back.into_iter().flat_map(|line| dead(&line).map_or_else(|| vec![line.clone()], |other| other.back.clone())).collect();
+            }
+            back.retain(|line| !lines.contains(line));
+            let at = match at.flatten() {
+                Some(at) => {
+                    lines.remove(at);
+                    out.below = lines.len() - at;
+                    at
+                }
+                None => place(&lines, lines.len()),
+            };
+            lines.splice(at..at, back.iter().cloned());
+            out.back = back;
+            if !lines.is_empty() {
+                ensure(page, &out.key);
+            }
+            write(page, &out, &mut lines);
+            let made = [saved].iter().chain(others).flat_map(|one| &one.parts).any(|part| part.key == out.key && part.made);
+            if let Some(section) = SECTIONS.iter().find(|s| s.key == out.key).filter(|_| made && body(page, &out.key).is_empty()) {
+                cut(page, section);
+            }
+        }
+        now.out.push(out);
+    }
+    if pages.project != old.project || pages.context != old.context {
+        put_down(project, &old, &pages, saved)?;
+    }
+    Ok(now)
 }
 
 /// A recipe goes with its line. It is moved, not deleted, because the user may have added to it.

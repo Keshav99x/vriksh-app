@@ -147,7 +147,7 @@ impl VrikshApp {
             Modal::Unread(what, _) => self.send(what),
             Modal::UndoFiles(at, which, _) => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
-                    tab.turn_back(at, which, true);
+                    tab.turn_back(&self.store, at, which, true);
                 }
             }
             Modal::ClearCopies => self.clear_copies(),

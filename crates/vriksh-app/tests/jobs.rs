@@ -167,12 +167,21 @@ fn two_agents_work_in_copies_and_the_user_takes_files_of_both() {
     for tab in &mut a.tabs {
         for at in 0..tab.messages.len() {
             if tab.messages[at].text.contains("in the project now") {
-                tab.turn_back(at, None, true);
+                tab.turn_back(&a.store, at, None, true);
                 assert_eq!(tab.problem, None);
             }
         }
     }
     assert_eq!([now("roses.txt"), now("new.txt"), now("oaks.txt"), now("beds/weeds.txt")], [Some("red".into()), None, Some("mine".into()), Some("many".into())]);
+    // So the memory does not tell of them any more, and does again when they are put back.
+    let told = || { let page = now("project.md").unwrap_or_default() + &now("context.md").unwrap_or_default(); ["new.txt=one was put", "roses.txt=blue was put", "oaks.txt=old was put"].map(|words| page.contains(words)) };
+    assert_eq!(told(), [false; 3]);
+    let a = app(&mut h);
+    let first = a.tabs[0].messages.iter().position(|m| m.text.contains("in the project now")).unwrap();
+    a.tabs[0].turn_back(&a.store, first, None, false);
+    assert_eq!(told(), [true, false, false], "only what this one brought");
+    a.tabs[0].turn_back(&a.store, first, None, true);
+    assert_eq!(told(), [false; 3]);
 
     // The end: one chat goes on in the project, asks first again, and the copies are gone.
     click(&mut h, "End job");

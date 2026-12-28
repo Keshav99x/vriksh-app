@@ -178,7 +178,11 @@ fn reason(why: &str) -> &'static str {
 pub(super) fn saved(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let words = shown.text.clone();
+        let words = match shown.page.as_ref().map_or(0, |page| page.out.iter().filter(|out| out.line().is_some()).count()) {
+            0 => shown.text.clone(),
+            1 => format!("{}, 1 line went out with the files", shown.text),
+            n => format!("{}, {n} lines went out with the files", shown.text),
+        };
         if line(ui, &words, &[(&words, dim())], shown.open, false).clicked() {
             acts.push(Act::Open(at, false));
         }
@@ -195,8 +199,15 @@ pub(super) fn saved(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) 
     let mut groups: Vec<(&str, Vec<&str>, Vec<&str>)> = Vec::new();
     if let Some(page) = &shown.page {
         why = &page.why;
+        let out: Vec<&str> = page.out.iter().filter_map(|out| out.line()).collect();
         for part in &page.parts {
-            groups.push((part.title(), part.gone.iter().map(String::as_str).collect(), part.added.iter().map(String::as_str).collect()));
+            let added: Vec<&str> = part.added.iter().map(String::as_str).filter(|line| !out.contains(line)).collect();
+            if !added.is_empty() || !part.gone.is_empty() && part.added.is_empty() {
+                groups.push((part.title(), part.gone.iter().map(String::as_str).collect(), added));
+            }
+        }
+        if !out.is_empty() {
+            groups.push(("Went out again, because you undid the files", out, Vec::new()));
         }
     } else {
         for change in shown.undo.iter().flatten() {

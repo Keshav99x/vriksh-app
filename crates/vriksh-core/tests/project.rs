@@ -562,3 +562,76 @@ fn notes_from_a_copy_are_parted_by_what_was_taken() {
     let (now, _) = entry.part(&words(&["pots/tulips.txt"]), &words(&["beds/tulips.txt"]));
     assert_eq!((now.notes.facts.len(), now.notes.changes.len()), (2, 2));
 }
+
+#[test]
+fn what_was_saved_follows_the_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let names = |all: &[&str]| all.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    let save = |state: &str, port: &str, changes: &[&str], done: &[&str]| {
+        let chat = memory::ChatNotes { done: names(done), ..Default::default() };
+        let notes = Notes { state: state.into(), facts: vec![("Port".into(), port.into())], changes: names(changes), chat, ..Notes::default() };
+        record(project, &task(state), &notes).unwrap()
+    };
+    let all = || (page(project), context(project));
+    let chat = memory::ChatNotes { todo: names(&["Write the server file"]), decisions: names(&["No plastic"]), ..Default::default() };
+    record(project, &task("Zero"), &Notes { state: "Nothing yet".into(), chat, ..Notes::default() }).unwrap();
+    let start = page(project);
+    let one = save("The server runs", "80", &["src/server.rs listens", "docs/help.md explains it"], &["Write the server"]);
+    let first = all();
+    let (server, help) = (names(&["src/server.rs"]), names(&["docs/help.md"]));
+    let both = [server.clone(), help.clone()].concat();
+
+    // One file, then the other, and back in another order.
+    let part = memory::follow(project, &one, &server, &help, &[], "Video").unwrap();
+    assert!(!context(project).contains("server.rs listens") && context(project).contains("help.md explains") && page(project).contains("- Port: 80") && page(project).contains("The server runs"));
+    let out = memory::follow(project, &part, &both, &[], &[], "Video").unwrap();
+    assert_eq!(page(project), start, "the open task is back too");
+    assert!(!context(project).contains("explains it") && !context(project).contains("Done: Write") && context(project).contains("The server runs · finished"), "{}", context(project));
+    let part = memory::follow(project, &out, &help, &server, &[], "Video").unwrap();
+    assert!(context(project).contains("server.rs listens") && !context(project).contains("help.md explains"));
+    let back = memory::follow(project, &part, &[], &both, &[], "Video").unwrap();
+    assert_eq!((all(), back.out.len()), (first.clone(), 0));
+    assert_eq!(memory::follow(project, &back, &[], &both, &[], "Video").unwrap(), one);
+
+    // Two tasks after another, undone in either order.
+    let two = save("The server is fast", "81", &["src/fast.rs is new"], &[]);
+    let (second, fast) = (all(), names(&["src/fast.rs"]));
+    for oldest_first in [true, false] {
+        let (mut a, mut b) = (one.clone(), two.clone());
+        for (undo, turn) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+            let of_a = (turn == 0) == (oldest_first == undo);
+            let (saved, other, files) = if of_a { (&mut a, &b, &both) } else { (&mut b, &a, &fast) };
+            *saved = memory::follow(project, saved, if undo { files } else { &[] }, if undo { &[] } else { files }, &[other], "Video").unwrap();
+            if undo && turn == 1 {
+                assert_eq!(page(project), start, "oldest first: {oldest_first}");
+            }
+        }
+        assert_eq!(page(project), second.0, "oldest first: {oldest_first}");
+        assert!(["server.rs listens", "help.md explains", "fast.rs is new"].iter().all(|line| context(project).contains(line)));
+    }
+
+    // What the user changed by hand is theirs.
+    fs::write(project.join(memory::FILE), page(project).replace("- Port: 81", "- Port: 9000")).unwrap();
+    let gone = memory::follow(project, &two, &fast, &[], &[&one], "Video").unwrap();
+    assert!(page(project).contains("- Port: 9000") && page(project).contains("The server runs") && !page(project).contains("- Port: 8\n"));
+    fs::write(project.join(memory::FILE), page(project).replace("The server runs", "I stopped it")).unwrap();
+    memory::follow(project, &gone, &[], &fast, &[&one], "Video").unwrap();
+    assert!(page(project).contains("- Port: 9000") && page(project).contains("I stopped it") && !page(project).contains("is fast"), "{}", page(project));
+}
+
+#[test]
+fn a_page_that_came_with_the_files_goes_and_comes_with_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let saved = record(project, &task("One"), &Notes { state: "a.txt is there".into(), ..Notes::default() }).unwrap();
+    let first = page(project);
+    let file = vec!["a.txt".to_owned()];
+    let out = memory::follow(project, &saved, &file, &[], &[], "Video").unwrap();
+    assert!(!project.join(memory::FILE).exists());
+    memory::follow(project, &out, &[], &file, &[], "Video").unwrap();
+    assert_eq!(page(project), first);
+    // The memory's own Undo after the files' one leaves nothing twice.
+    let out = memory::follow(project, &saved, &file, &[], &[], "Video").unwrap();
+    assert!(memory::take_back(project, &out).unwrap() && !project.join(memory::FILE).exists() && !project.join(memory::CONTEXT).exists());
+}

@@ -5,6 +5,12 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.32.2 - 2026-12-28
+
+### Changed
+- **The memory follows when you undo files.** `project.md` and `context.md` no longer tell of work that you took back: with one file, the lines that name it, and with all files, all that the task noted
+  about its work. **Put back** brings the lines back. What you decided or wished stays, and so do errors and the log. A line that was changed since stays as it is. The chat shows what went out.
+
 ## 0.32.1 - 2026-12-28
 
 ### Fixed
