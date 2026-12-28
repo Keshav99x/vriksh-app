@@ -32,12 +32,12 @@ fn ended(outcome: Outcome) -> Event {
 fn hidden_notes_never_show_while_they_arrive() {
     let folder = tempfile::tempdir().unwrap();
     let (store, mut tab) = chat(folder.path());
-    for (id, start) in ["```vriksh-no", "```combi", "```combiagent-notes\n{"].into_iter().enumerate() {
+    for (id, start) in ["```vriksh-no", "```combi", "```combiagent-notes\n{", "<vri", "<vriksh-notes>\n{\"why"].into_iter().enumerate() {
         tab.apply(&store, text(&id.to_string(), &format!("Fine.\n{start}")));
         assert_eq!(tab.messages[id].visible().trim(), "Fine.", "{start}");
     }
     tab.apply(&store, text("code", "Look:\n```cpp\nint x;"));
-    assert!(tab.messages[3].visible().contains("int x;"));
+    assert!(tab.messages[5].visible().contains("int x;"));
 }
 
 #[test]

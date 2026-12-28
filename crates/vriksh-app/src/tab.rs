@@ -180,6 +180,10 @@ fn visible(reply: &str) -> String {
             shown.truncate(at);
         }
     }
+    let line = shown.rfind('\n').map_or(0, |at| at + 1);
+    if shown.len() - line > 3 && memory::TAG.starts_with(shown[line..].trim_end()) {
+        shown.truncate(line);
+    }
     shown
 }
 

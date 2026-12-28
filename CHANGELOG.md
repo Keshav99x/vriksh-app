@@ -21,6 +21,7 @@ together. Dates are in Indian time.
 
 ### Fixed
 - **Dictation said "No speech detected"** after every recording, also with an NVIDIA card. Whisper understood the words and did not hand them over.
+- **Notes for the project memory were sometimes shown in a reply** and not saved, when a light model wrote them in another form.
 
 ## 0.29.0 - 2026-12-28
 

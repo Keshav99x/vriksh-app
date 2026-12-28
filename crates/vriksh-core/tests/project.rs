@@ -520,3 +520,22 @@ fn a_helper_gets_the_rules_and_nothing_else() {
     let said = memory::for_helper(project);
     assert!(said.contains("- Never change data/plants.json") && said.contains("- Short words") && !said.contains("SQLite"), "{said}");
 }
+
+/// Codex wrote its notes so with a light model, and the user saw them.
+#[test]
+fn notes_in_a_tag_are_hidden_and_kept_too() {
+    let json = "{\"why\": \"\", \"changes\": [\"Added a.txt\"]}";
+    for block in [format!("<vriksh-notes>\n{json}\n</vriksh-notes>"), format!("<vriksh-notes>{json}</vriksh-notes>"), format!("<vriksh-notes>\n```json\n{json}\n```\n</vriksh-notes>"),
+        format!("<vriksh-notes>\n```vriksh-notes\n{json}\n```\n</vriksh-notes>")] {
+        let (shown, notes) = split_notes(&format!("Done.\n\n{block}\n"));
+        assert_eq!((shown.as_str(), notes.expect(&block).changes), ("Done.", vec!["Added a.txt".to_owned()]), "{block}");
+    }
+    let broken = "Done.\n<vriksh-notes>\n{\"why\": \n</vriksh-notes>";
+    assert_eq!(split_notes(broken), ("Done.".to_owned(), None));
+    assert!(vriksh_core::memory::broken_notes(broken));
+    // A reply about the tag stays whole.
+    for about in ["Look for `<vriksh-notes>` in memory.rs, then go on.", "Tags:\n<vriksh-notes> is one of them.\nDone."] {
+        assert_eq!(split_notes(about), (about.to_owned(), None));
+        assert!(!vriksh_core::memory::broken_notes(about));
+    }
+}

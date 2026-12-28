@@ -777,6 +777,24 @@ fn write_context(project: &Path, text: &str) -> Result<(), Trouble> {
 
 /// How the notes begin. An agent that goes on with an old conversation may still write the old name.
 pub const FENCES: [&str; 2] = ["```vriksh-notes", "```combiagent-notes"];
+/// Some models write a tag in place of the backticks that they were asked for.
+pub const TAG: &str = "<vriksh-notes>";
+const TAG_END: &str = "</vriksh-notes>";
+
+/// Where the notes begin, and where their text does. A tag counts only as a block of its own, because a reply can also be about it.
+fn notes_at(reply: &str) -> Option<(usize, usize)> {
+    let fence = FENCES.iter().filter_map(|fence| reply.rfind(fence).map(|at| (at, at + fence.len()))).max();
+    let own = |at: &usize| {
+        let after = reply[at + TAG.len()..].trim_start();
+        (*at == 0 || reply[..*at].ends_with('\n')) && (after.is_empty() || after.starts_with(['{', '`']))
+    };
+    let tag = reply.rmatch_indices(TAG).map(|(at, _)| at).find(own).map(|at| (at, at + TAG.len()));
+    // Backticks inside of the tag belong to it.
+    match (fence, tag) {
+        (Some(fence), Some(tag)) if fence.0 > tag.0 && reply[tag.1..fence.0].trim().is_empty() => Some((tag.0, fence.1)),
+        _ => fence.max(tag),
+    }
+}
 
 /// The name of the app's own folder in this project. A project that has one with the old name keeps it.
 pub fn folder_name(project: &Path) -> &'static str {
@@ -812,15 +830,17 @@ const CONTEXT_HEAD: &str = "# Project context\n";
 /// Splits a reply into what the user should see and the notes for `project.md`. A block that is no proper JSON is
 /// hidden too, see [`broken_notes`].
 pub fn split_notes(reply: &str) -> (String, Option<Notes>) {
-    let last = FENCES.iter().filter_map(|fence| Some((reply.rfind(fence)?, fence.len()))).max();
-    let Some((start, fence)) = last else { return (reply.to_owned(), None) };
+    let Some((start, from)) = notes_at(reply) else { return (reply.to_owned(), None) };
     let shown = reply[..start].trim_end().to_owned();
-    let body = &reply[start + fence..];
+    let body = &reply[from..];
+    let close = if reply[start..].starts_with(TAG) { TAG_END } else { "```" };
     // While the reply is still arriving, the block has no end yet: hide it, and save nothing.
-    let Some(end) = body.rfind("```") else { return (shown, None) };
-    let after = body[end + 3..].trim();
+    let Some(end) = body.rfind(close) else { return (shown, None) };
+    let after = body[end + close.len()..].trim();
     let shown = if after.is_empty() { shown } else { format!("{shown}\n\n{after}") };
-    let Ok(value) = serde_json::from_str::<Value>(body[..end].trim()) else { return (shown, None) };
+    let json = body[..end].trim();
+    let json = if close == TAG_END { json.trim_start_matches("```json").trim_matches('`').trim() } else { json };
+    let Ok(value) = serde_json::from_str::<Value>(json) else { return (shown, None) };
     let list_in = |value: &Value, key: &str| -> Vec<String> {
         let items = value[key].as_array().into_iter().flatten();
         items.filter_map(Value::as_str).map(one_line).filter(|item| !item.is_empty()).collect()
@@ -866,7 +886,7 @@ pub fn split_notes(reply: &str) -> (String, Option<Notes>) {
 
 /// Whether a whole reply has a notes block that cannot be read, so that nothing of it was saved.
 pub fn broken_notes(reply: &str) -> bool {
-    FENCES.iter().any(|fence| reply.contains(fence)) && split_notes(reply).1.is_none()
+    notes_at(reply).is_some() && split_notes(reply).1.is_none()
 }
 
 /// Names and values, also when an agent writes a list of "name: value".
