@@ -436,6 +436,8 @@ pub struct Tab {
     begun_at: SystemTime,
     /// The agent has to be started once more.
     again: bool,
+    /// Its account was signed in or out, or got a key, since the agent started. It only looks for that when it starts.
+    pub(crate) old_keys: bool,
     /// The message with text that is not saved yet, and when the last was.
     unwritten: Option<usize>,
     written: Instant,
@@ -563,6 +565,7 @@ impl Tab {
             turn_from: 0,
             begun_at: SystemTime::now(),
             again: false,
+            old_keys: false,
             unwritten: None,
             written: Instant::now(),
             owes_notes: false,
@@ -794,7 +797,7 @@ impl Tab {
             }
         };
         self.run += 1;
-        self.begun = None;
+        (self.begun, self.old_keys) = (None, false);
         let (tell, chat, run) = (tell.clone(), self.chat.id, self.run);
         match Session::start(agent, &Jobs, move |event| tell(chat, run, event)) {
             Ok(session) => self.session = Some(session),
@@ -866,7 +869,7 @@ impl Tab {
         }
         self.problem = None;
         self.limit = None;
-        if (self.search, &self.kit, programs.short_style) != (self.offered.0, &self.offered.1, self.offered.2) || self.recalls != self.may_recall() || self.chat.agent == AgentKind::OpenCode && self.local != programs.local {
+        if (self.search, &self.kit, programs.short_style) != (self.offered.0, &self.offered.1, self.offered.2) || self.recalls != self.may_recall() || self.old_keys || self.chat.agent == AgentKind::OpenCode && self.local != programs.local {
             // An agent learns about its tools and how to work only when it starts.
             self.disconnect();
         }

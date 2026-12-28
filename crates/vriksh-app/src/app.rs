@@ -733,7 +733,7 @@ impl VrikshApp {
                 }
                 News::WindowClosed(id) => {
                     self.windows_open.remove(&id);
-                    self.key_window_closed(&id);
+                    self.keys_changed(&id);
                 }
                 News::Free(said) => self.free_said(said),
                 News::Got(kind, got) => self.got_program(kind, got),
@@ -795,15 +795,24 @@ impl VrikshApp {
         for project in changed {
             self.update_search(&project, ctx);
         }
+        let mut anew = false;
         for tab in self.tabs.iter_mut().chain(self.sides.values_mut()) {
             tab.check_stop(&self.store);
             tab.check_own_asks();
+            if tab.old_keys && !tab.busy && !tab.signing_in {
+                tab.disconnect();
+                tab.old_keys = false;
+                anew = true;
+            }
             if tab.check_writing(&self.store) {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
             if tab.check_call(&self.store) {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
+        }
+        if anew {
+            self.connect();
         }
         if self.tabs.iter().chain(self.sides.values()).any(|t| t.stopping.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(200));

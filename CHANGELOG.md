@@ -5,6 +5,14 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.34.1 - 2026-12-29
+
+### Added
+- **Add a provider** stands below OpenCode in **Settings > Agents** and in the **Accounts** menu. Before, only **Sign out** was there.
+
+### Fixed
+- After a sign-in or a new key, chats that were open kept the old list of models. Now they get the new one by themselves, and a chat that is working gets it after its answer.
+
 ## 0.34.0 - 2026-12-28
 
 ### Added

@@ -93,20 +93,25 @@ impl VrikshApp {
         }
         // Its own window shows the sign-in. When that is closed, the program says who is signed in now.
         match programs.of(&account).map(|cli| (cli.sign_in(), cli)) {
-            Ok((Ok(mut window), cli)) => {
+            Ok((Ok(window), cli)) => {
                 self.everyone().filter(|t| t.chat.account == id && !t.busy).for_each(Tab::disconnect);
-                self.windows_open.insert(account.id.clone());
-                let (sender, own) = (self.sender.clone(), account.id.clone());
-                self.ask_cli(account.id, move || {
-                    let _ = window.wait();
-                    let account = cli.signed_in();
-                    let _ = sender.send(News::WindowClosed(own));
-                    account
-                });
+                self.wait_for_window(account.id, cli, window);
             }
             Ok((Err(error), _)) => self.tell_problem(format!("The sign-in could not be opened: {error}")),
             Err(error) => self.tell_problem(error),
         }
+    }
+
+    /// When a window for signing in is closed, the program says who is signed in now.
+    pub(super) fn wait_for_window(&mut self, id: String, cli: programs::Cli, mut window: std::process::Child) {
+        self.windows_open.insert(id.clone());
+        let (sender, own) = (self.sender.clone(), id.clone());
+        self.ask_cli(id, move || {
+            let _ = window.wait();
+            let account = cli.signed_in();
+            let _ = sender.send(News::WindowClosed(own));
+            account
+        });
     }
 
     /// After the user said yes.
@@ -125,9 +130,13 @@ impl VrikshApp {
         // They start again with the next message, and then see that nobody is signed in.
         self.everyone().filter(|t| t.chat.account == id).for_each(Tab::disconnect);
         self.known.remove(id);
+        let (sender, own) = (self.sender.clone(), account.id.clone());
         self.ask_cli(account.id, move || {
             cli.sign_out();
-            cli.signed_in()
+            let account = cli.signed_in();
+            // One of them may have been started again while OpenCode still asked which provider is meant.
+            let _ = sender.send(News::WindowClosed(own));
+            account
         });
     }
 
@@ -279,6 +288,22 @@ impl VrikshApp {
             ui.add_space(6.);
         } else if let Some(problem) = waits.and_then(|t| t.problem.as_ref()) {
             controls::under(ui, controls::TEXT_AT - PAD, RichText::new(problem).small().color(amber()));
+        }
+        // It is there from the start: a line that came with the answer of OpenCode would move the others under the mouse.
+        if found && kind == AgentKind::OpenCode {
+            let free = !going && !self.windows_open.contains(id);
+            ui.horizontal(|ui| {
+                ui.add_space(controls::TEXT_AT);
+                let r = ui.add_enabled(free, Button::new("Add a provider"));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, free, format!("Add a provider to {label}")));
+                if hint(r, "Z.ai, NVIDIA, Google, OpenRouter and many more. OpenCode asks which one, and for its key, in a window of its own.").clicked() {
+                    self.acts.push(Act::SignInTo(id.into()));
+                    if menu {
+                        ui.close();
+                    }
+                }
+            });
+            ui.add_space(6.);
         }
         if clicked {
             if signed_in {

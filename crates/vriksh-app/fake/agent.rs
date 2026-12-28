@@ -77,13 +77,48 @@ fn auth(what: &str) {
         ("list", _) => println!("\n{} credentials", u8::from(who.is_some())),
         ("login", Some(folder)) => {
             let finish = folder.join("finish.txt");
-            while !finish.exists() {
+            // It goes when the folder of the test is gone.
+            while !finish.exists() && folder.exists() {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            std::fs::rename(finish, folder.join("account.txt")).unwrap();
+            let _ = std::fs::rename(finish, folder.join("account.txt"));
         }
         ("logout", Some(folder)) => std::fs::remove_file(folder.join("account.txt")).unwrap(),
         _ => {}
+    }
+}
+
+/// As OpenCode. Like the real one, it only learns when it starts which services have a key.
+/// Without a folder of a test it says nothing, and the test gives the models itself.
+/// "wait" is answered once the test has written `go.txt` in the account's folder.
+fn opencode() {
+    let own = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).filter(|home| home.starts_with(std::env::temp_dir()));
+    let choice = |id: &str, name: &str| json!({ "value": id, "name": name });
+    let mut models = vec![choice("opencode/big-pickle", "Big Pickle")];
+    if own.as_ref().is_some_and(|own| own.join("account.txt").exists()) {
+        models.push(choice("openrouter/garden", "Garden"));
+    }
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        if own.is_none() {
+            continue;
+        }
+        let message: Value = serde_json::from_str(&line).unwrap();
+        let result = match message["method"].as_str() {
+            Some("session/new" | "session/resume") => json!({ "sessionId": "o-1", "configOptions": [{ "id": "model", "currentValue": "opencode/big-pickle", "options": models }] }),
+            Some("session/prompt") => {
+                // It must not stay when the test has failed.
+                let start = std::time::Instant::now();
+                while start.elapsed() < Duration::from_secs(60) && !own.as_ref().is_some_and(|own| own.join("go.txt").exists()) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                say(json!({ "method": "session/update", "params": { "sessionId": "o-1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "done" } } } }));
+                json!({ "stopReason": "end_turn" })
+            }
+            _ => json!({ "protocolVersion": 1 }),
+        };
+        if !message["id"].is_null() {
+            say(json!({ "id": message["id"], "result": result }));
+        }
     }
 }
 
@@ -109,6 +144,9 @@ fn main() {
     }
     if args.get(1).is_some_and(|a| a == "auth") {
         return auth(&args[2]);
+    }
+    if args.get(1).is_some_and(|a| a == "acp") {
+        return opencode();
     }
     // What OpenCode offers.
     if args.get(1).is_some_and(|a| a == "models") {

@@ -27,8 +27,6 @@ pub struct Free {
     asked: HashSet<String>,
     /// The OpenCode that the page is about, if there is more than one.
     account: Option<String>,
-    /// Those that ask for a key in a window at the moment.
-    keys: HashSet<String>,
     /// `Some(None)` means that Ollama does not run.
     had: Option<Option<Vec<Had>>>,
     looking: bool,
@@ -109,8 +107,8 @@ impl VrikshApp {
 
     /// OpenCode only looks when it starts which models there are.
     fn opencode_again(&mut self) {
-        self.everyone().filter(|t| t.chat.agent == AgentKind::OpenCode && !t.busy && !t.signing_in).for_each(Tab::disconnect);
-        self.connect();
+        self.everyone().filter(|t| t.chat.agent == AgentKind::OpenCode).for_each(|t| t.old_keys = true);
+        self.ctx.request_repaint();
     }
 
     pub(super) fn free_said(&mut self, said: Said) {
@@ -192,30 +190,22 @@ impl VrikshApp {
     /// OpenCode asks for the key in its own window.
     fn add_key(&mut self, service: &str) {
         let Some(account) = self.free_account() else { return };
-        match self.programs.of(&account).map(|cli| cli.add_key(service)) {
-            Ok(Ok(mut window)) => {
-                self.windows_open.insert(account.id.clone());
-                self.free.keys.insert(account.id.clone());
-                let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
-                std::thread::spawn(move || {
-                    let _ = window.wait();
-                    let _ = sender.send(News::WindowClosed(account.id));
-                    ctx.request_repaint();
-                });
+        match self.programs.of(&account).map(|cli| (cli.add_key(service), cli)) {
+            Ok((Ok(window), cli)) => {
+                self.wait_for_window(account.id, cli, window);
             }
-            Ok(Err(error)) => self.free.problem = Some(format!("The window for the key could not be opened: {error}")),
+            Ok((Err(error), _)) => self.free.problem = Some(format!("The window for the key could not be opened: {error}")),
             Err(error) => self.free.problem = Some(error),
         }
     }
 
-    /// After that window: there may be other models now.
-    pub(super) fn key_window_closed(&mut self, id: &str) {
+    /// After a window for signing in or out: there may be other models now. An agent only looks when it starts,
+    /// so each chat with this account starts its agent anew, as soon as that does not work.
+    pub(super) fn keys_changed(&mut self, id: &str) {
         if self.free.asked.contains(id) {
             self.ask_offers(id);
         }
-        if self.free.keys.remove(id) {
-            self.opencode_again();
-        }
+        self.everyone().filter(|t| t.chat.account == id).for_each(|t| t.old_keys = true);
     }
 
     pub(super) fn free_part(&mut self, ui: &mut Ui) {

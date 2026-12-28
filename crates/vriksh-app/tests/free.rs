@@ -231,3 +231,77 @@ fn free_models_have_a_mark_and_long_lists_a_search() {
     click(&mut h, "Plant 13");
     assert_eq!(app(&mut h).tabs[0].chat.model.as_deref(), Some("shop/plant-13"));
 }
+
+/// A chat with an OpenCode that has a folder of its own, and what is written there ends a sign-in or an answer.
+fn with_opencode(folder: &Path) -> (Window, std::path::PathBuf) {
+    let own = {
+        let store = Store::open(&folder.join("chats.db")).unwrap();
+        store.add_first_five().unwrap();
+        store.add_account(AgentKind::OpenCode, true, None, true).unwrap()
+    };
+    let mut h = open(folder, "");
+    click(&mut h, "Agent");
+    click(&mut h, "OpenCode");
+    click(&mut h, "OpenCode 2");
+    until(&mut h, "the first models", |a| a.tabs[0].models.len() == 1);
+    (h, folder.join("accounts").join(own.id))
+}
+
+fn until(h: &mut Window, what: &str, there: impl Fn(&VrikshApp) -> bool) {
+    let start = Instant::now();
+    while !there(app(h)) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{what} did not come");
+        std::thread::sleep(Duration::from_millis(20));
+        h.run_steps(2);
+    }
+}
+
+fn has_new(a: &VrikshApp) -> bool {
+    a.tabs[0].models.iter().any(|m| m.id == "openrouter/garden")
+}
+
+#[test]
+fn models_of_a_new_key_come_into_the_open_chat() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut h, own) = with_opencode(folder.path());
+    click(&mut h, "Settings");
+    click(&mut h, "Agents");
+    click(&mut h, "Sign in to OpenCode 2");
+    // The user looks at the chat before the key is typed.
+    click(&mut h, "Back to chats");
+    h.run_steps(10);
+    std::fs::write(own.join("finish.txt"), "a key").unwrap();
+    until(&mut h, "the new models", has_new);
+
+    // One more key goes the same way.
+    app(&mut h).tabs[0].models.clear();
+    click(&mut h, "Settings");
+    click(&mut h, "Agents");
+    shot(&mut h, "providers");
+    click(&mut h, "Add a provider to OpenCode 2");
+    std::fs::write(own.join("finish.txt"), "one more").unwrap();
+    until(&mut h, "the models of the second key", has_new);
+    click(&mut h, "Back to chats");
+    click(&mut h, "Accounts");
+    shot(&mut h, "providers-menu");
+    h.get_by_label("Add a provider to OpenCode 2");
+}
+
+#[test]
+fn a_chat_that_works_gets_the_models_of_a_new_key_after_its_answer() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut h, own) = with_opencode(folder.path());
+    app(&mut h).tabs[0].draft = "wait".into();
+    h.run_steps(3);
+    click(&mut h, "Send");
+    until(&mut h, "the turn", |a| a.tabs[0].busy);
+    click(&mut h, "Settings");
+    click(&mut h, "Agents");
+    click(&mut h, "Sign in to OpenCode 2");
+    std::fs::write(own.join("finish.txt"), "a key").unwrap();
+    until(&mut h, "the end of the sign-in", |a| a.known.values().any(|known| known.1 == "1 provider signed in"));
+    assert!(app(&mut h).tabs[0].busy, "its work goes on");
+    std::fs::write(own.join("go.txt"), "").unwrap();
+    until(&mut h, "the new models", has_new);
+    assert!(app(&mut h).tabs[0].messages.iter().any(|m| m.text == "done"));
+}
