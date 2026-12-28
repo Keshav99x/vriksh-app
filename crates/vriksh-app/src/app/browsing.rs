@@ -7,7 +7,7 @@ use base64::Engine;
 use egui::{ColorImage, Event as Input, Key, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Mutex, TryLockError};
 use std::time::Instant;
 use vriksh_core::browse::{site, Browser, Download, Hand, Level, User, View, SIZE};
 use vriksh_core::link::Browse;
@@ -150,9 +150,20 @@ impl VrikshApp {
         };
         browser.set_up(wish.chat, level, &project, self.usual_folder(wish.chat));
         let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
+        let turn = self.jobs.browser(wish.chat);
         std::thread::spawn(move || {
             let Browse { chat, given, reply } = wish;
             let gone = || reply.gone();
+            // Of several agents on one job only one uses the browser at a time.
+            let _turn = loop {
+                match turn.as_ref().map(|turn| turn.try_lock()) {
+                    Some(Err(TryLockError::WouldBlock)) if gone() => return,
+                    Some(Err(TryLockError::WouldBlock)) => std::thread::sleep(Duration::from_millis(100)),
+                    Some(Err(TryLockError::Poisoned(turn))) => break Some(turn.into_inner()),
+                    Some(Ok(turn)) => break Some(turn),
+                    None => break None,
+                }
+            };
             let ask = |ask: Ask| {
                 let (answer, wait) = channel();
                 let given_up = Arc::new(AtomicBool::new(false));

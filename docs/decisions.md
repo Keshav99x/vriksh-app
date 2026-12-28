@@ -609,6 +609,19 @@ and goes with its main chat.
 `office.rs` in the core takes the text out of Word, Excel, PowerPoint and e-books, and `tab/reading.rs` calls it in a process of its own. The message names the file and the copy of its text. Photos of iPhones
 become JPEG. `heic-decoder` was chosen because it reads all kinds that were tried, also those with 10 bits.
 
+## Several agents on one job
+
+`copies.rs` in the core and `app/jobs.rs`. Each agent is a normal chat that is started in a copy of the project, so everything a chat can do works there too.
+
+- **A copy and not a Git work tree,** because it then needs no Git, and also has what is not committed yet. Files that Git ignores, installed packages and files with keys stay out. The history comes along
+  if it is below 1 GB, so that an agent can look at it. What it commits there reaches nobody.
+- **Edit freely is the start,** because nothing of the user can be lost in a copy. Commands are asked for as before. After the job the chat asks first again.
+- **Taking files** uses the same store as the undo of a turn: the change is written down as undone and then done, so there is one way to write and one way back. A file that differs from the start of
+  the copies in the project too is a conflict. It is told, and "All from" leaves it out.
+- **Notes** wait in the database under the name of the copy. They go to `project.md` when files of that agent were taken, and are dropped with the job.
+- **No chains:** the rule for asking another agent stays as it was. Each chat has one open question at most, and the one that is asked cannot ask on.
+- **The browser** has tabs for each chat. A lock lets only one agent of a job act in it at a time.
+
 ## The to-do list
 
 `todo.rs` in the core and in the app. Codex, OpenCode and Grok Build tell their plan by themselves. Claude Code offers no list in this mode, so it gets a small tool,

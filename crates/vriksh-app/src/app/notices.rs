@@ -61,6 +61,7 @@ impl VrikshApp {
                 ("Undo later changes too?", format!("Changed again after this reply: {names}{more}. Undo makes the files what they were before the reply, so these later changes go too. You can put them back."), "Undo anyway")
             }
             Modal::ClearCopies => ("Delete all copies?", "What agents changed so far can no longer be shown or undone. The files in your projects stay as they are.".into(), "Delete"),
+            Modal::EndJob(_) => ("End this job?", "The copies are deleted, with everything in them that you have not taken. The chats stay. The one you are in stays open and works in the project itself from now on.".into(), "End job"),
             Modal::Remove(id) => ("Remove this agent?", self.remove_question(id), "Remove"),
             Modal::SameFolder(_) => (
                 "Another chat is working here",
@@ -111,6 +112,7 @@ impl VrikshApp {
                 self.quit(ctx);
             }
             Modal::CloseTab(id) => self.close_tab(id),
+            Modal::EndJob(job) => self.end_job(job),
             Modal::DeleteChat(id) => {
                 if let Some(memory) = &self.memory {
                     if let Err(error) = memory.forget_standalone(id) {
@@ -123,7 +125,11 @@ impl VrikshApp {
                     // What is left goes after some time.
                     let _ = snapshots.forget(id);
                 }
-                if let Err(error) = self.store.delete_chat(id) {
+                let deleted = self.store.delete_chat(id);
+                if deleted.is_ok() {
+                    self.forget_copy(id);
+                }
+                if let Err(error) = deleted {
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.problem = Some(format!("The chat could not be deleted: {error}"));
                     }

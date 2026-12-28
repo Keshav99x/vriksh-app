@@ -445,7 +445,10 @@ impl VrikshApp {
                 self.persist()
             }
         }
-        region(ui, "chat", main, |ui| self.chat(ui));
+        region(ui, "chat", main, |ui| match self.job() {
+            Some(job) => self.job_page(ui, job),
+            None => self.chat(ui, None),
+        });
         self.title_and_edges(ui, all, main.left() - all.left());
     }
 
@@ -492,7 +495,7 @@ impl VrikshApp {
                     None => folder_name(&tab.chat.project),
                 };
                 if !tight || !tab.started() {
-                    let mut r = ui.add_enabled(!tab.started(), controls::quiet(first_line(&folder, 17)));
+                    let mut r = ui.add_enabled(!tab.started() && !tab.in_job, controls::quiet(first_line(&folder, 17)));
                     if !tab.chat.project.is_empty() {
                         r = hint(r, &tab.chat.project);
                     }

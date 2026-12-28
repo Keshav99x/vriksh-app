@@ -74,6 +74,8 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
 - Switch agents below the message box, including at a limit. The chat keeps its history. The next message shares recent context with the agent you chose.
 - Open the **side chat** with the bubble in the title bar, and ask about the main chat while its agent works: what it does, how far it is, or what a
   word means. Select a part of an answer and press **Ask about this**. The side chat only reads, and never disturbs the main one.
+- Give one job to **several agents** (press **+**, then **Several agents on one job**). Up to four work side by side, each in its own copy of the project. **Compare** shows what each changed, and you choose
+  file by file what comes into your project. You can undo it. Each agent uses its own limits, so four agents use about four times as much.
 - Below each reply you see which files the agent changed. Click for the list and for the lines that came and went, and press **Undo** for one file or for all
   of them. **Put back** takes an undo back. It works for 30 days, without Git, and not for files above 10 MB, files that hold keys or what Git ignores.
   **Settings > Files** turns it off.

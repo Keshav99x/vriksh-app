@@ -1,8 +1,8 @@
 //! Copies of a project's files from before and after each turn of an agent, so that the user can see what changed and
 //! take it back. They are in a database of their own on this PC. The project, and its Git repository, get nothing.
 
-mod lines;
-mod look;
+pub(crate) mod lines;
+pub(crate) mod look;
 
 pub use lines::{Line, Sign};
 pub use look::MOST_FILES;
@@ -90,6 +90,17 @@ impl Change {
     fn file(&self) -> PathBuf {
         Path::new(&self.folder).join(&self.path)
     }
+}
+
+/// A file that was made elsewhere and comes into a folder.
+#[derive(Debug, Clone)]
+pub struct Taken {
+    /// In the folder, with forward slashes.
+    pub path: String,
+    /// `None` if the file is to go.
+    pub from: Option<PathBuf>,
+    /// What stood in the folder when the user decided.
+    pub seen: State,
 }
 
 /// What one turn changed.
@@ -335,15 +346,7 @@ impl Snapshots {
         }
         let mut db = self.db();
         let write = db.transaction()?;
-        let made = serde_json::to_string(&found.made).unwrap_or_default();
-        write.execute("INSERT INTO turns (chat, message, shared, made) VALUES (?1, ?2, ?3, ?4)", params![found.chat, message, found.shared, made])?;
-        found.id = write.last_insert_rowid();
-        for change in &mut found.all {
-            let count = |n: Option<usize>| n.and_then(|n| i64::try_from(n).ok());
-            write.prepare_cached("INSERT INTO changes (turn, folder, path, before, after, added, removed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
-                .execute(params![found.id, change.folder, change.path, change.before, change.after, count(change.lines.map(|l| l.0)), count(change.lines.map(|l| l.1))])?;
-            change.id = write.last_insert_rowid();
-        }
+        write_down(&write, &mut found)?;
         write.commit()?;
         Ok(Some(found))
     }
@@ -411,6 +414,72 @@ impl Snapshots {
     /// Takes an undo back. A file that was changed since is left alone.
     pub fn redo(&self, changes: &mut Changes, which: Option<i64>) -> Vec<String> {
         self.turn_back(changes, which, false)
+    }
+
+    /// Brings files into a folder that were made elsewhere, as one change of this message that can be undone like any
+    /// other. Each is its path in the folder and the file to take, or `None` if it is to go. A file is only written over
+    /// if it still is what `seen` says. Returns also what could not be done.
+    pub fn take(&self, chat: i64, message: i64, folder: &Path, files: &[Taken]) -> (Option<Changes>, Vec<String>) {
+        let mut wrong = Vec::new();
+        let mut changes = Changes { id: 0, chat, message, shared: false, all: Vec::new(), made: Vec::new() };
+        let mut copies = Vec::new();
+        for file in files {
+            let sides = || -> std::io::Result<_> { Ok((now(&folder.join(&file.path))?, file.from.as_deref().map_or(Ok((State::None, Vec::new())), now)?)) };
+            let (before, after) = match sides() {
+                Ok(sides) => sides,
+                Err(error) => {
+                    wrong.push(format!("{}: it could not be read. {error}", file.path));
+                    continue;
+                }
+            };
+            if before.0 == State::Seen || after.0 == State::Seen {
+                wrong.push(format!("{}: it is too large to be undone, so it was left alone.", file.path));
+            } else if file.from.is_some() && after.0 == State::None {
+                wrong.push(format!("{}: it is not there any more.", file.path));
+            } else if before.0 != file.seen {
+                wrong.push(format!("{}: it was changed just now, so it was left alone.", file.path));
+            } else if before.0 != after.0 {
+                let lines = lines::count(&before.1, &after.1);
+                changes.all.push(Change { id: 0, folder: folder.to_string_lossy().into_owned(), path: file.path.clone(), before: before.0, after: after.0, lines, undone: true });
+                copies.extend([before, after]);
+                let above = Path::new(&file.path).ancestors().skip(1).map(|part| folder.join(part)).take_while(|part| !part.exists());
+                changes.made.extend(above.map(|made| made.to_string_lossy().into_owned()));
+            }
+        }
+        changes.made.sort();
+        changes.made.dedup();
+        if changes.all.is_empty() {
+            return (None, wrong);
+        }
+        if let Err(error) = self.save_taken(&mut changes, &copies) {
+            wrong.push(format!("Nothing was changed, because it could not be kept for an undo. {error}"));
+            return (None, wrong);
+        }
+        // They are saved as undone, so all the care of putting them back counts here too.
+        wrong.extend(self.redo(&mut changes, None));
+        changes.all.retain(|change| {
+            if change.undone {
+                let _ = self.db().execute("DELETE FROM changes WHERE id = ?1", [change.id]);
+            }
+            !change.undone
+        });
+        if changes.all.is_empty() {
+            let _ = self.db().execute("DELETE FROM turns WHERE id = ?1", [changes.id]);
+            return (None, wrong);
+        }
+        (Some(changes), wrong)
+    }
+
+    fn save_taken(&self, changes: &mut Changes, copies: &[(State, Vec<u8>)]) -> Result<()> {
+        let mut db = self.db();
+        let write = db.transaction()?;
+        for (state, bytes) in copies {
+            if let State::Copy(kept) = state {
+                write.execute("INSERT OR IGNORE INTO copies VALUES (?1, ?2)", params![kept, pack(bytes)])?;
+            }
+        }
+        write_down(&write, changes)?;
+        write.commit()
     }
 
     fn turn_back(&self, changes: &mut Changes, which: Option<i64>, undo: bool) -> Vec<String> {
@@ -540,6 +609,20 @@ impl Snapshots {
     }
 }
 
+/// Gives the changes of a turn their place in the database.
+fn write_down(write: &Connection, found: &mut Changes) -> Result<()> {
+    let made = serde_json::to_string(&found.made).unwrap_or_default();
+    write.execute("INSERT INTO turns (chat, message, shared, made) VALUES (?1, ?2, ?3, ?4)", params![found.chat, found.message, found.shared, made])?;
+    found.id = write.last_insert_rowid();
+    for change in &mut found.all {
+        let count = |n: Option<usize>| n.and_then(|n| i64::try_from(n).ok());
+        write.prepare_cached("INSERT INTO changes (turn, folder, path, before, after, added, removed, undone) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?
+            .execute(params![found.id, change.folder, change.path, change.before, change.after, count(change.lines.map(|l| l.0)), count(change.lines.map(|l| l.1)), change.undone])?;
+        change.id = write.last_insert_rowid();
+    }
+    Ok(())
+}
+
 impl Turn {
     /// The turn is over. What it changed belongs to this message, and is told when it is known.
     pub fn end(self, message: i64) {
@@ -573,7 +656,7 @@ fn names<'a>(all: impl Iterator<Item = &'a str>) -> Option<String> {
 }
 
 /// What a file is now, with what is in it.
-fn now(file: &Path) -> std::io::Result<(State, Vec<u8>)> {
+pub(crate) fn now(file: &Path) -> std::io::Result<(State, Vec<u8>)> {
     match fs::symlink_metadata(file) {
         // One of its folders may be a file now.
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok((State::None, Vec::new())),
@@ -586,7 +669,7 @@ fn now(file: &Path) -> std::io::Result<(State, Vec<u8>)> {
 }
 
 /// Whether a folder on the way to a file is a link.
-fn leads_away(folder: &Path, path: &str) -> bool {
+pub(crate) fn leads_away(folder: &Path, path: &str) -> bool {
     let mut at = folder.to_owned();
     let Some((folders, _)) = path.rsplit_once('/') else { return false };
     folders.split('/').any(|name| {

@@ -50,7 +50,7 @@ pub(super) fn all(
     more: impl FnOnce(&mut Ui, &mut Vec<Act>),
 ) {
     let id = tab.chat.id;
-    let project = tab.chat.project.clone();
+    let project = tab.place();
     let looks = tab.look_at;
     let mut rail = room.area;
     rail.min.y += room.rail;

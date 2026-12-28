@@ -14,7 +14,8 @@ use vriksh_core::{manners, naming, todo};
 use vriksh_core::memory::{self, Entry, Notes, Told, TooLong};
 use vriksh_core::projects::Project;
 use vriksh_core::session::{Jobs, Session};
-use vriksh_core::store::{folder_key, Chat, Role, Store};
+use vriksh_core::copies::Copy;
+use vriksh_core::store::{folder_key, held_notes, Chat, Role, Store};
 use vriksh_core::usage::Counted;
 use vriksh_core::{changed, claude, codex, grok, opencode};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -339,6 +340,10 @@ pub struct Tab {
     /// Copies of the project's files, to see and undo what the agent changed.
     pub(crate) snapshots: Option<Arc<vriksh_core::snapshots::Snapshots>>,
     turn: files::Now,
+    /// It works in a copy of the project, beside others that do the same job.
+    pub copy: Option<Arc<Copy>>,
+    /// It is one of several on a job. Without its copy it does not begin.
+    pub in_job: bool,
     /// This chat is beside another one.
     pub side: Option<Side>,
     /// The version of this agent did not pass its trial, so it may only read and talk.
@@ -444,6 +449,8 @@ impl Tab {
             chat,
             draft: String::new(),
             quote: None,
+            copy: None,
+            in_job: false,
             side: None,
             only_talks: false,
             selected: String::new(),
@@ -683,7 +690,7 @@ impl Tab {
 
     pub(crate) fn working_folder(&self, programs: &Programs) -> Result<PathBuf, String> {
         if !self.chat.project.is_empty() {
-            return Ok(PathBuf::from(&self.chat.project));
+            return Ok(PathBuf::from(self.place()));
         }
         let data = programs.data.as_ref().ok_or("Vriksh has no data folder for this chat.")?;
         if self.chat.id < 0 {
@@ -721,7 +728,7 @@ impl Tab {
             self.disconnect();
         }
         if self.session.is_some() {
-            if self.session_project == self.chat.project || self.signing_in {
+            if self.session_project == self.place() || self.signing_in {
                 return;
             }
             self.disconnect();
@@ -736,7 +743,7 @@ impl Tab {
         self.recalls = self.may_recall();
         let about = if self.memory.is_some() { everywhere::ABOUT_BRIEF } else { "" };
         let memory_brief = if no_project { everywhere::STANDALONE_BRIEF } else { memory::BRIEF };
-        let brief = [memory_brief, about, if self.remembers().is_some() { everywhere::BRIEF } else { "" }, "\n\n", manners::short(programs.short_style), todo::BRIEF, manners::small(programs.short_style)].concat();
+        let brief = [memory_brief, about, if self.remembers().is_some() { everywhere::BRIEF } else { "" }, "\n\n", manners::short(programs.short_style), todo::BRIEF, manners::small(programs.short_style), &self.about_copy()].concat();
         let brief = if self.side.is_some() { side::BRIEF.to_owned() } else { brief };
         let link = self.link(true).unwrap_or_else(|error| {
             self.problem = Some(format!("This agent cannot use the tools of Vriksh: {error}"));
@@ -758,7 +765,7 @@ impl Tab {
             Ok(session) => self.session = Some(session),
             Err(error) => self.problem = Some(format!("{} could not be started: {error}", self.agent_name())),
         }
-        self.session_project.clone_from(&self.chat.project);
+        self.session_project = self.place();
     }
 
     /// Its project works in another folder now. Claude Code and OpenCode look for a conversation only in the folder
@@ -772,6 +779,19 @@ impl Tab {
             self.forgotten = true;
             (self.told, self.rules) = (None, None);
         }
+    }
+
+    /// Its copy goes, and it works in the project itself from now on. There it asks first again.
+    pub(crate) fn leave_copy(&mut self, store: &Store) {
+        (self.copy, self.in_job) = (None, false);
+        self.chat.mode = first_mode(self.chat.agent).into();
+        if self.started() {
+            self.note(store, LEFT_COPY.into());
+        }
+        let project = self.chat.project.clone();
+        self.moved_to(&project);
+        self.tell_again(store);
+        self.save(store);
     }
 
     /// Ends the agent's program and everything it started.
@@ -1251,7 +1271,7 @@ impl Tab {
             if again && self.may_try_again() {
                 // The agent that ended had the message, but not begun with it.
                 self.try_again(store, programs, tell);
-            } else if again || signed_in && self.session_project != self.chat.project {
+            } else if again || signed_in && self.session_project != self.place() {
                 self.connect(programs, tell);
             }
         } else {
@@ -1528,11 +1548,21 @@ impl Tab {
     }
 
     pub(crate) fn notes_key(&self) -> String {
+        if self.copy.is_some() {
+            return held_notes(self.chat.id);
+        }
         if self.chat.project.is_empty() { format!("{}{}", everywhere::STANDALONE_QUEUE, self.chat.id) } else { folder_key(&self.chat.project) }
     }
 
     /// Writes the notes that wait for this project to its project.md.
     pub fn write_notes(&mut self, store: &Store) {
+        // What was done in a copy is not true of the project before the user takes it.
+        if self.copy.is_none() {
+            self.write_waiting(store);
+        }
+    }
+
+    pub(crate) fn write_waiting(&mut self, store: &Store) {
         if self.chat.project.is_empty() {
             let Some(memory) = self.memory.clone() else { return };
             let Some(waiting) = self.keep(store.notes(&self.notes_key())) else { return };
@@ -1705,10 +1735,39 @@ impl Tab {
         self.project.as_ref().map_or_else(|| vriksh_core::projects::folder_name(&self.chat.project), |p| p.name.clone())
     }
 
+    /// The folder it works in: that of its project, or its own copy of that.
+    pub fn place(&self) -> String {
+        self.folders().into_iter().next().unwrap_or_default()
+    }
+
+    /// For the agent, if it works in a copy.
+    fn about_copy(&self) -> String {
+        let Some(copy) = &self.copy else {
+            if !self.messages.iter().any(|m| m.role == Role::Note && m.text == LEFT_COPY) {
+                return String::new();
+            }
+            return format!(
+                "\n\nThis chat worked in a copy of the project before. That copy is deleted, and the user may have taken only some of its files, or none. You work in {} now: look at what is \
+                 really there before you count on earlier changes.",
+                self.chat.project
+            );
+        };
+        let git = if copy.git { " Its Git history is a copy too: nothing you commit there reaches the project, and never push." } else { "" };
+        format!(
+            "\n\nSeveral agents do this job at the same time. Each has its own copy of the project, and yours is {}. Work only there, never in {}. The user compares the copies \
+             and takes what they like, file by file, so change only what the job needs.{git} Files that Git ignores, installed packages and files with keys are not in the copy. \
+             Another agent may use the same port: choose a free one.",
+            self.place(), self.chat.project
+        )
+    }
+
     /// The folder it works in, and the others of its project.
-    fn folders(&self) -> Vec<String> {
+    pub(crate) fn folders(&self) -> Vec<String> {
         if self.chat.project.is_empty() {
             return Vec::new();
+        }
+        if let Some(copy) = &self.copy {
+            return copy.folders();
         }
         let others = self.project.iter().flat_map(|p| p.others().cloned());
         std::iter::once(self.chat.project.clone()).chain(others).collect()
@@ -1719,7 +1778,7 @@ impl Tab {
         let folders = self.folders();
         let others: Vec<&str> = folders.iter().skip(1).map(String::as_str).collect();
         if self.needs_rules() {
-            let project = if folders.is_empty() { String::new() } else { memory::opening(&self.project_name(), &self.chat.project, &others, self.chat.id) };
+            let project = if folders.is_empty() { String::new() } else { memory::opening(&self.project_name(), &folders[0], &others, self.chat.id) };
             return self.told_everywhere(project);
         }
         let moved = match &self.told {
@@ -1775,6 +1834,7 @@ impl Tab {
     }
 }
 
+const LEFT_COPY: &str = "The copy of this chat is deleted. From now on it works in the project itself, and asks before it changes a file.";
 const NOT_HERE: &str = "not";
 
 /// The warning about notes in Git that the user has closed in this project.

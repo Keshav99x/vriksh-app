@@ -48,6 +48,15 @@ impl VrikshApp {
                 }
                 self.connect();
             }
+            Act::In(chat, inner) => {
+                // Whatever is clicked in a column happens in that chat.
+                if let Some(at) = self.tabs.iter().position(|t| t.chat.id == chat) {
+                    self.active = at;
+                    self.act(*inner, ctx);
+                }
+            }
+            Act::Together => self.begin_job(),
+            Act::Job(job, wish) => self.job_wish(job, wish),
             Act::Show(at) => {
                 self.active = at;
                 self.connect();
@@ -59,6 +68,7 @@ impl VrikshApp {
                     chat.open = true;
                     let saved = self.store.save_chat(&chat);
                     self.open_tab(chat).keep(saved);
+                    self.open_mates();
                 }
                 self.connect();
             }
@@ -163,7 +173,9 @@ impl VrikshApp {
                     Act::Waiting(id, _) => What::Waiting(id),
                     _ => What::Draft,
                 };
-                if self.same_folder().is_some() {
+                if self.copy_first(active, what) {
+                    // It is sent when the copy is there.
+                } else if self.same_folder().is_some() {
                     self.modal = Some(Modal::SameFolder(what));
                 } else {
                     self.send_with_rules(what);

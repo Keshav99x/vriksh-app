@@ -156,6 +156,7 @@ fn main() {
                 let task = task.split_once("The user asks you:\n").map_or(task, |(_, task)| task.trim_start());
                 // Neither is what it adds after the user's words.
                 let task = task.split("\n\n[Vriksh: before anything else").next().unwrap_or_default().to_owned();
+                let task = if task.contains("Current user request:\nargs") { "args".to_owned() } else { task };
                 // A test can make it leave one message without an answer.
                 if std::fs::remove_file("quiet.txt").is_ok() {
                     continue;
@@ -177,6 +178,15 @@ fn main() {
                         std::fs::write(name, "The kitten sleeps for twenty hours.\n".repeat(200)).unwrap();
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "w", "name": "Write", "input": {} }] } }));
                         finish("made");
+                    }
+                    // "put a.txt=red; b.txt=" writes one file and deletes the other, and leaves a note about it.
+                    (Some(("put", files)), _) => {
+                        for file in files.split("; ") {
+                            let (name, text) = file.split_once('=').unwrap();
+                            if text.is_empty() { std::fs::remove_file(name).unwrap() } else { std::fs::write(name, format!("{text}\n")).unwrap() }
+                        }
+                        say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "w", "name": "Write", "input": {} }] } }));
+                        finish(&format!("I put {files}.\n\n```vriksh-notes\n{{\"why\": \"files\", \"decisions\": [\"Now it is {files}\"]}}\n```"));
                     }
                     // Works on a list of three until the test lets it go on.
                     _ if task.starts_with("work") => {

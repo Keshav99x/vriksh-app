@@ -45,14 +45,14 @@ fn compare<R>(before: &[u8], after: &[u8], look: impl FnOnce(&TextDiff<'_, '_, s
 }
 
 /// How many lines came, and how many went.
-pub(super) fn count(before: &[u8], after: &[u8]) -> Option<(usize, usize)> {
+pub(crate) fn count(before: &[u8], after: &[u8]) -> Option<(usize, usize)> {
     compare(before, after, |diff| {
         diff.ops().iter().filter(|op| op.tag() != similar::DiffTag::Equal).fold((0, 0), |(added, removed), op| (added + op.new_range().len(), removed + op.old_range().len()))
     })
 }
 
 /// The changed lines with a few around them, and how many more there are.
-pub(super) fn lines(before: &[u8], after: &[u8]) -> Option<(Vec<Line>, usize)> {
+pub(crate) fn lines(before: &[u8], after: &[u8]) -> Option<(Vec<Line>, usize)> {
     compare(before, after, |diff| {
         let (mut all, mut more) = (Vec::new(), 0);
         for (n, group) in diff.grouped_ops(AROUND).iter().enumerate() {

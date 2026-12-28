@@ -180,7 +180,7 @@ fn tokens(counted: Option<&Counted>, answered: bool, agent: &str) -> String {
 }
 
 /// Rounded to three digits, with commas.
-fn number(n: u64) -> String {
+pub(super) fn number(n: u64) -> String {
     let step = 10u64.pow(n.checked_ilog10().unwrap_or(0).saturating_sub(2));
     let digits = ((n + step / 2) / step * step).to_string();
     let mut said = String::new();

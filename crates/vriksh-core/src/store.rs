@@ -121,6 +121,11 @@ pub fn folder_key(path: &str) -> String {
     path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
+/// Where the notes of a chat wait that works in a copy, until something of it comes into the project.
+pub fn held_notes(chat: i64) -> String {
+    format!("copy {chat}")
+}
+
 pub struct Store {
     pub(crate) db: Connection,
     /// The connected agents. Everyone who has a copy sees every change.
@@ -214,6 +219,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS drafts (chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE, saved TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS waiting_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL REFERENCES chats (id) ON DELETE CASCADE, saved TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS step_outputs (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, text TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS job_chats (chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE, job INTEGER NOT NULL, place INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS about_me_lines (id INTEGER PRIMARY KEY, chat INTEGER NOT NULL, line TEXT NOT NULL UNIQUE, answered INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS waiting_notes (id INTEGER PRIMARY KEY, project TEXT NOT NULL, entry TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS agents (
@@ -441,6 +447,30 @@ impl Store {
         self.db.execute("DELETE FROM waiting_notes WHERE id = ?1", [id]).map(drop)
     }
 
+    /// The notes that wait under one name go to another, or away.
+    pub fn move_notes(&self, from: &str, to: Option<&str>) -> Result<()> {
+        match to {
+            Some(to) => self.db.execute("UPDATE waiting_notes SET project = ?2 WHERE project = ?1", [folder_key(from), folder_key(to)]),
+            None => self.db.execute("DELETE FROM waiting_notes WHERE project = ?1", [folder_key(from)]),
+        }
+        .map(drop)
+    }
+
+    /// The chats that do one job together: which job, and the place among them.
+    pub fn jobs(&self) -> Result<HashMap<i64, (i64, i64)>> {
+        let mut query = self.db.prepare("SELECT chat, job, place FROM job_chats")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+        rows.collect()
+    }
+
+    pub fn set_job(&self, chat: i64, job: Option<(i64, i64)>) -> Result<()> {
+        match job {
+            Some((job, place)) => self.db.execute("INSERT OR REPLACE INTO job_chats VALUES (?1, ?2, ?3)", [chat, job, place]),
+            None => self.db.execute("DELETE FROM job_chats WHERE chat = ?1", [chat]),
+        }
+        .map(drop)
+    }
+
     /// The projects that the user keeps out of the memory.
     pub fn kept_out(&self) -> Result<Vec<String>> {
         let mut query = self.db.prepare("SELECT project FROM kept_out")?;
@@ -636,6 +666,7 @@ impl Store {
     pub fn delete_chat(&self, id: i64) -> Result<()> {
         let write = self.db.unchecked_transaction()?;
         write.execute("DELETE FROM waiting_notes WHERE project = ?1", [format!("{}{id}", crate::everywhere::STANDALONE_QUEUE)])?;
+        write.execute("DELETE FROM waiting_notes WHERE project = ?1", [held_notes(id)])?;
         write.execute("DELETE FROM settings WHERE name = ?1", [format!("turn {id}")])?;
         write.execute("DELETE FROM settings WHERE name IN (SELECT 'turn ' || chat FROM side_chats WHERE main = ?1)", [id])?;
         write.execute(ITS_SIDE_CHATS, [id])?;

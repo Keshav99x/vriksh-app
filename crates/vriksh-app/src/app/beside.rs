@@ -224,7 +224,8 @@ impl VrikshApp {
         if side.busy {
             return;
         }
-        if side.chat.project != tab.chat.project {
+        if side.chat.project != tab.chat.project || side.place() != tab.place() {
+            side.copy.clone_from(&tab.copy);
             side.moved_to(&tab.chat.project);
             side.save(&self.store);
         }

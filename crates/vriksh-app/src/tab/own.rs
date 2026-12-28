@@ -37,7 +37,7 @@ impl Tab {
         });
         let Some(upto) = self.messages[..ends].iter().rev().find_map(|m| m.id) else { return };
         let rules = self.rules.as_ref().and_then(|rules| serde_json::to_string(rules).ok());
-        let own = OwnChat { conversation, folder: self.chat.project.clone(), upto, folders: self.told.clone(), rules, size: None };
+        let own = OwnChat { conversation, folder: self.place(), upto, folders: self.told.clone(), rules, size: None };
         self.keep(store.set_own_chat(self.chat.id, &self.chat.account, &own));
     }
 
@@ -74,7 +74,7 @@ impl Tab {
 
     fn find_earlier(&mut self, store: &Store) -> Option<Earlier> {
         let own = self.keep(store.own_chat(self.chat.id, &self.chat.account)).flatten()?;
-        if own.folder != self.chat.project && self.chat.agent != AgentKind::Codex || self.after(own.upto).is_none() {
+        if own.folder != self.place() && self.chat.agent != AgentKind::Codex || self.after(own.upto).is_none() {
             return None;
         }
         // Without the brief and the tools, which each conversation has.
@@ -89,7 +89,7 @@ impl Tab {
     }
 
     fn to_look_at(&self) -> u64 {
-        let folder = Path::new(&self.chat.project);
+        let folder = PathBuf::from(self.place());
         let mut files: BTreeSet<&str> = BTreeSet::new();
         for m in self.messages.iter().filter(|m| m.is_step()) {
             let (title, detail) = m.text.split_once('\n').unwrap_or((&m.text, ""));

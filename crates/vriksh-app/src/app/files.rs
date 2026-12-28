@@ -56,6 +56,30 @@ pub(super) fn show(ui: &mut Ui, files: &Files, at: usize, acts: &mut Vec<Act>) {
     acts.extend(wish.map(|wish| Act::Files(at, wish)));
 }
 
+/// The changed lines of a file, or why they are not shown.
+pub(super) fn lines(ui: &mut Ui, lines: &crate::tab::files::Lines) {
+    Frame::new().inner_margin(Margin { left: 24, right: 8, top: 2, bottom: 8 }).show(ui, |ui| match lines.as_ref() {
+        Ok((lines, more)) => {
+            for line in lines {
+                let (sign, colour, fill) = match line.sign {
+                    Sign::Gap => ("\u{2026}", dim(), Color32::TRANSPARENT),
+                    Sign::Same => (" ", dim(), Color32::TRANSPARENT),
+                    Sign::Added => ("+", ink(), look::veil(26)),
+                    Sign::Removed => ("\u{2212}", dim(), look::sunken(70)),
+                };
+                Frame::new().fill(fill).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(Label::new(RichText::new(format!("{sign} {}", line.text)).monospace().color(colour)).wrap());
+                });
+            }
+            if *more > 0 {
+                ui.label(RichText::new(format!("{more} more lines")).small().color(dim()));
+            }
+        }
+        Err(why) => _ = ui.add(Label::new(RichText::new(why).color(dim())).wrap()),
+    });
+}
+
 fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
     let mut wish = None;
     let lines = files.shown.get(&change.id);
@@ -81,26 +105,7 @@ fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
         }
     });
     if let Some(lines) = lines {
-        Frame::new().inner_margin(Margin { left: 24, right: 8, top: 2, bottom: 8 }).show(ui, |ui| match lines.as_ref() {
-            Ok((lines, more)) => {
-                for line in lines {
-                    let (sign, colour, fill) = match line.sign {
-                        Sign::Gap => ("\u{2026}", dim(), Color32::TRANSPARENT),
-                        Sign::Same => (" ", dim(), Color32::TRANSPARENT),
-                        Sign::Added => ("+", ink(), look::veil(26)),
-                        Sign::Removed => ("\u{2212}", dim(), look::sunken(70)),
-                    };
-                    Frame::new().fill(fill).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.add(Label::new(RichText::new(format!("{sign} {}", line.text)).monospace().color(colour)).wrap());
-                    });
-                }
-                if *more > 0 {
-                    ui.label(RichText::new(format!("{more} more lines")).small().color(dim()));
-                }
-            }
-            Err(why) => _ = ui.add(Label::new(RichText::new(why).color(dim())).wrap()),
-        });
+        self::lines(ui, lines);
     }
     wish
 }

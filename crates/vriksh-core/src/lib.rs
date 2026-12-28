@@ -9,6 +9,7 @@ pub mod changed;
 pub mod chosen;
 pub mod claude;
 pub mod codex;
+pub mod copies;
 pub mod earlier;
 pub mod everywhere;
 pub mod grok;

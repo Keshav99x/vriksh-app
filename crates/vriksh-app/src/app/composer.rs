@@ -120,6 +120,10 @@ fn attach(ui: &mut Ui, at: Rect, t: &mut Tab, acts: &mut Vec<Act>, voice: &voice
         if t.side.is_some() {
             return;
         }
+        if !t.in_job && Row::new(jobs::NAME).show(ui).clicked() {
+            acts.push(Act::Together);
+            ui.close()
+        }
         submenu(ui, Row::new("Slash commands"), "", |ui| {
             let sign = if t.chat.agent == AgentKind::Codex { '$' } else { '/' };
             if t.skills.is_empty() && Row::new("Type a command").show(ui).clicked() {

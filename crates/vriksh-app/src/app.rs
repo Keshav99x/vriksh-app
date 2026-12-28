@@ -54,6 +54,7 @@ mod composer;
 mod updates;
 mod usage_box;
 mod glide;
+pub mod jobs;
 mod todo;
 mod voice;
 pub mod message;
@@ -114,6 +115,10 @@ pub enum News {
     Find(String, find::News),
     /// Which files a turn has changed.
     Files(vriksh_core::snapshots::Told),
+    /// How far the copy for a chat is.
+    Copied(i64, jobs::Copied),
+    /// What the agents of a job made.
+    Compared(i64, u64, jobs::Found),
     /// The folders of projects that are not there.
     Missing(HashSet<String>),
 }
@@ -148,6 +153,7 @@ enum Modal {
     /// These files were changed again after the turn that is taken back: the place of its message, and one file or all.
     UndoFiles(usize, Option<i64>, Vec<String>),
     ClearCopies,
+    EndJob(i64),
 }
 
 /// What the user sends.
@@ -176,6 +182,11 @@ enum Do {
 /// Clicks are gathered while drawing and carried out afterwards.
 enum Act {
     New,
+    /// In one of several chats that are side by side.
+    In(i64, Box<Act>),
+    /// Several agents do one job in the project of this chat.
+    Together,
+    Job(i64, jobs::Wish),
     /// The list of what was decided, refused and left open in a chat.
     Points(i64),
     /// Save this chat as a file.
@@ -372,6 +383,7 @@ pub struct VrikshApp {
     /// The side chat of each chat that had one since the start.
     pub sides: HashMap<i64, Tab>,
     beside: beside::Beside,
+    jobs: jobs::Jobs,
     /// The memory of all projects. Tests that are not about it have none.
     memory: Option<Arc<Everywhere>>,
     /// Copies of the files that agents change. Tests that are not about it have none.
@@ -452,6 +464,7 @@ impl VrikshApp {
             browsing: Default::default(),
             sides: HashMap::new(),
             beside: beside::Beside::new(ctx),
+            jobs: jobs::Jobs::load(&store, programs.data.as_deref()),
             memory,
             snapshots: None,
             page: None,
@@ -541,6 +554,7 @@ impl VrikshApp {
         tab.links = self.links.clone();
         tab.memory = self.memory.clone();
         tab.use_snapshots(self.snapshots.clone());
+        self.into_job(&mut tab);
         // What could not be written last time.
         tab.write_kept(&self.store);
         if tab.chat.project.is_empty() {
@@ -632,7 +646,7 @@ impl VrikshApp {
     fn mark_search(&mut self) {
         for at in 0..self.tabs.len() {
             let project = self.tabs[at].chat.project.clone();
-            self.tabs[at].search = !project.is_empty() && self.find_state(&project).on;
+            self.tabs[at].search = !project.is_empty() && !self.tabs[at].in_job && self.find_state(&project).on;
         }
     }
 
@@ -643,6 +657,11 @@ impl VrikshApp {
         let (programs, tell) = (&self.programs, &self.tell);
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.connect(programs, tell);
+        }
+        // All that are side by side show their models.
+        if let Some(job) = self.job() {
+            let chats = self.jobs.chats(job);
+            self.tabs.iter_mut().filter(|t| chats.contains(&t.chat.id)).for_each(|t| t.connect(&self.programs, &self.tell));
         }
     }
 
@@ -655,7 +674,7 @@ impl VrikshApp {
             }
         }
         self.look_who_works();
-        let (mut changed, mut renamed) = (Vec::new(), false);
+        let (mut changed, mut ended, mut renamed) = (Vec::new(), Vec::new(), false);
         while let Ok(news) = self.news.try_recv() {
             match news {
                 News::Agent(chat, run, event) => {
@@ -676,6 +695,9 @@ impl VrikshApp {
                     renamed |= tab.chat.title != title;
                     if was_busy && !tab.busy && tab.search && tab.worked() {
                         changed.push(tab.chat.project.clone());
+                    }
+                    if was_busy && !tab.busy && tab.in_job {
+                        ended.push(chat);
                     }
                     if let Some(page) = tab.open_page.take() {
                         ctx.open_url(egui::OpenUrl::new_tab(page));
@@ -716,6 +738,8 @@ impl VrikshApp {
                     }
                 }
                 News::Files(told) => self.told_files(told),
+                News::Copied(chat, said) => self.copied(chat, said),
+                News::Compared(job, run, found) => self.compared(job, run, found),
                 News::Browse(wish) => self.browse(wish),
                 News::Browser(run, view) => self.browser_says(run, view),
                 News::Release(said, asked) => self.release_said(said, asked),
@@ -742,6 +766,9 @@ impl VrikshApp {
         }
         if renamed {
             self.reload();
+        }
+        for chat in ended {
+            self.worked_in_job(chat);
         }
         for project in changed {
             self.update_search(&project, ctx);
@@ -844,7 +871,7 @@ impl VrikshApp {
     fn same_folder(&self) -> Option<&str> {
         let tab = self.tabs.get(self.active).filter(|t| !t.chat.project.is_empty())?;
         let same = |a: &str, b: &str| a.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']));
-        let other = |t: &&Tab| t.chat.id != tab.chat.id && t.busy && t.may_write() && same(&t.chat.project, &tab.chat.project);
+        let other = |t: &&Tab| t.chat.id != tab.chat.id && t.busy && t.may_write() && same(&t.place(), &tab.place());
         tab.may_write().then(|| self.tabs.iter().find(other)).flatten().map(|t| t.chat.title.as_str())
     }
 
@@ -916,11 +943,17 @@ impl VrikshApp {
         if tab.started() {
             tab.chat.open = false;
             tab.save(&self.store);
-        } else if self.store.delete_if_empty(chat).is_ok_and(|gone| !gone) {
-            // Something is typed in it.
-            tab.chat.open = false;
-            tab.name_unsent(&self.store);
-            tab.save(&self.store);
+        } else {
+            match self.store.delete_if_empty(chat) {
+                Ok(true) => self.forget_copy(chat),
+                Ok(false) => {
+                    // Something is typed in it.
+                    tab.chat.open = false;
+                    tab.name_unsent(&self.store);
+                    tab.save(&self.store);
+                }
+                Err(_) => {}
+            }
         }
         if self.active > at || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -976,6 +1009,9 @@ impl VrikshApp {
         tab.skills.clear();
         tab.save(&self.store);
         tab.connect(&self.programs, &self.tell);
+        if !beside {
+            self.mode_in_job(at);
+        }
     }
 
     pub fn draw(&mut self, ui: &mut Ui) {
@@ -1020,14 +1056,18 @@ impl VrikshApp {
         }
     }
 
-    fn chat(&mut self, ui: &mut Ui) {
-        let blur_header = self.glass.blur_header();
+    /// The chat that is active. In a column it stands beside others, and only one of those is the one the user is in.
+    fn chat(&mut self, ui: &mut Ui, column: Option<bool>) {
+        let blur_header = self.glass.blur_header() && column.is_none();
+        let main = column.unwrap_or(true);
+        // What the title bar covers.
+        let top = if column.is_some() { 4. } else { 54. };
 
         if self.tabs.is_empty() {
             return self.first_start(ui);
         }
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        if self.looked_in.replace(tab.chat.id) != Some(tab.chat.id) {
+        if main && self.looked_in.replace(tab.chat.id) != Some(tab.chat.id) {
             tab.look_at_length();
         }
         let acts = &mut self.acts;
@@ -1041,17 +1081,18 @@ impl VrikshApp {
         let same_account = same_account.filter(|_| self.same_hidden.as_ref() != label).zip(label.cloned());
         let id = tab.chat.id;
         let area = ui.max_rect();
-        let progress = look::moved(ui.ctx(), egui::Id::unique(("sent", id)), tab.started(), 0.27);
+        let progress = if column.is_some() { 1. } else { look::moved(ui.ctx(), egui::Id::unique(("sent", id)), tab.started(), 0.27) };
         let height_id = ui.scope_id().with(("composer height", id));
         let height = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(102.);
         let bottom = area.bottom() - 10.;
         let y = egui::lerp((area.center().y - height * 0.4)..=(bottom - height), progress)
-            .max(area.top() + 54.)
-            .min(bottom - height.min(area.height() - 54.));
+            .max(area.top() + top)
+            .min(bottom - height.min(area.height() - top));
         let markdown = &mut self.markdown;
         self.beside.marks.clear();
         if tab.started() {
-            let room = message::Room { area, above: 70., below: height + 32., rail: 48., margin: 34., beside: false };
+            let (above, rail, margin) = if column.is_some() { (8., 4., 14.) } else { (70., 48., 34.) };
+            let room = message::Room { area, above, below: height + 32., rail, margin, beside: false };
             let (browsing, open) = (&self.browsing, self.layout.beside());
             message::all(ui, tab, room, markdown, &mut self.glide, acts, &mut self.beside.marks, |ui, acts| {
                 if !open {
@@ -1064,9 +1105,9 @@ impl VrikshApp {
             }
         }
         self.beside.over = area.with_max_y(y);
-        let w = (area.width() - 48.).min(COLUMN);
+        let w = (area.width() - if column.is_some() { 16. } else { 48. }).min(COLUMN);
         let rect = egui::Rect::from_min_max(egui::pos2(area.center().x - w / 2., y), egui::pos2(area.center().x + w / 2., bottom));
-        if !tab.started() {
+        if !tab.started() && column.is_none() {
             let mut head = ui.new_child(egui::UiBuilder::new().max_rect(rect.translate(vec2(0., -52.))));
             head.vertical_centered(|ui| {
                 ui.label(RichText::new("What should we work on?").font(egui::FontId::new(23., look::bold())));
@@ -1083,7 +1124,9 @@ impl VrikshApp {
         // A question gets more room, so that its buttons are in view in a small window too.
         let share = if tab.asks.is_empty() && !self.browsing.asks(id) { 0.48 } else { 0.7 };
         ScrollArea::vertical().id_salt("alerts").max_height((area.height() * share).max(110.)).overlay(&mut dock, |ui| {
-            if new_version {
+            if !main {
+                // Once is enough.
+            } else if new_version {
                 notices::new_version(ui, acts);
             } else {
                 self.updates.line(ui, acts);

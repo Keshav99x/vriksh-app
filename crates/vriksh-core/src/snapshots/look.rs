@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A larger file is only seen to change. No copy of it is kept.
-pub(super) const LARGEST: u64 = 10 << 20;
+pub(crate) const LARGEST: u64 = 10 << 20;
 /// The copies of one folder are at most this large before they are packed. The largest files are left out first.
 const MOST_BYTES: u64 = 300 << 20;
 /// A folder with more files than this is left alone.
@@ -64,7 +64,7 @@ impl Seen {
 }
 
 /// Windows takes "A.txt" and "a.txt" for one file.
-pub(super) fn key(path: &str) -> String {
+pub(crate) fn key(path: &str) -> String {
     if cfg!(windows) { path.to_lowercase() } else { path.to_owned() }
 }
 
@@ -72,18 +72,18 @@ pub(super) fn nanos(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
-fn changed(about: &Metadata) -> i64 {
+pub(crate) fn changed(about: &Metadata) -> i64 {
     about.modified().map_or(0, nanos)
 }
 
 /// Whether the name alone says that a file holds keys. No copy is made of those.
-fn holds_keys(path: &str) -> bool {
+pub(crate) fn holds_keys(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
     name.starts_with(".env") || ["id_rsa", "id_ed25519", "auth.json", ".credentials.json", ".npmrc", ".netrc"].contains(&name.as_str()) || [".pem", ".key", ".pfx", ".p12", ".kdbx", ".env"].iter().any(|end| name.ends_with(end))
 }
 
 /// What Vriksh itself writes into a project. It has an Undo of its own.
-fn own_files(folder: &Path) -> Vec<&'static str> {
+pub(crate) fn own_files(folder: &Path) -> Vec<&'static str> {
     use crate::memory::{CONTEXT, FILE, RECIPES};
     let mut own = vec![FILE, "project.md.new", CONTEXT, "context.md.new", crate::images::FOLDER];
     // Someone else's folder may have this name too.
@@ -93,10 +93,10 @@ fn own_files(folder: &Path) -> Vec<&'static str> {
     own
 }
 
-type Met = (String, PathBuf, Metadata);
+pub(crate) type Met = (String, PathBuf, Metadata);
 
 /// All files that count, and all folders. What Git ignores is left out.
-fn walk(folder: &Path) -> Option<(Vec<Met>, BTreeSet<String>)> {
+pub(crate) fn walk(folder: &Path) -> Option<(Vec<Met>, BTreeSet<String>)> {
     let own = own_files(folder);
     let walk = ignore::WalkBuilder::new(folder)
         .hidden(false)
@@ -136,7 +136,7 @@ fn largest(files: &[Met]) -> u64 {
     sizes.into_iter().take_while(|size| { all += size; all <= MOST_BYTES }).last().unwrap_or(0)
 }
 
-pub(super) fn hash(bytes: &[u8]) -> Kept {
+pub(crate) fn hash(bytes: &[u8]) -> Kept {
     Sha256::digest(bytes).into()
 }
 

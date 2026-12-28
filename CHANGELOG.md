@@ -5,6 +5,16 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.32.0 - 2026-12-28
+
+### Added
+- **Several agents on one job,** in the menu of the plus. Up to four agents stand side by side and get the same task, or each one of its own. You see how each stands, what it has used and how full its
+  limit is. You can write to all of them, to one, or stop all. Chats with one agent stay as they are.
+- **Each works in its own copy of the project,** so it need not ask for every file. Nothing in your project changes before you take it.
+- **Compare what they made,** file by file, and choose whose version you want. If your project has another version of a file meanwhile, Vriksh says so and never chooses for you. What you took stands in
+  the chat with an **Undo**.
+- **Notes of an agent** reach `project.md` only when you have taken files from it. Only one agent of a job uses the browser at a time.
+
 ## 0.31.0 - 2026-12-28
 
 ### Added
