@@ -55,6 +55,9 @@ fn every_section_opens_from_the_list_in_any_window() {
         assert!(h.query_by_label("New chat").is_none(), "it takes the place of the chats");
         for section in Section::ALL {
             let (name, title, _) = section.words();
+            // In a small window the list has to be scrolled first, as with a screen reader.
+            h.get_all_by_label(name).min_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().scroll_to_me();
+            h.run_steps(20);
             click(&mut h, name);
             assert_eq!(app(&mut h).settings, Some(section));
             let title = h.get_by_label(title).rect();
@@ -79,6 +82,9 @@ fn choices_are_kept_and_escape_goes_one_step_at_a_time() {
     // With an NVIDIA card there are other models.
     let (choice, kept) = if vriksh_app::whisper::has_card(None) { ("Whisper Small", "\"small\":true") } else { ("Exact", "\"dictation_exact\":true") };
     click(&mut h, choice);
+    // With such a card there is more above it, and it may be out of view.
+    h.get_by_label("Show the words while I speak").scroll_to_me();
+    h.run_steps(20);
     click(&mut h, "Show the words while I speak");
     click(&mut h, "Agents");
     click(&mut h, "Options for Codex 2");

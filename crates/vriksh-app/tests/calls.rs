@@ -126,9 +126,11 @@ fn an_agent_is_called_in_with_an_at() {
     if let Ok(to) = std::env::var("SHOTS") {
         h.render().unwrap().save(format!("{to}call-in.png")).unwrap();
     }
-    h.key_press(egui::Key::Enter);
+    h.key_press(egui::Key::Tab);
     h.run_steps(5);
-    assert_eq!(app(&mut h).tabs[0].draft, "Look at it with @Codex 1 ");
+    h.event(egui::Event::Text("now".into()));
+    h.run_steps(5);
+    assert_eq!(app(&mut h).tabs[0].draft, "Look at it with @Codex 1 now", "the keyboard stays in the message box");
     assert!(h.query_by_label("Codex 2").is_none() && !app(&mut h).tabs[0].started());
     // Who writes the name has said yes, once.
     std::fs::write(folder.path().join("given.txt"), "").unwrap();

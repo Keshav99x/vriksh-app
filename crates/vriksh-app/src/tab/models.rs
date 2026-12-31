@@ -143,7 +143,7 @@ impl Tab {
 }
 
 /// A name to read for an id whose agent has not told one: "Opus 5.6" for "claude-opus-5-6-20260901".
-fn tidy(id: &str) -> String {
+pub(crate) fn tidy(id: &str) -> String {
     let id = id.trim_end_matches("[1m]");
     let id = id.rsplit('/').next().unwrap_or(id);
     if id.is_empty() || id == "default" {

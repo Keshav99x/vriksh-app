@@ -125,6 +125,11 @@ The app keeps the full saved chat locally.
 - `earlier_messages` (`earlier.rs`) reads the rest: only this chat, only reading, at most 3,600 bytes for each call, and a long message in parts.
   It is there only in a chat that changed hands. The last 3,000 bytes of what a command said are kept for it (`step_outputs`), without what looks like a key.
 
+**Going on when the limit starts anew** (`tab/resets.rs`) is only done when the user asks for it, once, and with the same account. Claude Code says the time with the limit. Codex says it with the use of its limits,
+so the latest reset of those that are used up counts. It waits one minute longer, because clocks differ. A message of the user, another agent, going back or closing the tab ends the plan. After a start of Vriksh that came
+too late it asks, because nobody expects a chat to begin work hours later. After a sleep of the PC it goes on when the PC wakes, because the user left it open for that. If another chat works in the same folder, it waits for that one. A request that got no answer is sent again, else "Go on where you stopped.".
+At another limit the user decides again.
+
 **Where it goes.** Codex gets Vriksh's part with `thread/inject_items`, just before the message, so the chat in the user's Codex account shows and
 is named after what they wrote. This was tried with the real Codex 0.180.0 against a stand-in for the model: it is sent once, and is still there
 after the conversation is opened again. A version without it gets everything in one message. It is not put into `developerInstructions`: they
@@ -174,6 +179,13 @@ Steps that follow each other are one section, closed at first: "Running commands
 commands" with how many failed. Questions stay outside of it. A command is shown without the shell around it, and its
 details have all of it. Another agent that was asked keeps a card of its own, because its answer matters.
 
+**What a command says** (`said.rs`) is shown from its end, at most 3,000 bytes. The last line is held back until it is complete, because half of a key is not known as one. Codex sends it bit by bit, OpenCode and Grok Build all of it each time,
+and Claude Code only at the end. It is made ready only while the section is open, so a very loud command costs nothing. What is kept in `step_outputs` is read when the step is opened.
+
+**Helpers of an agent** (`Event::Within`, `tab/inside.rs`) are shown below the step that started them, because they have no place among the agent's own. Claude Code names the step, Codex gives each helper a conversation of its own, and
+what comes before its step is known waits for that. For ACP agents that use another conversation it is the step that runs. A helper of a helper stands with the first one. The last 200 things are kept. Neither the handover nor the memory has
+them: the agent itself got the answer.
+
 While the agent works, an agent without a plan of its own shows its last six steps as short points at the end of the chat. They come from its steps, so they cost no tokens.
 
 ## project.md
@@ -201,6 +213,24 @@ agent tells about that. It leaves out what tools make for themselves, and gives 
 the agent's own word about changed files counts. A file that another program changes in the meantime counts as well.
 
 **"Saved to project.md", or to context.md, opens** and shows the reason and the exact lines. Its Undo takes out only those lines.
+
+**Memory under a reply** shows the new rules, matches and handover Vriksh included with that request. The text is captured when the
+request is made and filtered for secrets. It stays in the local chat database with the reply, including on a branch. The token count
+uses the same estimate as handovers. It covers only the displayed text. An agent may already have rules from earlier messages.
+
+**Review memory** checks local files on demand. A version in Cargo.toml or package.json, a missing relative path, overlapping rules
+and evidence of completed work give suggestions. Similar wording can mean different things, so each change needs a click. Vriksh
+checks the evidence again under the memory write lock and keeps a copy for Undo. The same review can copy instructions from the
+two root files AGENTS.md and CLAUDE.md. Instructions in subfolders belong to those subfolders. Imports are one-time copies.
+
+**Rule endings matter.** Vriksh saves new rules in full. For a shortened old line it offers a replacement when one full entry
+matches in the saved history. A short follow-up can use a word from the previous request or one distinctive term, within the
+existing 700-byte limit for matching notes. These checks run locally without an agent call.
+
+**Auto compact** in the long memory warning uses the current agent to pick numbered historical notes to move. The app alone
+writes the files. It copies selected lines into searchable context word for word and removes only exact duplicates of active notes.
+It checks that both files are still the same before saving. The result lists each change and estimates the size of the next handover.
+Undo restores the saved pair of files if neither changed again.
 
 **A project.md that Vriksh did not make** is asked about once: add below, use `.vriksh/project.md` instead, or save
 nothing. The notes wait until the answer, which is kept for the project.
@@ -267,7 +297,7 @@ a command or a helper.
   change of them is listed. What Git ignores, folders such as `node_modules` and Vriksh's own notes are not looked at. A folder with more than 60,000 files is left alone, and the chat says so.
 - **Undo writes the bytes from before,** keeps what was in the file until then, and so can always be taken back. It asks when the file was changed after the turn.
 - **The memory follows** (`memory::follow`), because an agent would else read of files that are not there. With all files undone, what tells of the work goes: changes, what worked, how a part works, facts and where the
-  chat stands, and a finished task is open again. With some, only lines that name one of them. The user's decisions and wishes, errors, recipes and the log stay. Each line that went is kept with the message, so
+  chat stands, and a finished task is open again. Finished work that was never on the list goes too. With some, only lines that name one of them. The user's decisions and wishes, errors, recipes and the log stay. Each line that went is kept with the message, so
   Put back works after a restart. A line that somebody changed since is never touched, and a newer value is never replaced by an older one.
   Put back never goes over something newer. A file below a folder that has become a link is left alone. Neither works while an agent is busy in the folder.
 - **Two chats in one folder** cannot be told apart, so there is no undo for the whole turn then, only for single files.
@@ -487,8 +517,23 @@ MCP servers and skills that the user adds once. `servers.rs`, `skills.rs` and `c
   ticked at first. If a Codex has a server for Blender in its own settings, it is left out in a chat with Vriksh's own. Its settings are never written.
 - **Servers from the settings of one agent** are listed and can be taken over (`skills/servers.rs`). Only the names of their keys are read, never the values, so the user types each key once. The settings of that agent stay as they are.
 - **A fitting skill** that is off in the chat is named in one line above the message box. That is decided on the PC, by the words of the message, and nothing is switched on by itself.
+  The line goes when the sentence or the paragraph ends in which it came up, and stays away until the next message: who has not taken it by then does not need it.
 - **An address** goes through the `curl` of Windows. Signing in to a server over the web is not offered.
 - **Skills** are copied, and a removed one is moved to `removed-skills`. **Plugins** are made for one kind of agent, so their names are only shown.
+
+### Calling a skill, and saving one
+
+`slash.rs` and `save_skill.rs` in the app, `skills/written.rs` in the core.
+
+- **One sign for all agents.** The user types `/name`, and `Tab::wired` turns it into what the agent knows. Tried on 29 Dec 2026 with the real programs and a stand-in for the model: Claude Code 2.1.358 finds a skill of Vriksh by its
+  plain name, although it lists it as `name:name`. OpenCode 1.19.6 has skills among its commands. Codex 0.180.0 reads a skill only after `$name`, and takes `/name` for plain words. Grok Build is told which file to read.
+- **Only at the start of a message**, because Claude Code and OpenCode know a command only there. A selected part of the chat goes below it.
+- **Enter picks from the list, but sends a name that is complete.** After Esc the list stays closed until the slash is gone.
+- **A skill that is off here** stands last in the list. It is switched on when the message is sent and not when it is looked at.
+- **The draft is written by the agent of the chat** in a conversation of its own, which can only read, so nothing of it is in the chat. It gets the message and, below a reply, up to 8,000 letters of that. What looks like a password is hidden from it.
+- **If the agent cannot write it**, the box has the exact words of the user, and says why.
+- **On everywhere** is a row for the project `*`. A project that leaves it out has a row `not <item>`. Only skills have this, because the descriptions of tools cost tokens in each message.
+- **An update keeps** the other lines at the top of the file, and the file from before goes to `removed-skills`.
 
 ### Finding servers and skills
 
@@ -605,6 +650,78 @@ and goes with its main chat.
   if the project has another chat. Claude Code gets its name and reads the rest when it needs it. For the other agents its description is about 200 tokens.
 - `points.rs` keeps the lines of the notes that say what was decided, refused or left open. Half of the words of a line must stand in one message of this turn or the one before, else it is not kept. No model is asked.
 
+## Agents that rest
+
+An open agent holds 80 to 500 MB of memory with its helper programs. T3 Code ends them after 2 minutes, and its users complain
+about waiting. Vriksh ends one only by these three rules of the user (29 December 2026):
+
+- **Only when the cheap time is over.** Anthropic keeps a chat ready for one hour after its last use on a plan, and for 5 minutes
+  with an API key (https://code.claude.com/docs/en/prompt-caching). OpenAI names no end for Codex. So it is 65 minutes for both. For an agent that
+  got no message since it started, the last message of the chat counts.
+- **Never when something would be lost.** It stays while it works, asks, is called by another agent, waits for a limit, or has messages
+  waiting. It also stays with helpers in the background (Claude Code tells the list), with a planned wake-up, with programs that it
+  started after its first answer and that still run (Windows tells which are in its job; tool servers that need some seconds to start,
+  and the helper that Codex keeps from its first command on, do not count), and when the user allowed something for the
+  whole chat, because only the running program knows that. If any of this cannot be known, it stays.
+- **Only where it was measured that a restart costs nothing.** OpenCode and Grok Build were not measured, so they stay. The numbers are
+  in the table below.
+
+It starts again when the user begins to write, not when they only look at the chat.
+
+Measured on 29 December 2026 on the user's PC, with Haiku 5.5 and GPT-5.6-Luna at low thinking, in chats of 30,000 to 60,000 tokens.
+Two chats of each agent got the same messages. One stayed open, the other was ended after each reply. The numbers are what the next
+message read anew, and how much of the chat came from the cache:
+
+| Pause | Claude Code stays | Claude Code restarts | Codex stays | Codex restarts |
+| --- | --- | --- | --- | --- |
+| none | 1,214 (97%) | 4,118 (93%) | 47 (99%) | 617 (97%) |
+| none, again | 88 (99%) | 1,043 (98%) | 45 (99%) | 48 (99%) |
+| 10 minutes | 214 (99%) | 84 (99%) | 31 (99%) | 31 (99%) |
+| 65 minutes | 58,888 (0%) | 44,954 (28%) | 242 (99%) | 215 (99%) |
+
+So after 65 minutes Claude Code reads everything anew even when it stayed, and Codex reads nearly nothing anew in either case. The 28%
+are most likely the common beginning that the other chat had read 6 seconds before, and no gain of the restart. Every restarted chat still
+knew what was said. The first word came 1 to 2 seconds later with Claude Code and 2 to 4 with Codex, which is why the agent starts
+when the user begins to write. It was one run, with light models and no longer chats.
+
+**Shortening.** After the hour, the next message pays for the whole chat again, whether the agent stayed or not. Claude Code shortens
+chats of 200,000 tokens and more by itself after about 54 minutes, but only in a terminal
+(https://claude.com/changelog/claude-code-idle-compaction). Vriksh asks for the same with `/compact`. With 200,000 tokens, reading them once more from the cache
+costs about as much as 20,000 fresh ones, and reading them all anew about 400,000 at the price of an hour. Below that size, and for Codex, there is little or
+nothing to save, so nothing is done. It does not happen close to a limit, and
+only with an account that has limits, because without a plan the cheap time is only 5 minutes. It happens once until
+the user writes again. Tried with the real Claude Code and a chat of 62,000 tokens, the next message read 43,000. What Claude Code itself
+says after shortening is less (13,000), because it leaves out its own rules and tools, so the chat tells the number of the next real message.
+
+## Search in all chats
+
+SQLite keeps an index of every three letters (FTS5, trigram), which works for every language and inside words. The index holds no
+text, and each hit is looked up in the messages, so what is deleted is never found. With 100,000 messages a search takes 1 to 2 ms, and
+took 60 before. Words of one or two letters are not in the index, so for them all messages are read, in about 10 ms.
+
+A thread of its own searches, fills the index in small parts, and moves what was saved from SQLite's log into the file. The window
+writes only to the log and does not wait for the disk (`synchronous = NORMAL`). When Vriksh ends in the middle, nothing is lost. When the
+PC loses its power, the last second or two may be missing, and the file stays whole.
+
+An older Vriksh can open the same chats. It only notes what changed, and the next start of a new one takes that in.
+
+## Small things that turn
+
+The ring at an agent that works was drawn as often as the screen can show, up to 165 times a second, for hours. Now it is 30 times, and
+10 behind other windows. Words that arrive are gathered for a 30th of a second.
+
+## Going back, and branches
+
+`forks.rs` and `tab/forks.rs`.
+
+- **Going back** keeps the chat with its name, folder, side chat and pins, and moves what came later to a new chat that is put away. The messages that move keep their ids, because files, points and memory find them by those, and the copies of
+  what came before get lower ones: messages stand in the order of their ids. The agent's own conversation goes with them. No agent can cut its conversation short in the same way, so the chat begins a new one with the usual handover.
+  An agent that was here only before that place keeps its own.
+- **With the files** each change is taken back from the newest to the oldest, as with Undo, and the memory follows in the same way. A file that was changed while another chat worked in the folder stays, and is named.
+- **A branch** gets copies, so nothing of it touches the first chat. Undo of files and memory stays where the work was done. A chat without a project has a folder of its own, so the branch says where the files are.
+- Chats of a job have neither, because each works in a copy that belongs to the job.
+- **Unread and put away** are tables of their own. A chat is seen when it is in front and Vriksh is the active window. Reading a chat that is put away does not bring it back, writing in it does.
+
 ## What a reply shows
 
 `rich.rs`. The text of a reply is never changed, so copying, searching and handing over work as before.
@@ -675,6 +792,37 @@ drawn, and never sent back. With the next message the old list goes away.
   Vriksh makes a copy with a larger one, named `vriksh-…`, which shares the large files. The model of the user stays as it is.
 - **The provider is called `this-pc`** and not `ollama`, so that settings of the user's own stay as they are.
 
-## Left for later
+## The menu, the shortcuts and the message box
 
-An editor.
+`app/menu.rs`, `app/shortcuts.rs`, `app/writing.rs` and `app/names.rs`.
+
+- **One list of things to do.** The menu, the shortcuts and the settings read the same list, so none of them can name something that another does not know.
+- **The terminal and a web page keep their keys** while the user is in them. Ctrl+C and Ctrl+W mean something there. Only the key of the terminal itself still closes it.
+- **Keys that write something cannot be chosen,** such as a letter alone or Ctrl+Alt, which is AltGr. Neither can those for copying, pasting and undoing.
+- **Ctrl+K and Ctrl+W no longer delete text** in the message box. egui took them from Unix terminals, and in other apps for Windows they open a menu and close a tab.
+- **Enter sends while files are listed after @,** unless one was chosen with the arrows. An @ is also part of ordinary text, and a message must not change by itself. Agents and skills keep their Enter.
+- **An earlier chat is named with its number,** and nothing of it is copied. The agent reads what it needs with the tool it already has, which costs fewer tokens.
+- **A long paste becomes a file from 10,000 characters on.** The agent can then read parts of it, and it is not sent again with each turn.
+
+## The usage page
+
+`usage.rs` in the core and `app/usage_page.rs`. Limits are what the agent said last, with the time. Tokens are counted by Vriksh for each day, account and model, from 0.38 on: older chats only have a sum
+without days, and guessing them would be wrong. "At least" stands where an agent told only a part. There is no price, because a subscription has none for a token.
+
+## Reading aloud
+
+`speak.rs` and `app/aloud.rs`. Windows speaks (`SpeechSynthesizer`), so nothing has to be downloaded and nothing is sent. Code and links are only mentioned, because nobody can follow them by ear.
+
+## Colours and animations
+
+Animations are one switch, off at first, so everything moves. A third choice that follows Windows was tried and left out: one switch is easier to understand.
+
+A colour changes only the grounds and the strongest buttons. Warnings, errors and the colours of code stay. A test measures every colour, dark and light, over every desktop: 4.5 at least, and 7 for dim text with strong contrast.
+
+## Code review and screenshots
+
+- The Git panel and chat share the same coloured diff. Side-by-side view pairs deleted and added lines. A line click adds a reference to the chat draft. The comparison between copies shows line numbers for each copy.
+- Open file in the Git panel starts in the project folder. The editor handles small UTF-8 files, keeps their line endings and checks for newer changes before saving.
+- Start, Test and Build open a new terminal. Cargo projects use Cargo commands. For npm, buttons match scripts in package.json.
+- Pull requests use the user's GitHub CLI sign-in. Creating a pull request requires an already pushed branch. The app opens it as a draft by default.
+- The browser marks a still frame. Window capture previews a visible window. Both attach through the normal draft flow.

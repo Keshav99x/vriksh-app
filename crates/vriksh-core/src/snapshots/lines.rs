@@ -25,6 +25,8 @@ pub enum Sign {
 pub struct Line {
     pub sign: Sign,
     pub text: String,
+    pub before: Option<usize>,
+    pub after: Option<usize>,
 }
 
 /// `None` if it is no text, or a very long one.
@@ -57,7 +59,7 @@ pub(crate) fn lines(before: &[u8], after: &[u8]) -> Option<(Vec<Line>, usize)> {
         let (mut all, mut more) = (Vec::new(), 0);
         for (n, group) in diff.grouped_ops(AROUND).iter().enumerate() {
             if n > 0 && all.len() < MOST {
-                all.push(Line { sign: Sign::Gap, text: String::new() });
+                all.push(Line { sign: Sign::Gap, text: String::new(), before: None, after: None });
             }
             for change in group.iter().flat_map(|op| diff.iter_changes(op)) {
                 if all.len() >= MOST {
@@ -71,7 +73,7 @@ pub(crate) fn lines(before: &[u8], after: &[u8]) -> Option<(Vec<Line>, usize)> {
                 };
                 let line = change.value().trim_end_matches(['\n', '\r']).replace('\t', "    ");
                 let text = line.char_indices().nth(WIDEST).map_or(line.clone(), |(cut, _)| format!("{}\u{2026}", &line[..cut]));
-                all.push(Line { sign, text });
+                all.push(Line { sign, text, before: change.old_index().map(|n| n + 1), after: change.new_index().map(|n| n + 1) });
             }
         }
         (all, more)

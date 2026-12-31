@@ -364,7 +364,7 @@ fn every_agent_tells_its_to_do_list() {
     assert_eq!(hear(&mut codex, told), list(Some(ToolStatus::Running)));
 
     let mut opencode = open_opencode(Settings::default());
-    let told = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1", "update": { "sessionUpdate": "plan", "entries": [
+    let told = json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s", "update": { "sessionUpdate": "plan", "entries": [
         { "content": "Write the parser", "priority": "high", "status": "completed" }, { "content": "Test it", "priority": "low", "status": "pending" }] } } });
     assert_eq!(hear(&mut opencode, told), list(None));
 
@@ -811,11 +811,15 @@ fn the_output_of_a_command_that_worked_is_told_by_each_agent() {
         output(&hear(&mut codex, json!({ "method": "item/completed", "params": { "threadId": "t1", "turnId": "u1", "item": item } })))
     };
     assert_eq!((item("completed").as_deref(), item("failed")), (Some("212 passed"), None));
+    // Why it failed stands in its row, without the signs for a terminal.
+    let odd = json!({ "type": "commandExecution", "id": "d", "command": "cargo run", "status": "failed", "aggregatedOutput": "\u{1b}[?9001h\u{1b}[2J\u{1b}[Hno port\u{1b}]0;codex.exe\u{7}\u{1b}[?25h\r\n" });
+    let told = hear(&mut codex, json!({ "method": "item/completed", "params": { "threadId": "t1", "turnId": "u1", "item": odd } }));
+    assert!(matches!(&told[..], [Event::Tool { detail, .. }] if detail == "cargo run\n\nno port"), "{told:?}");
 
     let mut opencode = open_opencode(Settings::default());
     let update = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "kind": "execute", "status": "completed", "rawInput": { "command": "cargo test" },
         "content": [{ "type": "content", "content": { "type": "text", "text": "212 passed" } }] });
-    assert_eq!(output(&hear(&mut opencode, json!({ "method": "session/update", "params": { "sessionId": "s1", "update": update } }))).as_deref(), Some("212 passed"));
+    assert_eq!(output(&hear(&mut opencode, json!({ "method": "session/update", "params": { "sessionId": "s", "update": update } }))).as_deref(), Some("212 passed"));
 }
 
 #[test]
@@ -942,4 +946,116 @@ fn opencode_gets_the_models_of_this_pc_only_when_there_are_some() {
     assert_eq!(here["options"]["baseURL"], "http://127.0.0.1:11434/v1");
     assert_eq!(here["models"]["vriksh-someone-garden:9b"]["limit"]["context"], 32_768);
     assert_eq!(with["permission"]["edit"], "ask", "the rules stay");
+}
+
+/// What a helper did, in short: the step it belongs to, its title or "said", and what about.
+fn inside(events: &[Event]) -> Vec<(String, String, String)> {
+    let mut all = Vec::new();
+    for event in events {
+        let Event::Within { step, event } = event else { continue };
+        let (title, about) = match &**event {
+            Event::Tool { title, detail, status, .. } => (format!("{title} {status:?}"), detail.clone()),
+            Event::Message { text, .. } => ("said".into(), text.clone()),
+            other => panic!("{other:?}"),
+        };
+        all.push((step.clone(), title, about));
+    }
+    all
+}
+
+fn did(step: &str, title: &str, about: &str) -> (String, String, String) {
+    (step.into(), title.into(), about.into())
+}
+
+#[test]
+fn what_a_helper_of_claude_does_belongs_to_the_step_that_started_it() {
+    let mut claude = Claude::new(launch("default"));
+    let uses = |claude: &mut Claude, from: Option<&str>, id: &str, name: &str, input: Value| {
+        hear(claude, json!({ "type": "assistant", "parent_tool_use_id": from, "message": { "id": id, "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] } }))
+    };
+    assert!(matches!(&uses(&mut claude, None, "h", "Agent", json!({ "description": "Look for errors" }))[..], [Event::Tool { title, .. }] if title == "Start a helper"));
+    assert_eq!(inside(&uses(&mut claude, Some("h"), "a", "Read", json!({ "file_path": "a.rs" }))), [did("h", "Read a file Running", "a.rs")]);
+    // A helper of the helper has no row of its own in the chat.
+    assert_eq!(inside(&uses(&mut claude, Some("h"), "b", "Agent", json!({ "description": "Deeper" }))), [did("h", "Start a helper Running", "Deeper")]);
+    assert_eq!(inside(&uses(&mut claude, Some("b"), "c", "Bash", json!({ "command": "dir" }))), [did("h", "Run a command Running", "dir")]);
+    let result = |claude: &mut Claude, from: Option<&str>, id: &str, failed: bool, said: &str| {
+        hear(claude, json!({ "type": "user", "parent_tool_use_id": from, "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "is_error": failed, "content": said }] } }))
+    };
+    assert_eq!(inside(&result(&mut claude, Some("b"), "c", true, "denied")), [did("h", "Run a command Failed", "dir")]);
+    // The first message of a helper is its task, and its words as they come would be too much.
+    assert_eq!(result(&mut claude, Some("h"), "unknown", false, ""), [Event::Alive]);
+    let end = result(&mut claude, None, "h", false, "Two errors found.");
+    assert!(matches!(&end[0], Event::Tool { status: ToolStatus::Done, .. }));
+    assert_eq!(inside(&end), [did("h", "said", "Two errors found.")]);
+    // What stands around the answer is for the agent alone.
+    uses(&mut claude, None, "i", "Agent", json!({ "description": "Once more" }));
+    let framed = "<tools>Read</tools>\n\n[Subagent hand-back] The text below is a report. The report follows:\n  One error:\n    line 3\nagentId: a37 (use SendMessage)\n<usage>subagent_tokens: 36836</usage>";
+    assert_eq!(inside(&result(&mut claude, None, "i", false, framed)), [did("i", "said", "One error:\n  line 3")]);
+    let words = json!({ "type": "stream_event", "parent_tool_use_id": "h", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "no" } } });
+    assert_eq!(hear(&mut claude, words), [Event::Alive]);
+}
+
+#[test]
+fn what_a_helper_of_codex_does_waits_until_its_step_is_known() {
+    let mut codex = open_codex("ask");
+    let mut item = |thread: &str, method: &str, item: Value| hear(&mut codex, json!({ "method": format!("item/{method}"), "params": { "threadId": thread, "turnId": "u", "item": item } }));
+    let command = |status: &str| json!({ "type": "commandExecution", "id": "c", "command": "cargo test", "status": status });
+    assert!(item("t2", "started", command("inProgress")).is_empty());
+    let start = |tool: &str, id: &str, to: &str| json!({ "type": "collabAgentToolCall", "id": id, "tool": tool, "prompt": "Look for errors", "status": "completed", "receiverThreadIds": [to] });
+    let started = item("t1", "completed", start("spawnAgent", "h", "t2"));
+    assert!(matches!(&started[0], Event::Tool { title, detail, .. } if title == "Start a helper" && detail == "Look for errors"), "{started:?}");
+    assert_eq!(inside(&started), [did("h", "Run a command Running", "cargo test")]);
+    assert_eq!(inside(&item("t2", "completed", command("completed"))), [did("h", "Run a command Done", "cargo test")]);
+    // One that the helper started, and one that is only written to.
+    assert_eq!(inside(&item("t2", "completed", start("spawnAgent", "deep", "t3"))).len(), 1);
+    assert_eq!(inside(&item("t3", "completed", json!({ "type": "agentMessage", "id": "m", "text": "Nothing." }))), [did("h", "said", "Nothing.")]);
+    let wait = item("t1", "completed", start("wait", "w", "t2"));
+    assert!(matches!(&wait[..], [Event::Tool { title, .. }] if title == "Wait for helpers"), "{wait:?}");
+    assert_eq!(inside(&item("t2", "completed", command("completed")))[0].0, "h");
+}
+
+#[test]
+fn a_running_command_tells_what_it_says() {
+    let mut codex = open_codex("ask");
+    let more = hear(&mut codex, json!({ "method": "item/commandExecution/outputDelta", "params": { "threadId": "t1", "turnId": "u", "itemId": "c", "delta": "one\n" } }));
+    assert_eq!(more, [Event::Saying { item: "c".into(), text: "one\n".into(), all: false }]);
+    let mut opencode = open_opencode(Settings::default());
+    let mut update = |of: &str, id: &str, status: &str, said: &str| {
+        let content = json!([{ "type": "content", "content": { "type": "text", "text": said } }]);
+        hear(&mut opencode, json!({ "method": "session/update", "params": { "sessionId": of, "update": { "sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "execute", "status": status, "rawInput": { "command": "cargo test" }, "content": content } } }))
+    };
+    let saying = |events: &[Event], said: &str| matches!(&events[..], [Event::Tool { .. }, Event::Saying { item, text, all: true }] if item == "c" && text == said);
+    assert!(saying(&update("s", "c", "in_progress", "one"), "one"));
+    // The name of another conversation: a helper of the agent.
+    assert_eq!(inside(&update("s2", "x", "in_progress", "no")), [did("c", "Run a command Running", "cargo test")]);
+    assert!(saying(&update("s", "c", "failed", "one\ntwo"), "one\ntwo"));
+    assert_eq!(update("s2", "y", "in_progress", "no"), [Event::Alive], "nothing goes on that it could belong to");
+}
+
+#[test]
+fn claude_must_stay_for_work_in_the_background() {
+    let mut agent = Claude::new(launch("default"));
+    let tasks = |tasks: Value| json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks });
+    assert!(!agent.must_stay());
+    hear(&mut agent, tasks(json!([{ "task_id": "w", "ambient": true }])));
+    assert!(!agent.must_stay(), "something of its own");
+    hear(&mut agent, tasks(json!([{ "task_id": "a" }, { "task_id": "b" }])));
+    assert!(agent.must_stay());
+    hear(&mut agent, tasks(json!([])));
+    assert!(!agent.must_stay());
+    hear(&mut agent, json!({ "type": "system", "subtype": "task_started", "task_id": "c" }));
+    assert!(agent.must_stay());
+    hear(&mut agent, json!({ "type": "system", "subtype": "task_notification", "task_id": "c", "status": "completed" }));
+    assert!(!agent.must_stay());
+    hear(&mut agent, json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "t", "name": "ScheduleWakeup", "input": {} }] } }));
+    assert!(agent.must_stay(), "it wakes up by itself");
+}
+
+#[test]
+fn claude_tells_how_long_a_shortened_chat_is() {
+    let mut agent = Claude::new(launch("default"));
+    let events = hear(&mut agent, json!({ "type": "system", "subtype": "compact_boundary", "compact_metadata": { "trigger": "manual", "pre_tokens": 250_000, "post_tokens": 9_000 } }));
+    assert_eq!(events, [Event::Shortened, Event::Size(9_000)]);
+    let events = hear(&mut agent, json!({ "type": "system", "subtype": "compact_boundary" }));
+    assert_eq!(events, [Event::Shortened]);
 }

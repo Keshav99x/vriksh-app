@@ -1,7 +1,7 @@
 //! The servers that the user added, and where their tools and the skills are on.
 //!
 //! All of it is off until the user switches it on, for one chat or for a project. A chat follows its project until it
-//! gets a choice of its own. The database never holds the value of a key, only its name.
+//! gets a choice of its own. A skill can also be on everywhere, and then a project can leave it out. The database never holds the value of a key, only its name.
 
 use crate::servers::Server;
 use crate::store::{folder_key, Store};
@@ -15,6 +15,14 @@ pub fn server_item(id: i64) -> String {
 
 pub fn skill_item(name: &str) -> String {
     format!("skill {name}")
+}
+
+/// In place of a project, for what is on in all of them.
+const EVERYWHERE: &str = "*";
+
+/// In a project that leaves out what is on everywhere.
+fn left_out(item: &str) -> String {
+    format!("not {item}")
 }
 
 impl Store {
@@ -43,14 +51,38 @@ impl Store {
 
     /// It is off everywhere.
     pub fn forget_item(&self, item: &str) -> Result<()> {
-        self.db.execute("DELETE FROM project_tools WHERE item = ?1", [item])?;
+        self.db.execute("DELETE FROM project_tools WHERE item = ?1 OR item = ?2", [item, &left_out(item)])?;
         self.db.execute("DELETE FROM chat_tools WHERE item = ?1", [item]).map(drop)
     }
 
-    pub fn project_items(&self, project: &str) -> Result<BTreeSet<String>> {
+    fn items(&self, key: &str) -> Result<BTreeSet<String>> {
         let mut query = self.db.prepare("SELECT item FROM project_tools WHERE project = ?1")?;
-        let all = query.query_map([folder_key(project)], |row| row.get(0))?.collect();
+        let all = query.query_map([key], |row| row.get(0))?.collect();
         all
+    }
+
+    /// What is on in every project that does not leave it out.
+    pub fn everywhere_items(&self) -> Result<BTreeSet<String>> {
+        self.items(EVERYWHERE)
+    }
+
+    pub fn project_items(&self, project: &str) -> Result<BTreeSet<String>> {
+        let own = self.items(&folder_key(project))?;
+        let mut all = self.everywhere_items()?;
+        all.retain(|item| !own.contains(&left_out(item)));
+        all.extend(own.into_iter().filter(|item| !item.starts_with("not ")));
+        Ok(all)
+    }
+
+    /// Projects that left it out have it again when it is switched on everywhere.
+    pub fn set_everywhere(&self, item: &str, on: bool) -> Result<()> {
+        self.db.execute("DELETE FROM project_tools WHERE item = ?1", [left_out(item)])?;
+        self.set_row(EVERYWHERE, item, on)
+    }
+
+    fn set_row(&self, key: &str, item: &str, on: bool) -> Result<()> {
+        let sql = if on { "INSERT OR IGNORE INTO project_tools VALUES (?1, ?2)" } else { "DELETE FROM project_tools WHERE project = ?1 AND item = ?2" };
+        self.db.execute(sql, [key, item]).map(drop)
     }
 
     /// What is on in a chat.
@@ -71,7 +103,33 @@ impl Store {
     }
 
     pub fn set_project_item(&self, project: &str, item: &str, on: bool) -> Result<()> {
-        let sql = if on { "INSERT OR IGNORE INTO project_tools VALUES (?1, ?2)" } else { "DELETE FROM project_tools WHERE project = ?1 AND item = ?2" };
-        self.db.execute(sql, [&folder_key(project), item]).map(drop)
+        let key = folder_key(project);
+        self.set_row(&key, &left_out(item), !on && self.everywhere_items()?.contains(item))?;
+        self.set_row(&key, item, on)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_on_everywhere_can_be_left_out_in_one_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&folder.path().join("chats.db")).unwrap();
+        let (item, one, two) = (skill_item("cuts"), "C:/one", "C:/two");
+        let on = |project: &str| store.chat_items(0, project).unwrap().contains(&item);
+        store.set_everywhere(&item, true).unwrap();
+        assert!(on(one) && on(two) && on(""));
+        store.set_project_item(one, &item, false).unwrap();
+        assert!(!on(one) && on(two));
+        store.set_project_item(one, &item, true).unwrap();
+        store.set_everywhere(&item, false).unwrap();
+        assert!(on(one) && !on(two));
+        store.set_everywhere(&item, true).unwrap();
+        store.set_project_item(two, &item, false).unwrap();
+        store.forget_item(&item).unwrap();
+        store.set_everywhere(&item, true).unwrap();
+        assert!(on(one) && on(two), "a new skill with an old name begins anew");
     }
 }

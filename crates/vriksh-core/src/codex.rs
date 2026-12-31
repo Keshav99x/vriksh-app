@@ -4,7 +4,7 @@
 //! the folder: it never reads what is inside, and never moves a chat to another account by itself.
 
 use crate::agent::*;
-use crate::claude::{array, strings, text};
+use crate::claude::{array, strings, text, HELPER};
 use crate::link::{PATIENCE, SERVER, TOKEN_VARIABLE};
 use crate::skills::Kept;
 use serde_json::{json, Map, Value};
@@ -53,6 +53,8 @@ pub struct Codex {
     next: u64,
     requests: HashMap<u64, Request>,
     asks: HashMap<String, (Value, Asked)>,
+    /// The user allowed something for this chat, which only this program knows.
+    keeps: bool,
     thread: Option<String>,
     turn: Option<String>,
     /// Prompts sent before the conversation was open.
@@ -71,6 +73,10 @@ pub struct Codex {
     logins: u64,
     /// The model Codex uses when none is chosen.
     usual: Option<String>,
+    /// The conversations of its helpers, and the step that started each.
+    helpers: HashMap<String, String>,
+    /// What helpers did before Codex told which step they belong to.
+    unplaced: Vec<(String, Event)>,
     /// All tokens of the conversation so far. Unknown at first in one that goes on.
     counted: Option<Tokens>,
 }
@@ -89,6 +95,7 @@ impl Codex {
         Self {
             counted,
             launch,
+            keeps: false,
             config: Vec::new(),
             out: Vec::new(),
             next: 0,
@@ -105,6 +112,8 @@ impl Codex {
             login: None,
             logins: 0,
             usual: None,
+            helpers: HashMap::new(),
+            unplaced: Vec::new(),
         }
     }
 
@@ -446,10 +455,8 @@ impl Codex {
         let item = || text(params, "itemId");
         let delta = || text(params, "delta");
         // Helpers that Codex starts have conversations of their own.
-        if let (Some(thread), Some(ours)) = (params["threadId"].as_str(), &self.thread) {
-            if thread != ours {
-                return Vec::new();
-            }
+        if let Some(thread) = params["threadId"].as_str().filter(|thread| self.thread.as_deref().is_some_and(|ours| ours != *thread)) {
+            return self.helped(thread, method, params);
         }
         match method {
             "turn/started" => {
@@ -464,8 +471,15 @@ impl Codex {
             // Older versions tell it in a message of its own.
             "item/completed" if params["item"]["type"] == "contextCompaction" => vec![Event::Shortened],
             "thread/compacted" => vec![Event::Shortened],
-            "item/started" => show(&params["item"], false),
-            "item/completed" => show(&params["item"], true),
+            "item/started" | "item/completed" => {
+                let mut events = show(&params["item"], method == "item/completed");
+                let started = started_by(&params["item"]);
+                let step = text(&params["item"], "id");
+                self.helpers.extend(started.into_iter().map(|helper| (helper, step.clone())));
+                events.extend(self.placed());
+                events
+            }
+            "item/commandExecution/outputDelta" => vec![Event::Saying { item: item(), text: delta(), all: false }],
             "account/rateLimits/updated" => vec![Event::Usage(usage(&params["rateLimits"]))],
             "thread/tokenUsage/updated" => self.tokens(&params["tokenUsage"]),
             "account/updated" => {
@@ -522,6 +536,31 @@ impl Codex {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Something in the conversation of a helper. A helper of a helper is shown with the first one.
+    fn helped(&mut self, thread: &str, method: &str, params: &Value) -> Vec<Event> {
+        let item = &params["item"];
+        let done = match method {
+            "item/started" => false,
+            "item/completed" => true,
+            _ => return if self.helpers.contains_key(thread) { vec![Event::Alive] } else { Vec::new() },
+        };
+        let shown = show(item, done).into_iter().filter(|event| matches!(event, Event::Tool { .. } | Event::Message { .. }));
+        self.unplaced.extend(shown.map(|event| (thread.to_owned(), event)));
+        if let Some(step) = self.helpers.get(thread).cloned() {
+            self.helpers.extend(started_by(item).into_iter().map(|helper| (helper, step.clone())));
+        }
+        self.placed()
+    }
+
+    /// What can be shown now below the step that it belongs to.
+    fn placed(&mut self) -> Vec<Event> {
+        const MOST: usize = 200;
+        let (known, mut rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unplaced).into_iter().partition(|(thread, _)| self.helpers.contains_key(thread));
+        rest.drain(..rest.len().saturating_sub(MOST));
+        self.unplaced = rest;
+        known.into_iter().map(|(thread, event)| within(&self.helpers[&thread], event)).collect()
     }
 
     /// Errors that need the user to do something. The rest are told when the turn ends.
@@ -670,7 +709,13 @@ impl Adapter for Codex {
                 json!({ "answers": answers })
             }
         };
+        self.keeps |= *answer == Answer::AllowForChat;
         self.out.push(json!({ "id": id, "result": result }).to_string());
+    }
+
+    /// A command that goes on in the background is seen as a program of its own.
+    fn must_stay(&self) -> bool {
+        self.keeps
     }
 
     fn stop(&mut self) {
@@ -761,11 +806,11 @@ fn show(item: &Value, done: bool) -> Vec<Event> {
             _ if done => ToolStatus::Done,
             _ => ToolStatus::Running,
         };
-        let said = text(item, "aggregatedOutput");
+        let failed = status == ToolStatus::Failed;
+        let said = if failed { crate::said::readable(&text(item, "aggregatedOutput")) } else { String::new() };
         // Why it failed is worth a look. The end says it, as a rule.
         let from = said.ceil_char_boundary(said.len().saturating_sub(1500));
-        let failed = status == ToolStatus::Failed && !said.trim().is_empty();
-        let detail = if failed { format!("{detail}\n\n{}", said[from..].trim()) } else { detail };
+        let detail = if failed && !said.trim().is_empty() { format!("{detail}\n\n{}", said[from..].trim()) } else { detail };
         vec![Event::Tool { item: id.clone(), title: title.to_owned(), detail, status }]
     };
     match item["type"].as_str() {
@@ -793,9 +838,26 @@ fn show(item: &Value, done: bool) -> Vec<Event> {
         Some("webSearch") => tool("Search the web", text(item, "query")),
         Some("imageView") => tool("Look at an image", text(item, "path")),
         Some("collabAgentToolCall") => {
-            let helpers = strings(&item["receiverThreadIds"]).len();
-            tool("Start a helper", format!("{}\n{helpers} running", text(item, "prompt")))
+            let title = match item["tool"].as_str() {
+                Some("wait") => "Wait for helpers",
+                Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent") => "Write to a helper",
+                Some("closeAgent" | "interruptAgent") => "Stop a helper",
+                Some("listAgents") => "Look at the helpers",
+                _ => HELPER,
+            };
+            tool(title, text(item, "prompt"))
         }
+        // Newer versions tell of a helper only that it is there.
+        Some("subAgentActivity") if item["kind"] == "started" => tool(HELPER, text(item, "agentPath").trim_start_matches("/root/").to_owned()),
+        _ => Vec::new(),
+    }
+}
+
+/// The conversations of the helpers that this step has started.
+fn started_by(item: &Value) -> Vec<String> {
+    match item["type"].as_str() {
+        Some("collabAgentToolCall") if matches!(item["tool"].as_str(), None | Some("spawnAgent")) => strings(&item["receiverThreadIds"]),
+        Some("subAgentActivity") if item["kind"] == "started" => vec![text(item, "agentThreadId")],
         _ => Vec::new(),
     }
 }

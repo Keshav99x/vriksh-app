@@ -64,6 +64,24 @@ impl Tab {
         }
     }
 
+    /// A folder is named, and the agent looks into it by itself.
+    pub fn add_folder(&mut self, path: &Path) {
+        self.draft.push_str(&format!("\nAttached folder: \"{}\"", path.display()));
+    }
+
+    /// Writes a very long text that was pasted into a file, and names that in the message.
+    pub fn add_paste(&mut self, programs: &Programs, text: &str) -> Result<(), String> {
+        let folder = self.working_folder(programs)?;
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let own = memory::private_folder(&folder).map_err(|error| error.to_string())?.join(ATTACHED);
+        std::fs::create_dir_all(&own).map_err(|error| error.to_string())?;
+        let file = free(&own, "Pasted text", "txt");
+        std::fs::write(&file, text).map_err(|error| error.to_string())?;
+        let gap = if self.draft.is_empty() || self.draft.ends_with('\n') { "" } else { "\n" };
+        self.draft.push_str(&format!("{gap}Pasted text, {} lines: \"{}\"\n", text.lines().count(), file.display()));
+        Ok(())
+    }
+
     pub fn add_photo(&mut self, programs: &Programs, path: &Path, tell: impl FnOnce() + Send + 'static) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         self.read_file(programs, path, free(&std::env::temp_dir(), &format!("vriksh-{}-{name}", std::process::id()), "jpg"), None, tell);

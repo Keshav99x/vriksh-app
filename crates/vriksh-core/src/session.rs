@@ -7,10 +7,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::SystemTime;
 
 /// A running program that can be ended together with everything it started.
 pub trait Tree: Send + Sync {
     fn end(&self);
+    /// How many programs in it were started after this time and still run. `None` if that is not known.
+    fn since(&self, _time: SystemTime) -> Option<usize> {
+        None
+    }
 }
 
 /// Starts programs. On Windows this is `Jobs`, so that nothing outlives its chat.
@@ -34,6 +39,9 @@ impl Tree for vriksh_proc::Job {
     fn end(&self) {
         // Fails only when the job is already gone.
         let _ = vriksh_proc::Job::end(self);
+    }
+    fn since(&self, time: SystemTime) -> Option<usize> {
+        self.started_after(time).ok()
     }
 }
 
@@ -115,6 +123,11 @@ impl<A: Adapter + 'static> Session<A> {
     /// The last lines the program wrote about itself so far.
     pub fn complaints(&self) -> String {
         joined(&self.complaints)
+    }
+
+    /// How many programs of its tree were started after this time and still run.
+    pub fn since(&self, time: SystemTime) -> Option<usize> {
+        self.tree.since(time)
     }
 
     /// End the program and everything it started, now. [`Event::Exited`] follows.

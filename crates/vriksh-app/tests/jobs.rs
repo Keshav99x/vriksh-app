@@ -149,6 +149,8 @@ fn two_agents_work_in_copies_and_the_user_takes_files_of_both() {
     let now = |name: &str| text(&garden, name);
     assert_eq!([now("roses.txt"), now("new.txt"), now("oaks.txt"), now("notes.txt"), now("beds/weeds.txt")], [Some("blue".into()), Some("one".into()), Some("mine".into()), Some("first\nsecond".into()), None]);
     // What both noted is true of the project now.
+    let unsaved: Vec<_> = app(&mut h).tabs.iter().filter_map(|t| t.unsaved.clone()).collect();
+    assert!(unsaved.is_empty(), "{unsaved:?}");
     let page = now("project.md").unwrap() + &now("context.md").unwrap_or_default();
     assert!(page.contains("new.txt=one was put") && page.contains("roses.txt=blue was put"), "{page}");
     // What is about a file that was left waits for it.
@@ -262,4 +264,30 @@ fn four_fit_side_by_side() {
     click(&mut h, "End job");
     let a = app(&mut h);
     assert_eq!((a.tabs.len(), a.tabs[0].draft.as_str(), a.tabs[0].in_job), (1, "put roses.txt=red", false));
+}
+
+/// An agent that is quick writes its files while the message of the user is still being saved.
+#[test]
+fn what_a_fast_agent_did_is_noted_also_when_saving_takes_long() {
+    let folder = tempfile::tempdir().unwrap();
+    let garden = garden(folder.path());
+    let mut h = open(folder.path(), false, [1180.0, 860.0]);
+    app(&mut h).choose_folder(&garden);
+    let mut send = |text: &str| {
+        app(&mut h).tabs[0].draft = text.into();
+        h.run_steps(3);
+        h.get_by_role(egui::Role::MultilineTextInput).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        wait(&mut h, text, |a| !a.tabs[0].busy && a.tabs[0].answered());
+    };
+    send("say hello");
+    // Each message takes about half a second to save.
+    let chats = rusqlite::Connection::open(folder.path().join("data/chats.db")).unwrap();
+    chats.execute_batch("CREATE TABLE slow AS WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 6000) SELECT i FROM n;
+        CREATE TRIGGER slowly BEFORE INSERT ON messages BEGIN SELECT count(*) FROM slow a, slow b WHERE a.i + b.i > 0; END;").unwrap();
+    send("put roses.txt=blue");
+    let notes = text(&garden, "context.md").unwrap_or_default();
+    assert!(notes.contains("roses.txt=blue was put"), "{notes}");
 }

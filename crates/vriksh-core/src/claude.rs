@@ -7,7 +7,7 @@ use crate::agent::*;
 use crate::link::{PATIENCE, SERVER};
 use crate::todo;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
 pub const MODES: &[Mode] = &[
@@ -18,6 +18,9 @@ pub const MODES: &[Mode] = &[
     mode("auto", "Auto", "Claude Code checks each step itself and asks when unsure"),
 ];
 
+/// The step that starts a helper.
+pub(crate) const HELPER: &str = "Start a helper";
+
 pub struct Claude {
     launch: Launch,
     out: Vec<String>,
@@ -25,6 +28,8 @@ pub struct Claude {
     /// Permission questions waiting for an answer: the input, and the rules Claude Code suggests.
     asks: HashMap<String, (String, Value, Value)>,
     tools: HashMap<String, (String, String)>,
+    /// The steps of helpers, and the step of the agent itself that each belongs to.
+    under: HashMap<String, String>,
     /// Its to-do list, by the numbers that it gives the points.
     points: Vec<(String, Point)>,
     /// Points it has just written down, by the id of the step. Their number comes with the result.
@@ -36,6 +41,10 @@ pub struct Claude {
     added: Option<(String, String)>,
     limit: Option<Option<i64>>,
     using: String,
+    /// The helpers and commands that go on in the background.
+    background: HashSet<String>,
+    /// It wakes up by itself, or the user allowed something for this chat. Only this program knows of it.
+    keeps: bool,
     /// All tokens that this run has told of. Unknown at first in a conversation that goes on.
     counted: Option<Tokens>,
 }
@@ -45,6 +54,8 @@ const LIMITS: &str = "app-usage";
 /// The question for the settings that are in effect. Older versions do not know it.
 const SETTINGS: &str = "app-settings";
 const TOOLS: &str = "app-tools";
+/// Its tools that do something later, when no turn goes on.
+const WAKES: [&str; 3] = ["CronCreate", "ScheduleWakeup", "Monitor"];
 
 impl Claude {
     pub fn new(launch: Launch) -> Self {
@@ -52,12 +63,15 @@ impl Claude {
         let resumed = conversation.is_some();
         Self {
             launch,
+            background: HashSet::new(),
+            keeps: false,
             out: Vec::new(),
             next: 0,
             asks: HashMap::new(),
             tools: HashMap::new(),
             points: Vec::new(),
             new_points: HashMap::new(),
+            under: HashMap::new(),
             message: String::new(),
             conversation,
             stopping: false,
@@ -191,6 +205,7 @@ impl Claude {
         for block in array(&message["message"]["content"]) {
             if block["type"] == "tool_use" {
                 let item = text(block, "id");
+                self.keeps |= WAKES.contains(&text(block, "name").as_str());
                 events.extend(self.planned(&item, &text(block, "name"), &block["input"]));
                 if todo::is_ours(&text(block, "name")) {
                     // The list itself is shown, so there is no step to show.
@@ -209,6 +224,37 @@ impl Claude {
             _ => {}
         }
         events
+    }
+
+    /// What a helper did. A helper of a helper is shown with the first one.
+    fn helped(&mut self, message: &Value) -> Vec<Event> {
+        let from = text(message, "parent_tool_use_id");
+        let first = self.under.get(&from).cloned().unwrap_or(from);
+        let mut events = Vec::new();
+        for block in array(&message["message"]["content"]) {
+            match block["type"].as_str() {
+                Some("tool_use") if !todo::is_ours(&text(block, "name")) => {
+                    let item = text(block, "id");
+                    let (title, detail) = describe(&text(block, "name"), &block["input"]);
+                    self.under.insert(item.clone(), first.clone());
+                    self.tools.insert(item.clone(), (title.clone(), detail.clone()));
+                    events.push(within(&first, Event::Tool { item, title, detail, status: ToolStatus::Running }));
+                }
+                Some("text") if message["type"] == "assistant" => {
+                    let item = format!("{}/{}", text(&message["message"], "id"), events.len());
+                    events.push(within(&first, Event::Message { item, text: text(block, "text") }));
+                }
+                Some("tool_result") => {
+                    let item = text(block, "tool_use_id");
+                    if let Some((title, detail)) = self.tools.remove(&item) {
+                        let status = if block["is_error"] == true { ToolStatus::Failed } else { ToolStatus::Done };
+                        events.push(within(&first, Event::Tool { item, title, detail, status }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if events.is_empty() { vec![Event::Alive] } else { events }
     }
 
     /// Its to-do list, if this step changes it. Older models write all of it at once, others point by point.
@@ -269,12 +315,17 @@ impl Claude {
             if let Some((title, detail)) = self.tools.remove(&item) {
                 let failed = block["is_error"] == true;
                 let detail = if failed {
-                    format!("{detail}\n{}", blocks_text(&block["content"])).trim().to_owned()
+                    format!("{detail}\n{}", crate::said::readable(&blocks_text(&block["content"]))).trim().to_owned()
                 } else {
                     detail
                 };
                 let status = if failed { ToolStatus::Failed } else { ToolStatus::Done };
-                let said = if failed || title != "Run a command" { None } else { output(&item, &blocks_text(&block["content"])) };
+                let said = match title.as_str() {
+                    "Run a command" if !failed => output(&item, &blocks_text(&block["content"])),
+                    // One that works on in the background has not answered yet.
+                    HELPER if !failed => Some(answer_of(&blocks_text(&block["content"]))).filter(|said| !said.is_empty() && !said.starts_with("Async agent launched")).map(|text| within(&item, Event::Message { item: "answer".into(), text })),
+                    _ => None,
+                };
                 events.push(Event::Tool { item, title, detail, status });
                 events.extend(said);
             }
@@ -464,7 +515,7 @@ impl Adapter for Claude {
 
     fn line(&mut self, line: &str) -> Vec<Event> {
         let Ok(message) = serde_json::from_str::<Value>(line) else { return Vec::new() };
-        // Steps of a helper agent are part of the tool call that started it.
+        // Steps of a helper belong to the step that started it.
         let nested = message["parent_tool_use_id"].is_string();
         match message["type"].as_str() {
             Some("system") if message["subtype"] == "init" => {
@@ -478,13 +529,33 @@ impl Adapter for Claude {
                 events
             }
             // https://code.claude.com/docs/en/agent-sdk/typescript, SDKCompactBoundaryMessage
-            Some("system") if message["subtype"] == "compact_boundary" && !nested => vec![Event::Shortened],
+            Some("system") if message["subtype"] == "compact_boundary" && !nested => {
+                let left = message["compact_metadata"]["post_tokens"].as_u64().filter(|left| *left > 0);
+                std::iter::once(Event::Shortened).chain(left.map(Event::Size)).collect()
+            }
+            // https://code.claude.com/docs/en/agent-sdk/typescript, SDKBackgroundTasksChangedMessage. It is always the whole list.
+            Some("system") if message["subtype"] == "background_tasks_changed" => {
+                self.background = array(&message["tasks"]).iter().filter(|t| t["ambient"] != true).map(|t| text(t, "task_id")).collect();
+                Vec::new()
+            }
+            // Older versions tell only these two.
+            Some("system") if message["subtype"] == "task_started" => {
+                if message["is_backgrounded"] != false {
+                    self.background.insert(text(&message, "task_id"));
+                }
+                Vec::new()
+            }
+            Some("system") if message["subtype"] == "task_notification" => {
+                self.background.remove(&text(&message, "task_id"));
+                Vec::new()
+            }
             Some("system") if message["subtype"] == "api_retry" => vec![Event::Waiting(retrying(&message))],
             Some("stream_event") if !nested => {
                 let events = self.stream_event(&message["event"]);
                 if events.is_empty() { vec![Event::Alive] } else { events }
             }
-            Some("stream_event" | "assistant" | "user") if nested => vec![Event::Alive],
+            Some("assistant" | "user") if nested => self.helped(&message),
+            Some("stream_event") => vec![Event::Alive],
             Some("tool_progress") => vec![Event::Alive],
             Some("assistant") if !nested => {
                 let using = self.uses(&message["message"]["model"]);
@@ -610,7 +681,12 @@ impl Adapter for Claude {
                 json!({ "behavior": "allow", "updatedInput": input })
             }
         };
+        self.keeps |= *answer == Answer::AllowForChat;
         self.respond(id, response);
+    }
+
+    fn must_stay(&self) -> bool {
+        self.keeps || !self.background.is_empty()
     }
 
     fn stop(&mut self) {
@@ -669,11 +745,29 @@ fn describe(tool: &str, input: &Value) -> (String, String) {
         "Write" => ("Write a file".into(), format!("{}\n{}", path(), text(input, "content"))),
         "WebFetch" => ("Open a web page".into(), text(input, "url")),
         "WebSearch" => ("Search the web".into(), text(input, "query")),
-        "Task" | "Agent" => ("Start a helper".into(), text(input, "description")),
+        "Task" | "Agent" => (HELPER.into(), text(input, "description")),
         "Skill" => ("Use a skill".into(), text(input, "skill")),
         _ if input.as_object().is_none_or(|fields| fields.is_empty()) => (tool.to_owned(), String::new()),
         _ => (tool.to_owned(), input.to_string()),
     }
+}
+
+/// What a helper answered, without what Claude Code writes around it for the agent alone.
+fn answer_of(said: &str) -> String {
+    let mut said = said;
+    if let Some((_, rest)) = said.split_once("[Subagent hand-back]") {
+        said = rest.split_once("The report follows:").map_or(rest, |(_, rest)| rest);
+    }
+    if let Some(at) = said.rfind("\nagentId: ") {
+        said = &said[..at];
+    }
+    if let Some(at) = said.rfind("<usage>").filter(|_| said.trim_end().ends_with("</usage>")) {
+        said = &said[..at];
+    }
+    // Each line of the report stands two further to the right.
+    let lines: Vec<&str> = said.trim_matches('\n').lines().collect();
+    let framed = lines.iter().all(|line| line.trim().is_empty() || line.starts_with("  "));
+    lines.iter().map(|line| if framed { line.get(2..).unwrap_or_default() } else { line }).collect::<Vec<_>>().join("\n").trim().to_owned()
 }
 
 /// The limits that every plan knows by these names. Others are in there for tests of Anthropic.

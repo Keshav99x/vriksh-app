@@ -8,7 +8,7 @@ impl Tab {
     /// Keep the transcript intact. The next send supplies what matters of the chat to the
     /// new CLI, even if the window was closed after switching or sign-in failed.
     pub fn continuation(&self, text: &str) -> String {
-        let (before, text) = self.parts_in(&self.messages, text);
+        let (before, text, _) = self.parts_in(&self.messages, text);
         Prompt { before, text, images: Vec::new() }.whole()
     }
 
@@ -23,23 +23,32 @@ impl Tab {
     }
 
     /// What Vriksh says first, and what the user wrote.
-    pub(super) fn parts_in(&self, before: &[Shown], text: &str) -> (String, String) {
+    pub(super) fn parts_in(&self, before: &[Shown], text: &str) -> (String, String, Vec<(String, String)>) {
         if self.side.is_some() {
-            return self.parts_beside(before, text);
+            let (before, said) = self.parts_beside(before, text);
+            return (before, said, Vec::new());
         }
         if self.is_command(text) {
-            return (String::new(), text.to_owned());
+            return (String::new(), text.to_owned(), Vec::new());
         }
         let lacks = self.lacks_the_chat_in(before);
-        let mut parts = vec![self.opening()];
-        if self.chat.agent == AgentKind::Grok && self.skill_names() != self.skills_told && !parts[0].is_empty() {
-            // The others find their skills by themselves.
-            parts.push(vriksh_core::skills::lines(&self.kit.skills));
-        }
+        let mut parts = Vec::new();
+        let mut sent = Vec::new();
+        let mut include = |label: &str, words: String| {
+            if !words.is_empty() {
+                if !label.is_empty() { sent.push((label.to_owned(), hide(&words))) }
+                parts.push(words);
+            }
+        };
         if let Some(own) = self.handed.as_ref().filter(|_| lacks) {
-            // The user read all of it and changed it, so nothing is added to it.
-            let own = own.trim();
-            return (if own.is_empty() { String::new() } else { format!("{own}\n\n{REQUEST}") }, text.to_owned());
+            include("Edited handover", own.trim().into());
+            if !parts.is_empty() { parts.push(REQUEST.into()) }
+            return (parts.join("\n\n"), text.to_owned(), sent);
+        }
+        include(if self.needs_rules() { "Project and shared rules" } else { "Changed rules and folders" }, self.opening());
+        if self.chat.agent == AgentKind::Grok && self.skill_names() != self.skills_told {
+            // The others find their skills by themselves.
+            include("", vriksh_core::skills::lines(&self.kit.skills));
         }
         let since = self.goes_on.filter(|_| lacks).and_then(|upto| Some((upto, self.after(upto)?.min(before.len()))));
         let turns = match since {
@@ -48,19 +57,18 @@ impl Tab {
             None => Vec::new(),
         };
         if self.needs_rules() || lacks {
-            parts.push(self.fitting(&turns, text));
+            include("Matching notes and messages", self.fitting(&turns, text));
         } else {
-            parts.push(self.fitting_later(text));
+            include("Matching notes", self.fitting_later(text));
         }
         if lacks {
-            parts.push(match since {
+            include("Chat handover", match since {
                 Some((upto, _)) => self.news_since(before, upto, text),
                 None => self.handover_of(before, &turns),
             });
             parts.push(REQUEST.into());
         }
-        parts.retain(|part| !part.is_empty());
-        (parts.join("\n\n"), text.to_owned())
+        (parts.join("\n\n"), text.to_owned(), sent)
     }
 
     /// Whether another agent said something here before, or this one no longer knows it.
@@ -103,7 +111,7 @@ impl Tab {
 
     pub(super) fn told_of(&self, first: String, messages: &[Shown], turns: &[Turn]) -> String {
         let folders = self.paths();
-        let mut said = vec![first];
+        let mut said = vec![first, self.forked(messages)];
         let newest = newest(turns);
         let short: Vec<usize> = (0..turns.len()).filter(|at| !is_whole(*at, turns)).collect();
         let listed = &short[short.len().saturating_sub(MOST_LISTED)..];
@@ -162,7 +170,7 @@ impl Tab {
         if relevant::is_vague(now) {
             // "Continue" means the work that is open.
             let last = turns.iter().rev().find(|turn| !relevant::is_vague(&turn.asked)).map_or("", |turn| &turn.asked);
-            about = format!("{last}\n{}", if self.chat.project.is_empty() { String::new() } else { memory::open_tasks(project, self.chat.id) });
+            about = format!("{now}\n{last}\n{}", if self.chat.project.is_empty() { String::new() } else { memory::open_tasks(project, self.chat.id) });
         }
         let chosen = relevant::pick(&pieces, &about, MOST_FITTING);
         if chosen.is_empty() {
@@ -177,14 +185,13 @@ impl Tab {
         if self.chat.project.is_empty() {
             return String::new();
         }
-        if relevant::is_vague(now) {
-            return self.open_after_a_break();
-        }
         let mut pieces = memory::context_pieces(Path::new(&self.chat.project));
         // What was saved from this chat its agent wrote itself.
         let own: HashSet<&str> = self.messages.iter().filter_map(|m| m.page.as_ref()).flat_map(|page| &page.parts).flat_map(|part| &part.added).map(|line| line.trim()).collect();
         pieces.retain(|piece| !own.contains(piece.text.trim()) && !self.known.contains(&*hide(&piece.text)));
-        let lines: Vec<String> = relevant::pick_sure(&pieces, now, MOST_LATER).iter().map(|at| format!("[{}] {}", pieces[*at].place, hide(&pieces[*at].text))).collect();
+        let last = self.messages.iter().rev().find(|m| m.is_request()).map_or("", |m| m.text.as_str());
+        let lines: Vec<String> = relevant::pick_sure(&pieces, now, last, MOST_LATER).iter().map(|at| format!("[{}] {}", pieces[*at].place, hide(&pieces[*at].text))).collect();
+        if lines.is_empty() && relevant::is_vague(now) { return self.open_after_a_break() }
         if lines.is_empty() { String::new() } else { format!("[Vriksh: from the project's memory, because it may fit. The user's words and the files count more.\n{}]", lines.join("\n")) }
     }
 

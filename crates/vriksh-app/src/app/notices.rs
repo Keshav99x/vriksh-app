@@ -8,6 +8,7 @@ impl VrikshApp {
         let Some(modal) = self.modal.clone() else { return };
         let working = self.working();
         let (title, text, yes): (_, String, _) = match &modal {
+            Modal::Review(project, rows, status) => return self.review_memory(ctx, project, rows, status),
             Modal::Leave => ("Keep the agents working?", format!("{} still working. Vriksh can go on as an icon beside the clock and tell you when they are done. It then does this every time you close the window. You can change that in the settings, under Background.", if working == 1 { "One chat is".to_owned() } else { format!("{working} chats are") }), "Stop and quit"),
             Modal::Quit => ("Quit while an agent is working?", format!("{working} chat(s) will be stopped. Their work so far is kept."), "Stop and quit"),
             Modal::Restart => {
@@ -21,6 +22,7 @@ impl VrikshApp {
                 let text = if standalone { "Its messages and chat notes are removed for good. Files and pictures in its own folder stay on this PC." } else { "Its messages are removed for good. Files in the project stay." };
                 ("Delete this chat?", text.into(), "Delete")
             }
+            Modal::GoBack(_, later) => self.go_back_question(later),
             Modal::UnsafeMode(_) => (
                 "Turn off all checks?",
                 "The agent will change and delete files, run commands and go online without asking, also outside this folder.".into(),
@@ -84,7 +86,12 @@ impl VrikshApp {
                 if ui.add(Button::new(RichText::new(yes).color(on_accent()).family(look::bold())).fill(amber())).clicked() {
                     answer = Some(true);
                 }
-                if matches!(modal, Modal::Leave) && ui.add(look::primary("Keep working")).clicked() {
+                let other = match &modal {
+                    Modal::Leave => Some("Keep working"),
+                    Modal::GoBack(_, later) if !later.files.is_empty() => Some("Chat only"),
+                    _ => None,
+                };
+                if other.is_some_and(|other| ui.add(look::primary(other)).clicked()) {
                     (answer, stay) = (Some(true), true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -101,6 +108,7 @@ impl VrikshApp {
             return;
         }
         match modal {
+            Modal::Review(..) => unreachable!(),
             Modal::Leave if stay => {
                 self.layout.set_keep_working(true);
                 self.persist();
@@ -111,6 +119,7 @@ impl VrikshApp {
                 self.restart = true;
                 self.quit(ctx);
             }
+            Modal::GoBack(at, later) => self.go_back(at, !stay && !later.files.is_empty()),
             Modal::CloseTab(id) => self.close_tab(id),
             Modal::EndJob(job) => self.end_job(job),
             Modal::DeleteChat(id) => {
@@ -120,6 +129,7 @@ impl VrikshApp {
                     }
                 }
                 self.layout.unpin(id, &self.store);
+                self.forget_asides(id);
                 self.close_tab(id);
                 if let Some(snapshots) = &self.snapshots {
                     // What is left goes after some time.
@@ -264,7 +274,7 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
     if let Some(long) = tab.too_long {
         let (words, moves) = match long {
             TooLong::Own(lines) => (format!("{lines} lines there are not from Vriksh. That is too much to send each time, so agents do not get them. Vriksh can move them to context.md, word for word. With your next message, the agent then puts the rules, decisions and open tasks in them back as short lines."), true),
-            TooLong::Sent(tokens) => (format!("Every new agent reads all of it, now about {tokens} tokens. Ask an agent which lines are out of date."), false),
+            TooLong::Sent(tokens) => (format!("New agents receive about {tokens} tokens of project memory."), false),
         };
         // The number changes with every note, and closing it once is enough.
         warn(ui, "long", if moves { "own" } else { "sent" }.into(), &mut |ui, acts| {
@@ -272,6 +282,11 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
             ui.add(quiet(&words));
             if moves && ui.button("Move old text to context.md").clicked() {
                 acts.push(Act::MoveOwnText);
+            }
+            if !moves && !tab.in_job && tab.side.is_none()
+                && hint(ui.button("Auto compact"), "Uses the current agent to review historical notes. Rules and open tasks stay. You can review and undo the changes.").clicked()
+            {
+                acts.push(Act::CompactMemory);
             }
         });
     }
@@ -309,11 +324,18 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
             }
         });
     }
-    if let Some(message) = &tab.limit {
+    let resets_at = tab.resets_at.filter(|_| tab.side.is_none());
+    if let Some(message) = tab.limit.as_ref().filter(|_| tab.goes_on_at.is_none()) {
         warn(ui, "limit", message.clone(), &mut |ui, acts| {
             ui.label(RichText::new(format!("{account} has reached its limit")).strong());
             ui.add(quiet(message));
-            ui.label("Who should carry on?");
+            if let Some(at) = resets_at {
+                let about = format!("When its limit starts anew, Vriksh tells {account} to go on. You can take that back.");
+                if hint(ui.button(format!("Go on {}", usage_box::moment(at, now_seconds()))), &about).clicked() {
+                    acts.push(Act::GoOnLater(Some(at)));
+                }
+            }
+            ui.label(if resets_at.is_some() { "Or who should carry on now?" } else { "Who should carry on?" });
             ui.horizontal_wrapped(|ui| {
                 for other in tab.accounts.all().into_iter().filter(|a| a.id != tab.chat.account) {
                     if ui.button(&other.name).clicked() {
@@ -324,6 +346,26 @@ pub(super) fn notices(ui: &mut Ui, tab: &Tab, fill: Color32, no_sandbox: bool, s
         });
     }
     // These wait for an answer, so they have buttons of their own and no cross.
+    if let Some(on) = tab.goes_on_at {
+        let when = usage_box::moment(on.at, now_seconds());
+        card(ui, fill, false, false, |ui| {
+            if on.missed {
+                ui.label(RichText::new(format!("The limit of {account} started anew {when}")).strong());
+                ui.add(quiet("Vriksh was not open then, so the chat did not go on by itself."));
+            } else {
+                ui.label(RichText::new(format!("Goes on {when}")).strong());
+                ui.add(quiet(&format!("Then the limit of {account} starts anew, and Vriksh tells it to go on. This PC has to be awake and Vriksh open. No other agent or account takes over by itself.")));
+            }
+            ui.horizontal(|ui| {
+                if on.missed && ui.button("Go on now").clicked() {
+                    acts.push(Act::GoOnNow);
+                }
+                if ui.button(if on.missed { "Leave it" } else { "Don't go on by itself" }).clicked() {
+                    acts.push(Act::GoOnLater(None));
+                }
+            });
+        });
+    }
     if tab.signing_in {
         card(ui, fill, false, false, |ui| {
             let Some(page) = &tab.sign_in_page else {

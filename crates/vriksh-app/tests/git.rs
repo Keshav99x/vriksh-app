@@ -93,6 +93,10 @@ fn files_are_saved_and_put_aside_beside_the_chat() {
     click(&mut h, "gate.txt");
     wait(&mut h, "+ green");
     picture(&mut h, "git-files");
+    click(&mut h, "Side by side");
+    click(&mut h, "Comment on after line 1");
+    assert!(h.state().as_ref().unwrap().tabs[0].draft.contains("gate.txt:1 (after"));
+    picture(&mut h, "git-split-comment");
     click(&mut h, "Save 2 files");
     click(&mut h, "Leave them out");
     wait(&mut h, "Save 1 file");
@@ -102,6 +106,26 @@ fn files_are_saved_and_put_aside_beside_the_chat() {
     wait(&mut h, "The changes are back.");
     assert!(std::fs::read_to_string(project.join("gate.txt")).unwrap().starts_with("green"));
     picture(&mut h, "git-saves");
+}
+
+#[test]
+fn project_actions_run_a_cargo_test_in_the_terminal() {
+    let all = tempfile::tempdir().unwrap();
+    let project = all.path().join("garden");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("Cargo.toml"), "[package]\nname = 'step-five-garden'\nversion = '0.1.0'\nedition = '2021'\n").unwrap();
+    std::fs::write(project.join("src/main.rs"), "#[test] fn gate_test() {} fn main() {}").unwrap();
+    let mut h = open(&all.path().join("data"), &project);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Backtick);
+    h.run_steps(6);
+    click(&mut h, "Terminal");
+    wait(&mut h, "Start");
+    wait(&mut h, "Build");
+    picture(&mut h, "terminal-project-actions");
+    click(&mut h, "Test");
+    let app = h.state().as_ref().unwrap();
+    until(app.terminals.shown(&project).unwrap(), "gate_test");
+    picture(&mut h, "terminal-project-test");
 }
 
 fn until(terminal: &Terminal, words: &str) {

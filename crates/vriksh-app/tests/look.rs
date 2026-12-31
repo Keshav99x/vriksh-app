@@ -72,6 +72,24 @@ fn text_can_be_read_over_every_desktop() {
     in_both(readable);
 }
 
+/// The colours of the user's choice, and strong contrast, which has to do more than the others.
+#[test]
+fn text_can_be_read_in_every_colour() {
+    let ctx = egui::Context::default();
+    for (tint, name) in look::Tint::ALL {
+        for light in [false, true] {
+            look::set_tint(&ctx, light, tint);
+            println!("{name}, light: {light}");
+            readable();
+            if tint == look::Tint::Strong {
+                let ground = over(look::pane_fill(Strength::Solid, true), over(look::behind(), [0.0; 3]));
+                assert!(contrast(look::ink(), ground) >= 15.0 && contrast(look::dim(), ground) >= 7.0);
+            }
+        }
+    }
+    look::set_tint(&ctx, false, look::Tint::None);
+}
+
 fn readable() {
     let steps = [0.0, 0.25, 0.5, 0.75, 1.0];
     let mut worst = (f32::MAX, String::new());

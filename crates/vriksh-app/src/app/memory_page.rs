@@ -7,6 +7,73 @@ use crate::remember::taken_out;
 use egui::{pos2, Rect};
 use vriksh_core::everywhere::{Known, ABOUT, MOST_ABOUT, PROJECTS};
 
+pub(super) fn sent(ui: &mut Ui, parts: &[(String, String)], open: &mut bool) {
+    use crate::tab::own::tokens;
+    let total: u64 = parts.iter().map(|(_, text)| tokens(text)).sum();
+    let amount = if parts.is_empty() { "No new notes".into() } else { format!("About {total} tokens") };
+    if fold::line(ui, "Memory sent", &[("Memory", dim()), (&amount, dim())], *open, false).clicked() {
+        *open = !*open;
+    }
+    if !*open { return }
+    if parts.is_empty() {
+        ui.label("Vriksh added no project notes or handover to this request.");
+        return;
+    }
+    ScrollArea::vertical().id_salt("sent").max_height(300.).overlay(ui, |ui| {
+        for (label, text) in parts {
+            ui.label(RichText::new(format!("{label} · about {} tokens", tokens(text))).strong());
+            ui.add(Label::new(text).wrap().selectable(true));
+            ui.add_space(6.);
+        }
+    });
+}
+
+impl VrikshApp {
+    pub(super) fn review_memory(&mut self, ctx: &egui::Context, project: &Path, rows: &[memory::review::Suggestion], status: &str) {
+        let mut selected = None;
+        let mut close = false;
+        let shown = egui::Modal::new(egui::Id::unique("review-memory")).frame(Frame::popup(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 72.).clamp(240., 570.));
+            ui.label(RichText::new("Review memory").heading());
+            ui.add(Label::new(RichText::new("Check each suggestion. Archive moves a line to context.md. Shared rules apply across the project.").color(dim())).wrap());
+            ui.add_space(6.);
+            ScrollArea::vertical().id_salt("suggestions").max_height((ctx.content_rect().height() - 235.).max(80.)).overlay(ui, |ui| {
+                if rows.is_empty() { ui.label("No suggestions for this project."); }
+                for (i, row) in rows.iter().enumerate() {
+                    ui.push_id(i, |ui| {
+                        ui.separator();
+                        ui.add(Label::new(RichText::new(&row.source).small().color(dim())).wrap());
+                        ui.add(Label::new(row.line.trim_start_matches("- ")).wrap());
+                        ui.add(Label::new(RichText::new(&row.reason).color(dim())).wrap());
+                        if ui.button(row.action()).clicked() { selected = Some(row); }
+                        ui.add_space(6.);
+                    });
+                }
+            });
+            ui.separator();
+            if !status.is_empty() { ui.add(Label::new(status).wrap()); }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.add(look::primary("Close")).clicked());
+        });
+        if close || shown.should_close() {
+            self.modal = None;
+        } else if let Some(row) = selected {
+            let status = match memory::review::apply(project, row) {
+                Ok(()) => {
+                    for tab in &mut self.tabs {
+                        if Path::new(&tab.chat.project) == project { tab.look_at_length() }
+                    }
+                    "Saved. Use Memory → Undo the last change to reverse it.".to_owned()
+                }
+                Err(error) => error,
+            };
+            self.modal = Some(match memory::review::scan(project) {
+                Ok(items) => Modal::Review(project.into(), Arc::new(items), status),
+                Err(error) => Modal::Review(project.into(), Arc::default(), error),
+            });
+        }
+    }
+}
+
 pub struct Page {
     /// What is typed for `about-me.md`, and what the file held when it was read.
     pub about: String,

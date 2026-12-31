@@ -18,7 +18,7 @@ impl VrikshApp {
         let Some(tab) = side.or(self.tabs.get_mut(self.active)) else { return };
         for picture in pasted {
             match png(&picture) {
-                Some(bytes) => add_picture(tab, &self.programs, &bytes),
+                Some(bytes) => { add_picture(tab, &self.programs, &bytes); }
                 None => tab.problem = Some("The pasted picture could not be read.".into()),
             }
         }
@@ -61,22 +61,29 @@ pub(super) fn png(picture: &egui::ColorImage) -> Option<Vec<u8>> {
     Some(bytes.into_inner())
 }
 
-fn add_picture(tab: &mut Tab, programs: &Programs, bytes: &[u8]) {
+pub(super) fn add_picture(tab: &mut Tab, programs: &Programs, bytes: &[u8]) -> bool {
     let folder = match tab.working_folder(programs) {
         Ok(folder) => folder,
-        Err(error) => return tab.problem = Some(error),
+        Err(error) => { tab.problem = Some(error); return false; }
     };
     match images::save(&folder, bytes) {
-        Ok(path) => tab.images.push(path),
-        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => tab.problem = Some(format!("The picture could not be added: {error}")),
+        Ok(path) => { tab.images.push(path); true }
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            tab.problem = Some(format!("The picture could not be added: {error}"));
+            false
+        }
         Err(error) => {
             let folder = folder.join("pasted-images");
             tab.problem = Some(format!("The picture could not be added. {}", Trouble::new("write in", &folder, error)));
+            false
         }
     }
 }
 
 pub(super) fn add_file(tab: &mut Tab, programs: &Programs, path: &Path, ctx: &egui::Context) {
+    if path.is_dir() {
+        return tab.add_folder(path);
+    }
     if !path.is_file() {
         tab.problem = Some("Choose a file to attach.".into());
         return;
@@ -100,7 +107,7 @@ pub(super) fn add_file(tab: &mut Tab, programs: &Programs, path: &Path, ctx: &eg
 
 fn add_picture_file(tab: &mut Tab, programs: &Programs, path: &Path) {
     match std::fs::read(path) {
-        Ok(bytes) => add_picture(tab, programs, &bytes),
+        Ok(bytes) => { add_picture(tab, programs, &bytes); }
         Err(error) => tab.problem = Some(format!("The file could not be read: {error}")),
     }
 }

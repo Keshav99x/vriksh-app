@@ -13,6 +13,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+pub mod compact;
+pub mod review;
+
 pub const FILE: &str = "project.md";
 pub const CONTEXT: &str = "context.md";
 /// Where the app keeps what it makes for itself.
@@ -36,7 +39,7 @@ const fn section(key: &'static str, title: &'static str, about: &'static str) ->
 }
 
 /// Those of `project.md` first, and then those of `context.md`.
-const SECTIONS: [Section; 18] = [
+const SECTIONS: [Section; 19] = [
     section("goal", "Original objective", "What the user wanted at the very beginning. It stays as it is."),
     section("turns", "Changes in objective", "Newest last."),
     section("instructions", "Active instructions", "The rules and wishes that every agent follows."),
@@ -55,6 +58,7 @@ const SECTIONS: [Section; 18] = [
     section("done", "Finished and replaced", "Tasks that are done, and lines of project.md that no longer hold, newest first."),
     section("log", "Log", "One line for each task, newest first."),
     section("old", "Earlier text", "Longer text that stood in project.md, word for word."),
+    section("compacted", "Compacted notes", "Historical notes moved from project.md, word for word."),
 ];
 
 /// Where those of `context.md` begin.
@@ -521,11 +525,13 @@ impl Told {
         // A line that only moved still holds. Of errors, recipes and later tasks the old ones make room without being wrong.
         let pages = if chosen(project).is_ok() { Pages::to_tell(project).0 } else { Pages::default() };
         let moved = body(&pages.context, "old");
+        let compacted = body(&pages.context, "compacted");
         let makes_room = |section: &str| SECTIONS.iter().any(|s| s.title == section && matches!(s.key, "failed" | "recipes" | "later"));
         let gone: Vec<&str> = self.0.iter()
             // A page that is not there, as in another branch of Git, takes nothing back.
             .filter(|(section, _)| section == ABOUT_ME || !pages.project.trim().is_empty())
-            .filter(|(section, line)| !makes_room(section) && !now.has(line) && !pages.project.contains(line.as_str()) && !moved.contains(line.as_str()))
+            .filter(|(section, line)| !makes_room(section) && !now.has(line) && !pages.project.contains(line.as_str())
+                && !moved.contains(line.as_str()) && !compacted.lines().any(|old| old == line))
             .map(|(_, line)| line.as_str()).collect();
         if !gone.is_empty() {
             said.push_str(&format!("\nNo longer holds:\n{}", gone.join("\n")));
@@ -1113,8 +1119,10 @@ pub fn record(project: &Path, task: &Task, notes: &Notes) -> Result<Saved, Troub
 /// At most this many lines of one kind from one task, and this long.
 const MOST_LINES: usize = 3;
 const LONGEST: usize = 220;
-/// The same in `project.md`. A longer line stands there shortened, and whole in `context.md`.
-const LONGEST_RULE: usize = 300;
+/// A condition at the end of a rule can reverse its meaning.
+fn rule(text: &str) -> String {
+    tidy(&one_line(text), usize::MAX)
+}
 const LONGEST_FACT: usize = 200;
 const LONG_VALUE: usize = 12;
 const LONGEST_STATE: usize = 320;
@@ -1258,7 +1266,7 @@ fn put_chat(page: &mut String, task: &Task, day: &str, notes: &Notes) -> (Part, 
         }
     }
     if !objective.is_empty() {
-        let words = tidy(objective, LONGEST_RULE);
+        let words = rule(objective);
         let first = lines.iter().any(|line| line.starts_with("- Objective: "));
         if !first {
             lines.push(format!("- Objective: {words}"));
@@ -1267,7 +1275,7 @@ fn put_chat(page: &mut String, task: &Task, day: &str, notes: &Notes) -> (Part, 
         }
     }
     for (label, items) in [("Decision", decisions), ("Correction", corrections), ("Rejected", rejected), ("To do", todo)] {
-        for item in items.iter().map(|item| tidy(item, LONGEST_RULE)).filter(|item| !item.is_empty()) {
+        for item in items.iter().map(|item| rule(item)).filter(|item| !item.is_empty()) {
             if !lines.iter().any(|line| plain(unlabelled(line)) == plain(&item)) {
                 lines.push(format!("- {label}: {item}"));
             }
@@ -1342,7 +1350,7 @@ fn write_page(project: &Path, task: &Task, notes: &Notes, recipe_file: &mut Opti
     let first = body(&pages.project, "goal").is_empty();
     let objective = [notes.objective.clone()];
     let (goal, turn): (&[String], &[String]) = if first { (&objective, &[]) } else { (&[], &objective) };
-    let same_goal = plain(&body(&pages.project, "goal")) == plain(&tidy(&notes.objective, LONGEST_RULE));
+    let same_goal = plain(&body(&pages.project, "goal")) == plain(&rule(&notes.objective));
     let wishes = [notes.instructions.clone(), notes.preferences.clone()].concat();
     let lists: [(&str, &[String], usize, End); 14] = [
         ("goal", goal, usize::MAX, End::Bottom),
@@ -1364,21 +1372,16 @@ fn write_page(project: &Path, task: &Task, notes: &Notes, recipe_file: &mut Opti
     let theirs = |key: &str| matches!(key, "turns" | "instructions" | "limits" | "decisions" | "corrections" | "rejected");
     let newer = lists.iter().any(|(key, items, ..)| theirs(key) && !items.is_empty()) || !notes.chat.corrections.is_empty() || !notes.chat.decisions.is_empty();
     for (key, items, most, end) in lists.into_iter().filter(|list| list.0 != "done") {
-        let longest = if in_context(key) { LONGEST } else { LONGEST_RULE };
         let known: Vec<String> = body(pages.of(key), key).lines().map(plain).collect();
         let mut new: Vec<String> = Vec::new();
         for (at, item) in items.iter().filter(|item| !item.trim().is_empty()).enumerate() {
-            let short = tidy(item, longest);
+            let short = if in_context(key) { tidy(item, LONGEST) } else { rule(item) };
             if known.contains(&plain(&short)) {
                 continue;
             }
             if at >= most {
                 aside.push(format!("Also: {short}"));
                 continue;
-            }
-            let whole = tidy(item, 4000);
-            if whole != short && !in_context(key) {
-                aside.push(format!("In full: {whole}"));
             }
             new.push(short);
         }
@@ -1588,6 +1591,11 @@ fn untrue(saved: &Saved, undone: &[String], kept: &[String]) -> Vec<Out> {
                     }
                 }
             }
+            // One that no task of the list stood for goes like any other line about the work.
+            "done" => {
+                let open = |line: &&String| saved.parts.iter().flat_map(|part| &part.gone).any(|task| task.starts_with("- To do: ") && line.starts_with(&format!("- Done: {} (", unlabelled(task))));
+                part.added.iter().filter(|line| line.starts_with("- Done: ") && gone(line) && !open(line)).for_each(|line| out("done", Some(line), Vec::new()));
+            }
             "changes" | "worked" | "how" => {
                 part.added.iter().filter(|line| gone(line)).for_each(|line| out(&part.key, Some(line), Vec::new()));
                 part.gone.iter().filter(|line| gone(line)).for_each(|line| out(&part.key, None, vec![line.clone()]));
@@ -1717,6 +1725,10 @@ pub fn undo(project: &Path) -> Result<bool, Trouble> {
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     chosen(project)?;
     let Some(last) = copies(project)?.pop() else { return Ok(false) };
+    undo_copy(project, last)
+}
+
+fn undo_copy(project: &Path, last: PathBuf) -> Result<bool, Trouble> {
     let before = last.with_extension("context");
     // Copies of earlier versions have none, and then context.md stays as it is.
     if let Some(text) = text_of(&before)? {
@@ -1964,11 +1976,24 @@ fn keep_copy(project: &Path, pages: &Pages) -> Result<PathBuf, Trouble> {
     Ok(copy)
 }
 
+/// How often a page that somebody else holds is tried again, for a fifth of a second at most.
+const TRIES: usize = 5;
+/// The number Windows gives when another program has a file open.
+const SHARED: i32 = 32;
+
 /// Never leaves half a file behind, even if the PC stops in the middle.
 pub(crate) fn replace(path: &Path, text: &str) -> Result<(), Trouble> {
     let new = path.with_extension("md.new");
     at("make", &new, fs::write(&new, text))?;
-    let moved = fs::rename(&new, path);
+    let mut moved = fs::rename(&new, path);
+    // A virus scanner or a search may hold the page for a moment, most often right after it was written.
+    for _ in 0..TRIES {
+        if !moved.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(SHARED)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        moved = fs::rename(&new, path);
+    }
     if moved.is_err() {
         let _ = fs::remove_file(&new);
     }

@@ -26,6 +26,10 @@ pub(super) struct Away {
 }
 
 impl VrikshApp {
+    pub(super) fn is_hidden(&self) -> bool {
+        self.away.hidden
+    }
+
     /// Whether this chat, or the one beside it, is in front of the user.
     fn is_seen(&self, chat: i64, ctx: &egui::Context) -> bool {
         let front = ctx.input(|i| i.viewport().focused == Some(true) && i.viewport().minimized != Some(true));

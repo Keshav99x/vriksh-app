@@ -263,6 +263,44 @@ fn what_buys_is_asked_and_plan_mode_only_looks() {
 }
 
 #[test]
+fn marking_a_page_puts_the_picture_in_the_draft() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path(), parts(), None);
+    send(&mut h, SHOP);
+    finished(&mut h);
+    click(&mut h, "Open the browser picture");
+    let shot = |h: &mut Window, name: &str| {
+        if let Some(shots) = std::env::var_os("SHOTS") {
+            h.render().unwrap().save(std::path::PathBuf::from(shots).join(name)).unwrap();
+        }
+    };
+    shot(&mut h, "browser-before-mark.png");
+    let until = Instant::now() + Duration::from_secs(10);
+    while h.query_all_by_label("Browser annotation canvas").next().is_none() {
+        if let Some(button) = h.query_all_by_label("Mark area").next() { button.click(); }
+        h.run_steps(6);
+        assert!(Instant::now() < until, "browser frame never became available");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let canvas = h.get_by_label("Browser annotation canvas").rect();
+    let from = canvas.min + canvas.size() * 0.2;
+    let to = canvas.min + canvas.size() * 0.6;
+    h.hover_at(from);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(2);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(4);
+    shot(&mut h, "browser-mark.png");
+    click(&mut h, "Attach marked image");
+    shot(&mut h, "browser-mark-draft.png");
+    let tab = &app(&mut h).tabs[0];
+    assert!(tab.draft.contains("marked area"));
+    assert_eq!(tab.images.len(), 1);
+}
+
+#[test]
 fn the_user_takes_over_and_gives_back() {
     let folder = tempfile::tempdir().unwrap();
     let mut h = open(folder.path(), parts(), None);

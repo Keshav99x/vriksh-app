@@ -5,7 +5,7 @@
 #[path = "../fake/documents.rs"]
 mod documents;
 
-use vriksh_core::search::{find, looks_secret, split, update, Model, Progress, Summary};
+use vriksh_core::search::{find, looks_secret, names, split, update, Model, Progress, Summary};
 use documents::{long, pdf};
 use std::fs;
 use std::path::Path;
@@ -166,4 +166,22 @@ fn word_files_and_added_ones_are_found_too() {
     let found = find(&project, &model, "kerosene", 1).unwrap();
     assert!(found.contains("Notes.docx, paragraph 1") && found.contains("burns kerosene"), "{found}");
     assert!(find(&project, &model, "methane", 1).unwrap().contains(".vriksh/attached/Costs.xlsx.md, line 1"));
+}
+
+#[test]
+fn the_names_of_a_project_leave_out_what_nobody_wrote() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    for file in ["src/pages/login.rs", ".env", ".github/check.yml", "target/big.o", "node_modules/a/index.js", ".git/HEAD", "Read me.md"] {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), "x").unwrap();
+    }
+    fs::write(root.join(".gitignore"), "/target\n").unwrap();
+    let names = names(root);
+    for seen in ["src/", "src/pages/", "src/pages/login.rs", ".github/check.yml", "Read me.md"] {
+        assert!(names.iter().any(|n| n == seen), "{seen} in {names:?}");
+    }
+    for hidden in ["target", "node_modules", ".git/"] {
+        assert!(!names.iter().any(|n| n.starts_with(hidden)), "{hidden} in {names:?}");
+    }
 }

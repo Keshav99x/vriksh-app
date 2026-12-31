@@ -20,6 +20,7 @@ pub mod release;
 mod remember;
 pub mod rich;
 pub mod shops;
+pub mod speak;
 mod steps;
 pub mod tab;
 pub mod terminal;

@@ -20,6 +20,8 @@ pub(super) struct Voice {
     pub data: Option<PathBuf>,
     /// The seconds of the last recording, and how long its text took after it. Only for a PC without a card.
     pub took: Option<(f32, f32)>,
+    /// The key for dictation is held down since then.
+    pub held: Option<Instant>,
     pub setup: Option<(Arc<crate::install::Setup>, Receiver<Result<(), String>>)>,
     pub setup_size: u64,
     pub setup_problem: Option<String>,
@@ -162,7 +164,7 @@ impl Voice {
         let engine = whisper::engine(&self.choice, self.data.as_deref())?;
         let microphone = Microphone::open(Duration::from_secs(MOST), &AWAY, default_microphone)?;
         let card = engine.card;
-        let reader = reader(engine, microphone.rate, self.choice.language.clone());
+        let reader = reader(engine, microphone.rate, self.choice.language.clone(), self.choice.words.clone());
         let live = (!self.choice.no_live).then(|| {
             let ctx = ctx.clone();
             Live::start(reader.clone(), card, microphone.samples.clone(), microphone.rate, move || ctx.request_repaint())
@@ -327,11 +329,39 @@ impl Voice {
         ui.ctx().request_repaint_after(Duration::from_millis(35));
     }
 }
+impl VrikshApp {
+    /// The key for dictation was pressed: it begins, or what was said becomes text.
+    pub(super) fn dictate(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let chat = tab.chat.id;
+        if self.voice.records(chat) {
+            self.voice.finish();
+        } else if self.voice.idle() && !tab.busy {
+            match self.voice.start(chat, ctx) {
+                Ok(()) => self.voice.held = Some(Instant::now()),
+                Err(error) => tab.problem = Some(error),
+            }
+        }
+    }
+
+    /// Who holds the key while they speak is done when they let go of it. A short press only begins.
+    pub(super) fn hold_to_talk(&mut self, ctx: &egui::Context) {
+        const HELD: Duration = Duration::from_millis(500);
+        let Some(since) = self.voice.held else { return };
+        let let_go = ctx.input(|i| !i.focused || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: false, key, .. } if shortcuts::keys_of(self.layout.keys(), shortcuts::Doing::Dictate).is_some_and(|keys| keys.has(*key)))));
+        if let_go {
+            self.voice.held = None;
+            if since.elapsed() > HELD && !self.voice.idle() {
+                self.voice.finish();
+            }
+        }
+    }
+}
 /// Reads a piece of a recording.
 type Reader = Arc<dyn Fn(&[f32], How, &AtomicBool) -> Result<String, String> + Send + Sync>;
 
-fn reader(engine: Engine, rate: u32, language: Option<String>) -> Reader {
-    Arc::new(move |samples, how, stop| engine.read(samples, rate, language.as_deref(), how, stop))
+fn reader(engine: Engine, rate: u32, language: Option<String>, known: String) -> Reader {
+    Arc::new(move |samples, how, stop| engine.read(samples, rate, language.as_deref(), &known, how, stop))
 }
 
 fn transcribe(read: &Reader, samples: &[f32], rate: u32) -> Result<String, String> {
@@ -585,7 +615,7 @@ mod tests {
             |ui, (t, voice): &mut (Tab, Voice)| {
                 look::apply_once(ui.ctx());
                 ui.painter().rect_filled(ui.max_rect(), 0., look::behind());
-                composer::compose(ui, t, &mut Vec::new(), &HashMap::new(), &HashMap::new(), voice);
+                composer::compose(ui, t, &mut Vec::new(), &HashMap::new(), &HashMap::new(), voice, Default::default());
             },
             (t, Voice::default()),
         );

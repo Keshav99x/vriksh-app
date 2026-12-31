@@ -128,8 +128,12 @@ fn measure(h: &mut Window, place: &str) -> usize {
         }
         // Nothing below an open menu counts.
         let menu = shapes.iter().rposition(|(_, s)| matches!(s, Shape::Rect(r) if r.fill == look::menu() && r.rect.contains(rect.center())));
-        // Its words are drawn before the menu, so the menu covers it whole.
-        let own = |s: &Shape| matches!(s, Shape::Text(t) if t.galley.text() == name && rect.contains_rect(t.visual_bounding_rect()));
+        // Its words or its icon are drawn before the menu, so the menu covers it whole.
+        let own = |s: &Shape| match s {
+            Shape::Text(t) => t.galley.text() == name && rect.contains_rect(t.visual_bounding_rect()),
+            Shape::Path(p) => rect.contains_rect(s.visual_bounding_rect()) && (Rect::from_points(&p.points).center() - rect.center()).length() <= OFF,
+            _ => false,
+        };
         if menu.is_some_and(|at| shapes[..at].iter().any(|(_, s)| own(s))) {
             continue;
         }

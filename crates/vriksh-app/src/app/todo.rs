@@ -16,7 +16,7 @@ fn sign(ui: &mut Ui, c: Pos2, status: Option<ToolStatus>, busy: bool) {
             tick.transform(egui::emath::TSTransform::new(c.to_vec2(), 0.75));
             ui.painter().add(tick);
         }
-        Some(_) if busy => _ = ui.put(Rect::from_center_size(c, vec2(16.0, 16.0)), egui::Spinner::new().size(16.0)),
+        Some(_) if busy => _ = ui.put(Rect::from_center_size(c, vec2(16.0, 16.0)), look::Spinner(16.0)),
         _ => (0..9).for_each(|n| {
             let dot = c + egui::Vec2::angled(n as f32 * std::f32::consts::TAU / 9.0) * 7.0;
             ui.painter().circle_filled(dot, 1.0, dim());
@@ -54,7 +54,7 @@ pub(super) fn show(ui: &mut Ui, tab: &Tab, acts: &mut Vec<Act>) {
         } else if let Some(last) = made.last() {
             row(ui, last, tab.busy, false);
         } else if done == points.len() {
-            row(ui, &Point { text: format!("All {done} points are done"), status: Some(ToolStatus::Done) }, false, false);
+            row(ui, &Point { text: if done == 1 { "The only point is done".into() } else { format!("All {done} points are done") }, status: Some(ToolStatus::Done) }, false, false);
         } else if let Some(now) = points.iter().find(|p| p.status == Some(ToolStatus::Running)).or(points.iter().find(|p| p.status.is_none())) {
             row(ui, now, tab.busy, false);
         }

@@ -19,7 +19,7 @@ const LONG: usize = 900;
 const EMPTY: &str = " the and for you your are was were this that these those with from have has had not but can could would should will shall \
     our out all any its it's into about what when where which who why how then than them they there their here also just like \
     please let lets let's talk make made does did done doing get got give want need now new use used using one some more \
-    continue carry going next yes okay sure thanks thank fix start proceed ahead work works working thing things ";
+    continue carry going next yes okay sure thanks thank fix improve start proceed ahead work works working thing things ";
 
 /// A word without its ending, so that "deploy" also finds "deployed" and "exports". It need not be a real word.
 fn stem(word: &str) -> &str {
@@ -102,6 +102,16 @@ pub fn fits(name: &str, about: &str, message: &str) -> Option<usize> {
     (shared > 1 && name.intersection(&asked).next().is_some()).then_some(shared)
 }
 
+/// How many sentences and lines of a text are over. A dot inside a word, as in `sales.rs` or `2.5`, ends nothing.
+pub fn sentences_over(text: &str) -> usize {
+    let over = |(at, c): (usize, char)| match c {
+        '\n' | '。' | '！' | '？' | '।' => true,
+        '.' | '!' | '?' | '…' => text[at + c.len_utf8()..].trim_start_matches([')', ']', '"', '\'', '”', '’', '»', '*', '_', '`']).chars().next().is_none_or(char::is_whitespace),
+        _ => false,
+    };
+    text.char_indices().filter(|c| over(*c)).count()
+}
+
 /// Cuts a long text where a heading begins, and at the end of a line where there is none. Each part says under which heading it stood.
 pub fn split(text: &str) -> Vec<String> {
     let (mut parts, mut now, mut heading): (Vec<String>, String, String) = Default::default();
@@ -131,24 +141,53 @@ pub fn split(text: &str) -> Vec<String> {
     parts
 }
 
-/// The same, but only those that share two words with the message, or the name of a file.
-pub fn pick_sure(pieces: &[Piece], message: &str, most: usize) -> Vec<usize> {
-    let asked: HashSet<String> = words(message).into_iter().collect();
-    let sure = |piece: &Piece| {
-        let shared: HashSet<String> = words(&piece.text).into_iter().filter(|word| asked.contains(word)).collect();
-        shared.iter().any(|word| word.contains('.') || word.contains('/')) || shared.iter().filter(|word| !word.chars().all(|c| c.is_ascii_digit())).count() > 1
-    };
-    let places: Vec<usize> = (0..pieces.len()).filter(|at| sure(&pieces[*at])).collect();
-    let some: Vec<Piece> = places.iter().map(|at| pieces[*at].clone()).collect();
+pub(crate) fn terms(text: &str) -> HashSet<String> {
+    search_words(text).into_iter().collect()
+}
+
+fn search_words(text: &str) -> Vec<String> {
+    let mut terms = words(text);
+    for word in &mut terms {
+        *word = match word.as_str() {
+            "scrollbar" => "scroll",
+            "colour" => "color",
+            "behaviour" => "behavior",
+            "hotkey" => "shortcut",
+            _ => continue,
+        }.to_owned();
+    }
+    terms
+}
+
+/// A short follow-up can borrow a second match from the previous request.
+pub fn pick_sure(pieces: &[Piece], message: &str, previous: &str, most: usize) -> Vec<usize> {
+    let asked = terms(message);
+    if asked.is_empty() { return Vec::new() }
+    let recent: HashSet<_> = search_words(&previous[..previous.floor_char_boundary(1200)]).into_iter().take(64).collect();
+    let mut places = Vec::new();
+    let mut some = Vec::new();
+    let single = asked.len() == 1 && asked.iter().any(|word| word.len() >= 5 && !word.contains(['.', '/', '\\']));
+    for (at, piece) in pieces.iter().enumerate() {
+        let words = search_words(&piece.text);
+        let mut matches = words.iter().filter(|word| asked.contains(*word) && !word.chars().all(|c| c.is_ascii_digit()));
+        let Some(first) = matches.next() else { continue };
+        let follows = asked.len() <= 3 && words.iter().any(|w| !asked.contains(w) && recent.contains(w));
+        if !single && !follows && !first.contains(['.', '/', '\\']) && !matches.any(|w| w != first) { continue }
+        let mut piece = piece.clone();
+        if follows { piece.weight *= 1.5 }
+        places.push(at);
+        some.push(piece);
+        if single && some.len() > 3 { return Vec::new() }
+    }
     pick(&some, message, most).into_iter().map(|at| places[at]).collect()
 }
 
 /// The places of the parts that fit the message best, in the order in which they stand. Together they are not longer than `most`.
 pub fn pick(pieces: &[Piece], message: &str, most: usize) -> Vec<usize> {
-    let asked: HashSet<String> = words(message).into_iter().collect();
+    let asked = terms(message);
     let found: Vec<HashMap<String, usize>> = pieces.iter().map(|piece| {
         let mut count = HashMap::new();
-        for word in words(&piece.text).into_iter().filter(|word| asked.contains(word)) {
+        for word in search_words(&piece.text).into_iter().filter(|word| asked.contains(word)) {
             *count.entry(word).or_default() += 1;
         }
         count
@@ -198,6 +237,13 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_is_over_at_its_end_and_not_inside_a_word() {
+        for (text, over) in [("", 0), ("Write a report", 0), ("Write a report.", 1), ("Look at sales.rs and 2.5", 0), ("Really?! (Yes.) Go", 2), ("One\nTwo", 1), ("Wait...", 1), ("रिपोर्ट लिखो।", 1)] {
+            assert_eq!(sentences_over(text), over, "{text}");
+        }
+    }
+
+    #[test]
     fn the_parts_that_a_message_is_about_come_and_the_others_do_not() {
         let answer = "# Checklist\nThe agent must know the goal.\n\n### Layer 1\nAlways sent.\n\n### Layer 2\nSent by relevance.\n\n### Layer 3\nThe whole history.\n\n# Marketing\nPost a video on YouTube and X in 3 weeks.";
         let pieces: Vec<Piece> = split(answer).iter().map(|text| piece(text)).collect();
@@ -238,9 +284,13 @@ mod tests {
     fn with_a_later_message_only_what_surely_fits_comes() {
         let mut pieces: Vec<Piece> = (0..30).map(|n| piece(&format!("The page number {n} has a button"))).collect();
         pieces.push(piece("The export is zipped by pack.rs"));
-        assert_eq!(pick_sure(&pieces, "why is the zipped export so large?", 900), [30]);
-        assert!(pick_sure(&pieces, "make the export faster", 900).is_empty() && pick_sure(&pieces, "continue", 900).is_empty());
-        assert_eq!(pick_sure(&pieces, "look at pack.rs", 900), [30], "a file is sure");
+        assert_eq!(pick_sure(&pieces, "why is the zipped export so large?", "", 900), [30]);
+        assert!(pick_sure(&pieces, "make the export faster", "", 900).is_empty() && pick_sure(&pieces, "continue", "", 900).is_empty());
+        assert_eq!(pick_sure(&pieces, "look at pack.rs", "", 900), [30], "a file is sure");
+        assert_eq!(pick_sure(&pieces, "make the export faster", "check pack.rs", 900), [30]);
+        pieces.push(piece("Keep the scrollbar narrow"));
+        assert_eq!(pick_sure(&pieces, "Improve scrolling", "", 900), [31]);
+        assert!(pick_sure(&pieces, "button", "", 900).is_empty());
     }
 
     #[test]

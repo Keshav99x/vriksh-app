@@ -750,7 +750,7 @@ impl VrikshApp {
             }
             let Some(found) = &compare.found else {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.));
+                    ui.add(look::Spinner(14.));
                     ui.label(RichText::new("Looking at the copies").color(dim()));
                 });
                 return;
@@ -853,7 +853,7 @@ fn row(ui: &mut Ui, compare: &Compare, which: &Which, offers: &[(i64, &Offer)], 
                     let name = names.iter().find(|n| n.0 == *chat).map_or("", |n| n.1.as_str());
                     controls::under(ui, 24., RichText::new(name).strong());
                 }
-                files::lines(ui, lines);
+                ui.push_id(chat, |ui| files::lines(ui, lines, &which.1, None, &mut None));
             }
         }
     });

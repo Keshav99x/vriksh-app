@@ -97,6 +97,10 @@ fn shell() -> PathBuf {
 }
 
 impl Terminal {
+    pub fn project_action(folder: &Path, command: &str, size: Size, number: usize, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
+        Self::run(&shell(), &["-NoLogo", "-NoProfile", "-NoExit", "-Command", command], folder, size, number, wake)
+    }
+
     pub fn start(folder: &Path, size: Size, number: usize, wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
         Self::run(&shell(), &["-NoLogo"], folder, size, number, wake)
     }

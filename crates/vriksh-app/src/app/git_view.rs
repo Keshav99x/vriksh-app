@@ -280,11 +280,21 @@ impl VrikshApp {
         if self.focused {
             ui.ctx().request_repaint_after(wait);
         }
-        let mut ask = None;
+        let (mut ask, mut open_file, mut pulls) = (None, false, None);
         ScrollArea::vertical().id_salt(("git", &project)).auto_shrink(false).overlay(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 16 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 6.;
+                ui.horizontal_wrapped(|ui| {
+                    open_file = ui.button("Open file").clicked();
+                    if let Some(state) = place.state.as_ref().and_then(|state| state.as_ref().ok()) {
+                        if let Some(repo) = state.page.as_deref().and_then(pull_requests::repository) {
+                            if ui.button("Pull requests").clicked() {
+                                pulls = Some((repo.to_owned(), state.branch.clone()));
+                            }
+                        }
+                    }
+                });
                 match place.state.clone() {
                     None => _ = ui.label(RichText::new("Looking").color(dim())),
                     Some(Err(Trouble::NotYet)) => {
@@ -306,8 +316,10 @@ impl VrikshApp {
             self.git(&project, wish);
         }
         if let Some(ask) = ask {
-            self.into_draft(ask);
+            self.into_draft(&ask);
         }
+        if open_file { self.choose_file(Path::new(&project)); }
+        if let Some((repo, branch)) = pulls { self.open_pulls(Path::new(&project), repo, branch); }
     }
 }
 
@@ -319,12 +331,12 @@ const JOIN: &str = "The branch here and the one on the web have both moved on. P
 const UNTANGLE: &str = "Git is in the middle of joining two versions here. Please end it: join the lines that were changed on both sides so that nothing of either is lost, and tell me where you had to choose. Do not send anything.";
 
 #[allow(clippy::too_many_arguments)]
-fn page(ui: &mut Ui, place: &mut Place, state: &State, title: &str, busy: bool, now: i64, wishes: &mut Wishes, ask: &mut Option<&'static str>) {
+fn page(ui: &mut Ui, place: &mut Place, state: &State, title: &str, busy: bool, now: i64, wishes: &mut Wishes, ask: &mut Option<String>) {
     let free = place.doing.is_none();
     head(ui, place, state, free, busy, wishes);
     if let Some(doing) = place.doing {
         ui.horizontal(|ui| {
-            ui.add(egui::Spinner::new().size(14.));
+            ui.add(look::Spinner(14.));
             ui.label(RichText::new(doing).color(dim()));
         });
     }
@@ -336,7 +348,7 @@ fn page(ui: &mut Ui, place: &mut Place, state: &State, title: &str, busy: bool, 
             hide = notices::card(ui, look::card(), true, true, |ui| {
                 ui.add(Label::new(said).wrap());
                 if place.apart && ui.button("Let the agent join them").clicked() {
-                    *ask = Some(JOIN);
+                    *ask = Some(JOIN.to_owned());
                 }
             });
         }
@@ -348,13 +360,13 @@ fn page(ui: &mut Ui, place: &mut Place, state: &State, title: &str, busy: bool, 
         notices::card(ui, look::card(), true, false, |ui| {
             ui.add(Label::new(format!("Git is in the middle of a {amid}. When no file holds two versions any more, save all files to end it.")).wrap());
             if ui.button("Let the agent end it").clicked() {
-                *ask = Some(UNTANGLE);
+                *ask = Some(UNTANGLE.to_owned());
             }
         });
     }
     worry(ui, place, free, wishes);
     name(ui, place, free, wishes);
-    files(ui, place, state, title, free, busy, wishes);
+    files(ui, place, state, title, free, busy, wishes, ask);
     if !state.aside.is_empty() {
         caption(ui, "Put aside");
         for aside in &state.aside {
@@ -368,7 +380,7 @@ fn page(ui: &mut Ui, place: &mut Place, state: &State, title: &str, busy: bool, 
         }
     }
     web(ui, place, state, free, wishes);
-    saves(ui, place, state, free, busy, now, wishes);
+    saves(ui, place, state, free, busy, now, wishes, ask);
 }
 
 const BUSY: &str = "Wait until the agents in this project are done.";
@@ -480,7 +492,8 @@ fn kind_of(file: &File) -> (&'static str, Color32) {
     }
 }
 
-fn files(ui: &mut Ui, place: &mut Place, state: &State, title: &str, free: bool, busy: bool, wishes: &mut Wishes) {
+#[allow(clippy::too_many_arguments)]
+fn files(ui: &mut Ui, place: &mut Place, state: &State, title: &str, free: bool, busy: bool, wishes: &mut Wishes, ask: &mut Option<String>) {
     if state.files.is_empty() {
         caption(ui, "Changed files");
         words(ui, "None. Everything is saved.");
@@ -516,7 +529,7 @@ fn files(ui: &mut Ui, place: &mut Place, state: &State, title: &str, free: bool,
                     wishes.push(Work::Lines(file.path.clone()));
                 }
                 if let Some(lines) = place.shown.get(&file.path) {
-                    files::lines(ui, lines);
+                    files::lines(ui, lines, &file.path, Some("working tree"), ask);
                 }
             });
         }
@@ -562,17 +575,18 @@ fn web(ui: &mut Ui, place: &mut Place, state: &State, free: bool, wishes: &mut W
 }
 
 #[allow(clippy::too_many_arguments)]
-fn saves(ui: &mut Ui, place: &mut Place, state: &State, free: bool, busy: bool, now: i64, wishes: &mut Wishes) {
+fn saves(ui: &mut Ui, place: &mut Place, state: &State, free: bool, busy: bool, now: i64, wishes: &mut Wishes, ask: &mut Option<String>) {
     if state.saves.is_empty() {
         return;
     }
     caption(ui, "Saves");
     for (at, save) in state.saves.iter().enumerate() {
-        ui.push_id(&save.id, |ui| one_save(ui, place, save, at == 0 && free && !busy && state.amid.is_none(), now, state.remote.is_some(), wishes));
+        ui.push_id(&save.id, |ui| one_save(ui, place, save, at == 0 && free && !busy && state.amid.is_none(), now, state.remote.is_some(), wishes, ask));
     }
 }
 
-fn one_save(ui: &mut Ui, place: &mut Place, save: &Save, newest: bool, now: i64, web: bool, wishes: &mut Wishes) {
+#[allow(clippy::too_many_arguments)]
+fn one_save(ui: &mut Ui, place: &mut Place, save: &Save, newest: bool, now: i64, web: bool, wishes: &mut Wishes, ask: &mut Option<String>) {
     let open = place.open.as_ref().is_some_and(|(id, _)| *id == save.id);
     let when = message::ago(save.when, now);
     let about = if save.here && web { format!("{}, {when}, only here", save.who) } else { format!("{}, {when}", save.who) };
@@ -598,7 +612,7 @@ fn one_save(ui: &mut Ui, place: &mut Place, save: &Save, newest: bool, now: i64,
                 wishes.push(Work::LinesOf(save.id.clone(), file.path.clone()));
             }
             if let Some(lines) = place.shown.get(&key) {
-                files::lines(ui, lines);
+                ui.push_id(&file.path, |ui| files::lines(ui, lines, &file.path, Some(&save.id), ask));
             }
         }
         if newest && save.here && hint(ui.add(quiet("Take this save back")), "The files stay as they are, and count as changed again.").clicked() {

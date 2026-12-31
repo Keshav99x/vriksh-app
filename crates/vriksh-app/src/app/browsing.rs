@@ -45,6 +45,15 @@ const NARROWEST: f32 = 1024.;
 /// The newest picture of each chat. Older ones that nobody has drawn are left out.
 type Pictures = Arc<Mutex<HashMap<i64, ColorImage>>>;
 
+struct Mark {
+    chat: i64,
+    site: String,
+    image: Arc<ColorImage>,
+    texture: TextureHandle,
+    start: Option<Pos2>,
+    area: Option<Rect>,
+}
+
 #[derive(Default)]
 pub struct Browsing {
     running: Option<Browser>,
@@ -52,6 +61,8 @@ pub struct Browsing {
     run: u64,
     pub pages: HashMap<i64, Page>,
     pictures: Pictures,
+    latest: Option<(i64, Arc<ColorImage>)>,
+    mark: Option<Mark>,
     /// The chat whose picture is large.
     pub big: Option<i64>,
     /// The chat whose browser the user has taken over.
@@ -197,6 +208,9 @@ impl VrikshApp {
                 // A chat that was closed gets no page back by a late message.
                 if self.tabs.iter().any(|t| t.chat.id == chat) {
                     let page = self.browsing.pages.entry(chat).or_default();
+                    if page.tabs.get(page.seen).map(|tab| &tab.url) != tabs.get(seen).map(|tab| &tab.url) {
+                        self.browsing.latest = None;
+                    }
                     (page.tabs, page.seen, page.active, page.file) = (tabs, seen, active, file);
                 }
             }
@@ -406,11 +420,17 @@ impl VrikshApp {
             }
         }
         let new = std::mem::take(&mut *self.browsing.pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if self.browsing.latest.as_ref().is_some_and(|(chat, _)| Some(*chat) != self.browsing.big) {
+            self.browsing.latest = None;
+        }
         for (chat, image) in new {
             let Some(page) = self.browsing.pages.get_mut(&chat) else { continue };
             // The large one has a pixel for each of the screen, and the small one is scaled down.
             let small = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
-            let options = if self.browsing.big == Some(chat) { TextureOptions::NEAREST } else { small };
+            let options = if self.browsing.big == Some(chat) {
+                self.browsing.latest = Some((chat, Arc::new(image.clone())));
+                TextureOptions::NEAREST
+            } else { small };
             match &mut page.picture {
                 Some(texture) => texture.set(image, options),
                 None => page.picture = Some(ctx.load_texture(format!("browser {chat}"), image, options)),
@@ -502,6 +522,13 @@ impl Browsing {
             if page.file && hint(ui.add_enabled(taken, Button::new("Save file")), "Downloads the file in this tab").clicked() {
                 acts.push(Act::Hand(Hand::Save));
             }
+            let latest = self.latest.as_ref().filter(|(id, _)| *id == chat);
+            if ui.add_enabled(latest.is_some(), Button::new("Mark area")).clicked() {
+                if let Some((_, image)) = latest {
+                    let texture = ui.ctx().load_texture("mark browser area", image.as_ref().clone(), TextureOptions::LINEAR);
+                    self.mark = Some(Mark { chat, site: site(page.url()).unwrap_or_default(), image: image.clone(), texture, start: None, area: None });
+                }
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let words = if taken { "Give back" } else { "Take over" };
                 if ui.add(look::primary(words)).clicked() {
@@ -561,6 +588,51 @@ impl Browsing {
         }
     }
 
+    pub(super) fn mark_dialog(&mut self, ctx: &egui::Context, chat: Option<i64>, acts: &mut Vec<Act>) {
+        let Some(mut mark) = self.mark.take().filter(|mark| Some(mark.chat) == chat) else { return };
+        let mut attach = false;
+        let modal = egui::Modal::new(egui::Id::unique("mark browser area")).frame(Frame::popup(&ctx.global_style()).inner_margin(16)).show(ctx, |ui| {
+            ui.heading("Mark an area");
+            ui.label("Drag a box around the part to show the agent.");
+            let original = vec2(mark.image.resolution()[0] as f32, mark.image.resolution()[1] as f32);
+            let room = (ctx.content_rect().size() - vec2(90., 230.)).max(vec2(160., 140.));
+            let size = original * (room.x / original.x).min(room.y / original.y).min(1.);
+            let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Browser annotation canvas"));
+            egui::Image::new(&mark.texture).paint_at(ui, rect);
+            let normalized = |point: Pos2| {
+                let offset = rect.clamp(point) - rect.min;
+                egui::pos2(offset.x / rect.width(), offset.y / rect.height())
+            };
+            if r.drag_started() {
+                mark.start = ui.input(|i| i.pointer.press_origin()).map(normalized);
+            }
+            if r.dragged() || r.drag_stopped() {
+                if let (Some(start), Some(at)) = (mark.start, r.interact_pointer_pos()) {
+                    mark.area = Some(Rect::from_two_pos(start, normalized(at)));
+                }
+            }
+            let mut ready = false;
+            if let Some(area) = mark.area {
+                let screen = |p: Pos2| rect.min + p.to_vec2() * rect.size();
+                let area = Rect::from_min_max(screen(area.min), screen(area.max));
+                ui.painter().rect_stroke(area, 0., Stroke::new(3., Color32::from_rgb(255, 103, 70)), egui::StrokeKind::Inside);
+                ready = area.width() >= 4. && area.height() >= 4.;
+            }
+            ui.horizontal(|ui| {
+                attach = ui.add_enabled(ready, look::primary("Attach marked image")).clicked();
+                ui.button("Cancel").clicked()
+            }).inner
+        });
+        if attach {
+            if let Some(png) = mark.area.and_then(|area| pictures::png(&marked(&mark.image, area))) {
+                acts.push(Act::BrowserMark(mark.site, png));
+            }
+        } else if !modal.inner && !modal.should_close() {
+            self.mark = Some(mark);
+        }
+    }
+
     /// Mouse and keys go into the page. Nothing of it is kept.
     fn pass_on(&mut self, ui: &Ui, r: &egui::Response, rect: Rect, scale: f32, acts: &mut Vec<Act>) {
         if r.is_pointer_button_down_on() {
@@ -569,6 +641,7 @@ impl Browsing {
         // Tab, the arrows and Escape belong to the page and not to the window.
         let all = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
         ui.memory_mut(|m| m.set_focus_lock_filter(r.id, all));
+        ui.data_mut(|d| d.insert_temp(searching::own_keys(), r.id));
         let typing = r.has_focus();
         let over = r.contains_pointer();
         let place = |at: Pos2| ((at - rect.min) / scale).to_pos2();
@@ -607,6 +680,26 @@ impl Browsing {
             acts.push(Act::Hand(Hand::Move(at.x, at.y)));
         }
     }
+}
+
+fn marked(image: &ColorImage, area: Rect) -> ColorImage {
+    let mut image = image.clone();
+    let [w, h] = image.resolution();
+    let bound = |point: Pos2| (
+        (point.x * w as f32) as usize,
+        (point.y * h as f32) as usize,
+    );
+    let (left, top) = bound(area.min);
+    let (right, bottom) = bound(area.max);
+    for y in top..bottom.min(h) {
+        for x in left..right.min(w) {
+            let edge = (x - left).min(right - 1 - x).min(y - top).min(bottom - 1 - y);
+            if edge < 4 {
+                image.pixels_mut()[y * w + x] = if edge == 3 { Color32::BLACK } else { Color32::from_rgb(255, 103, 70) };
+            }
+        }
+    }
+    image
 }
 
 fn tool(ui: &mut Ui, icon: controls::Icon, label: &str, enabled: bool) -> bool {

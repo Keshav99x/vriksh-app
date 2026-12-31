@@ -236,3 +236,123 @@ fn moving_the_long_text_ends_the_warning_in_all_chats() {
     h.run_steps(3);
     assert!(h.query_by_label("project.md is long").is_none());
 }
+
+#[test]
+fn a_command_shows_what_it_says_while_it_runs_and_how_it_ended() {
+    let data = tempfile::tempdir().unwrap();
+    let mut h = open(data.path());
+    let a = app(&mut h);
+    a.tabs[0].sent(&a.store, "Test it".into());
+    tell(&mut h, step(0, "Run a command", "cargo test", ToolStatus::Running));
+    let more = |text: &str| Event::Saying { item: "t0".into(), text: text.into(), all: false };
+    for n in 0..9 {
+        tell(&mut h, more(&format!("\u{1b}[32mline {n}\u{1b}[0m\n")));
+    }
+    tell(&mut h, more("password=sword"));
+    assert!(h.query_by_label_contains("line 8").is_none(), "closed like all steps");
+    click(&mut h, "Running commands");
+    h.get_by_label("line 4\nline 5\nline 6\nline 7\nline 8");
+    tell(&mut h, more("fish\nend\n"));
+    h.get_by_label_contains("[hidden: 9 characters]\nend");
+    assert!(h.query_by_label_contains("swordfish").is_none() && h.query_by_label_contains("password=sword\n").is_none());
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}live-command.png")).unwrap();
+    }
+    click(&mut h, "cargo test");
+    h.get_by_label("Its last lines");
+    h.get_by_label_contains("line 0\n");
+    tell(&mut h, step(0, "Run a command", "cargo test", ToolStatus::Done));
+    tell(&mut h, Event::Output { item: "t0".into(), text: "12 passed".into() });
+    h.get_by_label("It worked. The end of what it said");
+    h.get_by_label("12 passed");
+
+    // One that fails without telling why in its own row keeps what it said so far.
+    tell(&mut h, step(1, "Run a command", "cargo run", ToolStatus::Running));
+    tell(&mut h, Event::Saying { item: "t1".into(), text: "no port\n".into(), all: true });
+    tell(&mut h, step(1, "Run a command", "cargo run", ToolStatus::Failed));
+    click(&mut h, "cargo run");
+    h.get_by_label("It failed. The end of what it said");
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}command-ended.png")).unwrap();
+    }
+    tell(&mut h, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() });
+
+    // It is still there after a restart, once it is opened.
+    let a = app(&mut h);
+    let again = vriksh_app::tab::Tab::open(&a.store, a.tabs[0].chat.clone());
+    assert!(again.messages.iter().all(|m| m.inside.said.text().is_empty()));
+    a.tabs[0] = again;
+    h.run_steps(5);
+    click(&mut h, "Ran 2 commands, 1 failed");
+    click(&mut h, "cargo test");
+    h.get_by_label("12 passed");
+    click(&mut h, "cargo run");
+    h.get_by_label("no port");
+}
+
+#[test]
+fn a_helper_shows_what_it_does_below_the_step_that_started_it() {
+    let data = tempfile::tempdir().unwrap();
+    let mut h = open(data.path());
+    let a = app(&mut h);
+    a.tabs[0].sent(&a.store, "Find the fault".into());
+    let of = |of: usize, event: Event| Event::Within { step: format!("t{of}"), event: Box::new(event) };
+    tell(&mut h, step(0, "Start a helper", "Look at the server", ToolStatus::Running));
+    tell(&mut h, step(1, "Start a helper", "Look at the window", ToolStatus::Running));
+    tell(&mut h, of(0, step(10, "Read a file", "server.rs", ToolStatus::Done)));
+    tell(&mut h, of(1, step(11, "Read a file", "window.rs", ToolStatus::Done)));
+    tell(&mut h, of(0, step(12, "Run a command", "curl --password swordfish", ToolStatus::Running)));
+    assert_eq!(app(&mut h).tabs[0].messages.len(), 3, "the chat itself has only the two steps");
+    let closed = app(&mut h).tabs[0].messages.iter().map(|m| m.text.clone()).collect::<String>();
+    assert!(!closed.contains("server.rs"));
+    click(&mut h, "Running commands");
+    h.get_by_label("curl --password [hidden: 9 characters]");
+    h.get_by_label("window.rs");
+    assert!(h.query_by_label("server.rs").is_none(), "only what it does now");
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}helpers.png")).unwrap();
+    }
+    click(&mut h, "Start a helper Look at the server");
+    h.get_by_label("server.rs");
+    tell(&mut h, step(0, "Start a helper", "Look at the server", ToolStatus::Done));
+    tell(&mut h, of(0, Event::Message { item: "answer".into(), text: "The port is wrong.".into() }));
+    h.get_by_label("The port is wrong.");
+    // The end of the turn ends all that still ran.
+    tell(&mut h, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() });
+    assert!(app(&mut h).tabs[0].messages.iter().all(|m| m.inside.did.iter().all(|did| !did.running)));
+    let a = app(&mut h);
+    let mut again = vriksh_app::tab::Tab::open(&a.store, a.tabs[0].chat.clone());
+    again.look_inside(&a.store, 1);
+    let words: Vec<_> = again.messages[1].inside.did.iter().map(|did| did.about.as_str()).collect();
+    assert_eq!(words, ["server.rs", "curl --password [hidden: 9 characters]", "The port is wrong."]);
+    assert!(again.messages[1].inside.did[1].failed, "it never ended");
+}
+
+#[test]
+fn a_command_that_codex_leaves_running_stays_one_step() {
+    let data = tempfile::tempdir().unwrap();
+    let mut h = open(data.path());
+    for (says, ends) in [("grown", ToolStatus::Done), ("", ToolStatus::Failed)] {
+        let a = app(&mut h);
+        a.tabs[0].chat.agent = AgentKind::Codex;
+        a.tabs[0].sent(&a.store, "Let it grow".into());
+        tell(&mut h, step(0, "Run a command", "grow --slowly", ToolStatus::Running));
+        tell(&mut h, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() });
+        let last = |a: &mut VrikshApp| {
+            let steps: Vec<_> = a.tabs[0].messages.iter().filter(|m| m.is_step()).collect();
+            (steps.len(), steps.last().unwrap().status, steps.last().unwrap().id.unwrap())
+        };
+        let (count, status, id) = last(app(&mut h));
+        assert_eq!(status, Some(ToolStatus::Done), "it did not fail");
+        // The user goes on, and the command ends in the middle of that.
+        let a = app(&mut h);
+        a.tabs[0].sent(&a.store, "Tell me more".into());
+        tell(&mut h, step(0, "Run a command", "grow --slowly", ends));
+        tell(&mut h, Event::Output { item: "t0".into(), text: says.into() });
+        assert_eq!(last(app(&mut h)), (count, Some(ends), id));
+        let a = app(&mut h);
+        assert_eq!(a.store.output(id).unwrap().unwrap_or_default(), says);
+        assert_eq!(a.store.failed_steps(a.tabs[0].chat.id).unwrap().contains(&id), ends == ToolStatus::Failed);
+        tell(&mut h, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() });
+    }
+}

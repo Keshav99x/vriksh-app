@@ -5,6 +5,108 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.40.0 - 2026-12-31
+
+- Review changes in colour or side by side. Click a line number to add a reference to the chat draft.
+- Open and make small edits to UTF-8 project files from the Git panel.
+- Run Start, Test and Build from the terminal for Cargo projects and matching npm scripts.
+- List, create and review pull requests using GitHub CLI.
+- Mark a browser area or capture a visible window and attach the picture to a chat draft.
+
+## 0.39.1 - 2026-12-31
+
+- **Auto compact** in the long project memory warning. The agent picks historical notes to move into searchable context. Vriksh removes exact duplicates, keeps active rules and open tasks, and shows the changes with an Undo button.
+
+## 0.39.0 - 2026-12-31
+
+- **Review memory** in the Memory menu or Ctrl+K. Check the project version, missing files, similar rules and possibly finished tasks. Choose what to update or archive. Undo is in the Memory menu.
+- Preview instructions from the project's AGENTS.md and CLAUDE.md and share selected rules with every agent.
+- **Memory** under new project replies shows what Vriksh sent with the request, with approximate token counts. The details stay with the chat on this PC.
+- New rules keep their endings. Short follow-ups can find notes using the previous request and related words.
+
+## 0.38.0 - 2026-12-31
+
+### Added
+- **Ctrl+K finds everything.** Type a few letters of a chat, a project, a page of the settings, a skill or something to do, and press Enter.
+- **Shortcuts for 18 things**, all listed under Settings, Keyboard. Click the keys of one to change them. New ones are for closing a chat and opening it again, going to a tab (Ctrl+1 to Ctrl+9), stopping the agent, the terminal, the side chat and others.
+- **The up arrow brings back earlier messages** of the chat while the message box is empty. **Ctrl+S puts a message aside**, so that you can ask something else first.
+- **@ also finds files, folders and earlier chats.** The agents stay first in the list and work as before.
+- **A usage page** in the settings: the limits of each account and when they begin anew, and the tokens of today, 7 or 30 days for each account and model. The tokens are counted from this version on.
+- **Replies can be read aloud** with the voices of Windows. Nothing leaves the PC.
+- **Your own words for dictation**, such as names. **Hold Ctrl+D while you speak**, and let go to put the text into the message.
+- **Colours for the window:** Ocean, Forest, Sand, Dusk, and one with strong contrast. **Less animations** is a switch under Settings, Look. It is off, so everything moves as before.
+- Folders can be dropped on a chat, or added with **+**.
+
+### Changed
+- **A very long paste becomes a file** (from 10,000 characters on), and the message names it. Ctrl+Shift+V pastes it as it is, and the settings under Keyboard switch it off.
+- Ctrl+K and Ctrl+W deleted text in the message box. They now open the new menu and close the chat. Other keys can be chosen for both.
+- Whether things move is chosen in Vriksh alone. Before, it followed "Animation effects" in the settings of Windows.
+
+## 0.37.1 - 2026-12-30
+
+### Changed
+- **The line that names a fitting skill goes away by itself** when you end the sentence or begin a new paragraph, and does not come back in that message.
+
+## 0.37.0 - 2026-12-29
+
+### Added
+- **Search that goes to the message.** The search finds words in all chats, in any language, and shows the line with them. A click opens the chat right there, also when that was thousands of messages ago. It also finds lines in the memory of your projects.
+- **Ctrl+F in a chat.** All places are marked. Enter goes to the earlier one, Shift+Enter to the later one, and a section with steps opens by itself.
+- **Long, quiet chats of Claude Code get shorter** just before the cheap hour of the provider is over, from 200,000 tokens on. Your next message then does not pay for reading all of it again. A line in the chat says so, and another tells after your next message how many tokens that one read less. The chat itself stays, and rules and decisions are told again. It can be switched off in the settings under Agents.
+
+### Changed
+- **Agents that nobody uses for over an hour are ended**, which gives back 80 to 500 MB of memory for each one. Only Claude Code and Codex, and never one that works, asks, has helpers or programs running, or has messages waiting. It starts again when you begin to write, with the same chat.
+- Saving no longer waits for the disk, and searching no longer stops the window. If Vriksh ends in the middle, nothing is lost.
+- The small turning signs look the same and need far less work from the PC while agents work.
+
+### Fixed
+- A light model may write a name such as `<local-ping>` before it does something. It is no longer shown.
+- A command that Codex left running was shown as failed when the turn was over, and a second time when it ended.
+
+## 0.36.2 - 2026-12-29
+
+### Fixed
+- What you send is in view at once. After you opened a section or scrolled up, the chat stayed where it was, and your own message was below.
+- Words of the chat no longer shine through below the message box.
+
+## 0.36.1 - 2026-12-29
+
+### Fixed
+- What a failed command of Codex said had signs in it that are meant for a terminal.
+- After going back with the files, or **Undo**, the project's memory still listed the undone work as done, if no open task stood for it.
+- When an agent changed files within a moment after your message, the project's memory could miss it.
+- A light model may repeat the name of the chat at the start of a later reply, such as `<rose-edit>`. It is no longer shown.
+- The answer of a helper of Claude Code had words around it that are only for the agent.
+
+## 0.36.0 - 2026-12-29
+
+### Added
+- **What a command says while it runs.** Open the section with the steps, and below a running command are its last lines. When it is over you see whether it worked and the end of what it said. Passwords and keys stay hidden there too.
+- **What the helpers of an agent do.** Claude Code, Codex and others start helpers for a part of the work. Below each one you now see what it does right now, and after a click all of its steps and its answer.
+- **Go back to here,** above your own messages. Your message comes back into the box and the chat goes on from there, with or without the files: what agents changed since is taken back, and the project's memory follows. It needs no Git.
+  Nothing is lost: what came later is kept as a chat of its own, where the files can be put back.
+- **Branch from here,** below each reply. A new chat begins with all that was said up to there, and any agent can go on with it. The first chat stays as it is.
+- **Go on when the limit starts anew.** At a limit, Vriksh shows the time and goes on by itself then, if you want. You can take that back. It never changes to another account or agent by itself.
+- **Unread chats** have a dot in the list and in their tab when their agent was done while you were somewhere else. Right-click a chat to mark it yourself.
+- **Put away** chats that you are done with, by right-click. They stand below the others in a closed list, the search still finds them, and they come back when you write in them again.
+
+### Fixed
+- When another program, such as a virus scanner, held the notes of a project for a moment, new notes waited until the next task. Vriksh now tries again at once.
+
+## 0.35.0 - 2026-12-29
+
+### Added
+- **Call a skill with /** in every agent. Type **/** at the start of a message for a list of all skills and commands, go on typing to narrow it, and press **Tab** to complete the name.
+  The arrows, **Enter** and the mouse work too, and **Esc** closes the list. It is the same in Codex, which has another sign for skills of its own.
+- **Save as skill** below a reply and above your own message. The agent turns your message into a skill that you can use again, you check its name, when to use it and what it does, and save it.
+  **Use my exact words** does it without the agent. From then on **/** and the name are enough, or a short sentence that means the same.
+- A skill can be on **everywhere**, for all projects and agents. A single project or chat can still leave it out.
+- Skills can be changed in **Settings > Tools > Skills**.
+- A skill that is off in a chat is switched on there when you call it with its name.
+
+### Fixed
+- **Tab** in the list of agents after an **@** moved the keyboard out of the message box.
+
 ## 0.34.1 - 2026-12-29
 
 ### Added

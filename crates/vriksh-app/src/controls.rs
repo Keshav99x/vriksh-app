@@ -37,6 +37,7 @@ pub enum Icon {
     Check,
     Right,
     Down,
+    Up,
     Alert,
     Stop,
     Copy,
@@ -57,6 +58,15 @@ pub enum Icon {
     Bell,
     Load,
     Leaf,
+    Bookmark,
+    /// An arrow that turns back.
+    Return,
+    Branch,
+    /// A closed box.
+    Box,
+    Speaker,
+    Keyboard,
+    Chart,
 }
 
 impl Icon {
@@ -89,6 +99,29 @@ impl Icon {
                 let both: Vec<Pos2> = edge(-3.6).chain(edge(3.6).collect::<Vec<_>>().into_iter().rev()).map(|p| at(p.0, p.1)).collect();
                 vec![closed(both), line(&[(-6.5, 6.5), (1.5, -1.5)])]
             }
+            Self::Bookmark => vec![closed([(-4.5, -6.2), (4.5, -6.2), (4.5, 6.2), (0.0, 2.6), (-4.5, 6.2)].map(|p| at(p.0, p.1)).into())],
+            Self::Return => {
+                let bow = arc(at(0.8, 1.2), vec2(4.6, 4.6), -0.25, 0.25);
+                vec![line(&[(-5.8, -3.4), (0.8, -3.4)]), bow, line(&[(0.8, 5.8), (-3.4, 5.8)]), line(&[(-3.0, -6.2), (-5.8, -3.4), (-3.0, -0.6)])]
+            }
+            Self::Branch => vec![
+                Shape::circle_stroke(at(-3.6, -4.6), 1.8, pen),
+                Shape::circle_stroke(at(-3.6, 4.6), 1.8, pen),
+                Shape::circle_stroke(at(4.0, -2.4), 1.8, pen),
+                line(&[(-3.6, -2.8), (-3.6, 2.8)]),
+                line(&[(4.0, -0.6), (3.4, 1.0), (1.8, 1.8), (-3.6, 1.8)]),
+            ],
+            Self::Box => vec![line(&[(-6.0, -5.5), (6.0, -5.5), (6.0, -2.0), (-6.0, -2.0), (-6.0, -5.5), (6.0, -5.5)]), line(&[(-5.0, -2.0), (-5.0, 5.5), (5.0, 5.5), (5.0, -2.0)]), line(&[(-1.8, 1.0), (1.8, 1.0)])],
+            Self::Keyboard => vec![
+                boxed(0.0, 0.0, 14.0, 10.0, 2.0),
+                line(&[(-4.2, -1.8), (-3.4, -1.8)]), line(&[(-0.4, -1.8), (0.4, -1.8)]), line(&[(3.4, -1.8), (4.2, -1.8)]), line(&[(-3.0, 1.8), (3.0, 1.8)]),
+            ],
+            Self::Chart => vec![line(&[(-5.5, 6.0), (-5.5, 1.0)]), line(&[(0.0, 6.0), (0.0, -6.0)]), line(&[(5.5, 6.0), (5.5, -2.0)])],
+            Self::Speaker => vec![
+                closed([(-6.0, -2.2), (-3.4, -2.2), (0.2, -5.4), (0.2, 5.4), (-3.4, 2.2), (-6.0, 2.2)].map(|p| at(p.0, p.1)).into()),
+                arc(at(0.8, 0.0), vec2(2.4, 2.6), -0.18, 0.18),
+                arc(at(0.8, 0.0), vec2(5.4, 5.4), -0.16, 0.16),
+            ],
             Self::Load => vec![line(&[(0.0, -6.0), (0.0, 2.5)]), line(&[(-3.2, -0.7), (0.0, 2.5), (3.2, -0.7)]), line(&[(-5.5, 3.0), (-5.5, 6.0), (5.5, 6.0), (5.5, 3.0)])],
             Self::Close => vec![line(&[(-4.5, -4.5), (4.5, 4.5)]), line(&[(-4.5, 4.5), (4.5, -4.5)])],
             Self::Minimise => vec![line(&[(-5.0, 0.0), (5.0, 0.0)])],
@@ -156,6 +189,7 @@ impl Icon {
                 vec![Shape::line([(-2.0, -4.0), (2.0, 0.0), (-2.0, 4.0)].map(|p| c + turned * vec2(p.0, p.1)).into(), pen)]
             }
             Self::Down => vec![line(&[(-4.0, -2.0), (0.0, 2.0), (4.0, -2.0)])],
+            Self::Up => vec![line(&[(-4.0, 2.0), (0.0, -2.0), (4.0, 2.0)])],
             Self::Alert => vec![line(&[(0.0, -5.5), (0.0, 1.5)]), Shape::circle_filled(at(0.0, 4.6), 1.0, colour)],
             Self::Stop => vec![Shape::rect_filled(Rect::from_center_size(c, vec2(10.0, 10.0)), 2.0, colour)],
             Self::Send => vec![line(&[(0.0, 5.5), (0.0, -5.5)]), line(&[(-4.6, -0.9), (0.0, -5.5), (4.6, -0.9)])],
@@ -325,7 +359,7 @@ pub fn send(ui: &mut Ui, rect: Rect, ready: bool, busy: bool, stopping: bool) ->
                 white.gamma_multiply(if behind > 5.0 { 1.0 } else { (1.0 - behind / 2.3).clamp(0.0, 1.0) })
             });
             ui.painter().add(Shape::line(points, stroke));
-            ui.ctx().request_repaint();
+            look::go_on(ui.ctx());
         }
     }
     let icon = if busy { Icon::Stop } else { Icon::Send };
@@ -392,6 +426,7 @@ pub struct Row<'a> {
     room: f32,
     arrow: Option<bool>,
     boxed: bool,
+    unread: bool,
 }
 
 impl<'a> Row<'a> {
@@ -401,6 +436,11 @@ impl<'a> Row<'a> {
     /// A box of its own beside the row has the whole text, so the row needs no hint for it.
     pub fn boxed(mut self) -> Self {
         self.boxed = true;
+        self
+    }
+    /// Stronger letters and a dot at the end, until it was read.
+    pub fn unread(mut self, unread: bool) -> Self {
+        self.unread = unread;
         self
     }
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -460,11 +500,12 @@ impl<'a> Row<'a> {
         let colour = if !enabled || self.dim { dim() } else { ink() };
         let front = PAD + self.indent + if self.icon.is_some() || self.logo.is_some() { TEXT_AT - PAD } else { 0.0 };
         let arrow = self.arrow.filter(|_| !self.only_icon);
-        let back = if self.room > 0.0 { self.room + 8.0 } else { PAD } + if self.mark.is_some() || arrow.is_some() { 16.0 + 6.0 } else { 0.0 };
+        let back = if self.room > 0.0 { self.room + 8.0 } else { PAD } + if self.mark.is_some() || arrow.is_some() || self.unread { 16.0 + 6.0 } else { 0.0 };
         let note = (!self.note.is_empty()).then(|| ui.painter().layout_no_wrap(self.note.clone(), TextStyle::Small.resolve(ui.style()), dim()));
         let note_width = note.as_ref().map_or(0.0, |n| n.size().x + 16.0);
         let room = if self.fill { ui.available_width() } else { 360.0 } - front - back - note_width;
-        let words = WidgetText::from(RichText::new(self.text).color(colour)).into_galley(ui, Some(TextWrapMode::Truncate), room.max(8.0), TextStyle::Button);
+        let letters = RichText::new(self.text).color(colour);
+        let words = WidgetText::from(if self.unread { letters.family(look::bold()) } else { letters }).into_galley(ui, Some(TextWrapMode::Truncate), room.max(8.0), TextStyle::Button);
         let wide = if self.fill { ui.available_width() } else { front + words.size().x + note_width + back };
         let r = ui.allocate_response(vec2(wide, ROW), click_if(enabled));
         r.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, self.text));
@@ -486,6 +527,9 @@ impl<'a> Row<'a> {
         if let Some(open) = arrow {
             let turned = look::moved(ui.ctx(), r.id.with("arrow"), open, 0.18);
             ui.painter().extend(Icon::Right.shapes(pos2(rect.left() + front + words.size().x + 13.0, middle), dim(), turned));
+        }
+        if self.unread {
+            ui.painter().circle_filled(pos2(rect.right() - PAD - 8.0, middle), 3.4, accent());
         }
         ui.painter().galley(pos2(rect.left() + front, middle - words.size().y / 2.0), words, colour);
         if let Some(note) = note {

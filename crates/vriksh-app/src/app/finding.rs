@@ -218,7 +218,7 @@ impl VrikshApp {
             State::Nothing => {}
             State::Asking => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(16.));
+                    ui.add(look::Spinner(16.));
                     let loaded = shop.progress.loaded.load(Ordering::Relaxed);
                     ui.label(RichText::new(if loaded > 0 { format!("Loading  {} MB", megabytes(loaded)) } else { "Asking".into() }).color(dim()));
                 });

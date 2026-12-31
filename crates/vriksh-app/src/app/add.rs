@@ -230,7 +230,7 @@ impl VrikshApp {
         let tab = Tab::open(&self.store, chat);
         let model = (kind == AgentKind::Claude).then(|| "haiku".to_owned());
         let settings = Settings { model, effort: None, mode: mode.into() };
-        let started = made.and_then(|()| tab.agent(&self.programs, &id, &settings, None, "", None)).and_then(|agent| {
+        let started = made.and_then(|()| tab.agent(&self.programs, &id, &settings, None, "", None, false)).and_then(|agent| {
             let (sender, ctx) = (self.sender.clone(), self.ctx.clone());
             let tell = move |event| {
                 let _ = sender.send(News::Tried(id.clone(), event));

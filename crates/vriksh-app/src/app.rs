@@ -37,12 +37,14 @@ mod acts;
 mod away;
 mod beside;
 mod files;
+mod forks;
 mod fold;
 mod notices;
 mod pictures;
 mod points;
 pub mod add;
 mod manage;
+mod marks;
 mod export;
 mod extras;
 mod finding;
@@ -56,8 +58,23 @@ mod usage_box;
 mod glide;
 pub mod jobs;
 mod at;
+mod save_skill;
+mod compact;
+mod slash;
+mod aloud;
+mod menu;
+mod names;
+mod shortcuts;
+mod usage_page;
+mod writing;
+pub(crate) mod searching;
 mod free_page;
 mod git_view;
+mod editor;
+mod capture;
+mod pull_requests;
+#[cfg(test)]
+mod step_five_tests;
 mod terminal_page;
 mod todo;
 mod voice;
@@ -77,11 +94,17 @@ const CODE: &str = "Vriksh";
 const CODE_LIGHT: &str = "Vriksh light";
 /// The name of the saved setting, and its two values.
 const STYLE: &str = "working style";
+/// The name of the saved setting. It is "off" when long, quiet chats are left as they are.
+const SHORTEN: &str = "shorten quiet chats";
 const SHORT_STYLE: &str = "short";
 const OWN_STYLE: &str = "own";
 
 pub enum News {
     Agent(i64, u64, Event),
+    /// The files of a project, for the list after an @.
+    Names(String, Vec<String>),
+    /// The answer to a search, with its number.
+    Found(u64, vriksh_core::look_up::Found),
     Version(AgentKind, Option<String>),
     /// Whether an account is signed in, and as whom, as far as its program tells.
     Account(String, Option<(bool, String)>),
@@ -140,6 +163,8 @@ enum Modal {
     Restart,
     CloseTab(i64),
     DeleteChat(i64),
+    /// To before this message, with what agents changed since.
+    GoBack(usize, crate::tab::forks::Later),
     UnsafeMode(&'static str),
     /// Whether the message is a changed one.
     SameFolder(What),
@@ -154,6 +179,7 @@ enum Modal {
     GetSearch,
     ClearBrowser,
     ClearMemory,
+    Review(PathBuf, Arc<Vec<memory::review::Suggestion>>, String),
     /// The first run of an added server.
     RunServer(i64),
     RemoveServer(i64),
@@ -201,9 +227,15 @@ enum Act {
     Export(i64),
     /// Goes to a message of a chat.
     GoTo(i64, i64),
+    /// Goes to the message of a chat that the search found.
+    Found(i64, Option<i64>),
+    /// Opens a page of notes in the program of the user.
+    OpenNotes(PathBuf),
     NewWith(String),
     /// A new chat in this project.
     NewIn(i64),
+    /// Opens the box that makes a project.
+    NewProject,
     CreateProject,
     SaveProject(Project),
     AskRemoveProject(i64),
@@ -216,6 +248,8 @@ enum Act {
     LeaveOut(String, bool),
     AskRemove(String),
     Show(usize),
+    /// The agent of this chat was ended because nobody used it, and is needed now.
+    Wake,
     Reopen(i64),
     CloseTab(i64),
     DeleteChat(i64),
@@ -235,10 +269,27 @@ enum Act {
     StopUpdate,
     AutoUpdate(bool),
     ShortStyle(bool),
+    /// Whether long, quiet chats are shortened.
+    ShortenQuiet(bool),
     Restart,
     Stop,
+    /// A chat is unread, or put away, or no longer.
+    Mark(i64, vriksh_core::forks::Mark, bool),
     Again,
+    /// When the limit starts anew, or not any more.
+    GoOnLater(Option<i64>),
+    GoOnNow,
     Attach,
+    AttachFolder,
+    CaptureWindow,
+    BrowserMark(String, Vec<u8>),
+    DraftComment(String),
+    /// The message in the box waits aside, comes back, or is deleted there.
+    PutAside,
+    TakeBack(u64),
+    DropAside(u64),
+    /// Reads this message aloud, or stops.
+    ReadAloud(usize),
     DropImage(usize),
     Answer(String, Answer),
     SignIn,
@@ -252,6 +303,14 @@ enum Act {
     /// Which message, and whether it is good. The same again takes it back.
     Like(usize, bool),
     Edit(usize),
+    /// Asks whether to go back to this message.
+    AskGoBack(usize),
+    /// A new chat with all up to this reply.
+    Branch(usize),
+    /// Makes a skill out of this message, or out of the one that this reply answers.
+    SaveSkill(usize),
+    /// A skill, on or off in all projects.
+    Everywhere(String, bool),
     CancelEdit,
     SendEdit,
     /// What is in the box waits until the agent is done, or it gets it at once.
@@ -259,6 +318,8 @@ enum Act {
     /// Something with a message that waits.
     Waiting(i64, Do),
     OpenMemory,
+    Review,
+    CompactMemory,
     OpenRecipes,
     UndoMemory,
     /// The user's long text in project.md goes to context.md.
@@ -334,6 +395,10 @@ pub struct VrikshApp {
     adding: Option<add::Adding>,
     /// The agent that gets a new name, and what is typed.
     renaming: Option<(String, String)>,
+    /// The box that makes a skill out of a message, and how many drafts were asked for.
+    saving: Option<save_skill::Saving>,
+    saves: u64,
+    compacting: Option<compact::Compacting>,
     /// Something to say while no chat is open.
     start_problem: Option<String>,
     /// Agents whose folder is being deleted.
@@ -345,6 +410,7 @@ pub struct VrikshApp {
     /// The shared account the user no longer wants to be warned about.
     same_hidden: Option<String>,
     saved: Vec<Chat>,
+    marks_of: marks::Marks,
     pub projects: Vec<Project>,
     /// Which project each chat belongs to.
     pub chat_projects: HashMap<i64, i64>,
@@ -352,6 +418,19 @@ pub struct VrikshApp {
     draft: Option<project_box::Draft>,
     modal: Option<Modal>,
     points: Option<points::Points>,
+    menu: Option<menu::Menu>,
+    keyboard: shortcuts::Page,
+    /// Chats that were closed since the start, the last one at the end.
+    closed: Vec<i64>,
+    asides: Vec<writing::Aside>,
+    /// The next paste stays in the message, however long it is.
+    pastes_whole: bool,
+    /// The files of projects, by their folders.
+    names: HashMap<String, names::Listed>,
+    usage: Option<usage_page::Page>,
+    pub aloud: aloud::Aloud,
+    /// Another chat came to the front by a key or the menu, and its message box gets the keyboard.
+    writes_next: bool,
     markdown: CommonMarkCache,
     versions: Vec<(AgentKind, String)>,
     /// Whether Codex's sandbox works on this PC, once that is known.
@@ -367,6 +446,12 @@ pub struct VrikshApp {
     restart: bool,
     /// The chat whose project.md was last looked at. Another chat may have changed the page since.
     looked_in: Option<i64>,
+    /// An agent that was not used for so long is ended, if nothing is lost by that.
+    pub rests_after: Duration,
+    /// A quiet chat with more tokens is shortened, if the user wants that.
+    pub shortens_from: Option<u64>,
+    /// Another time for it. For tests.
+    pub shortens_when: Option<std::ops::Range<Duration>>,
     /// Whether the window was in front in the last frame.
     focused: bool,
     /// The file that tells the version before that this one has started.
@@ -383,6 +468,7 @@ pub struct VrikshApp {
     typed: f64,
     acts: Vec<Act>,
     layout: workspace::Workspace,
+    searching: searching::Searching,
     /// What each account last said about its limits.
     pub limits: HashMap<String, Limits>,
     voice: voice::Voice,
@@ -395,6 +481,9 @@ pub struct VrikshApp {
     pub sides: HashMap<i64, Tab>,
     beside: beside::Beside,
     pub git: git_view::GitView,
+    editor: Option<editor::Editor>,
+    capture: Option<capture::Capture>,
+    pull_requests: Option<pull_requests::Pulls>,
     pub terminals: terminal_page::Terminals,
     jobs: jobs::Jobs,
     /// The memory of all projects. Tests that are not about it have none.
@@ -414,6 +503,7 @@ impl VrikshApp {
             glass.strength = Strength::named(&strength);
         }
         programs.short_style = short_style(&store);
+        let shortens_from = (store.setting(SHORTEN).ok().flatten().as_deref() != Some("off")).then_some(crate::tab::rest::LONG);
         programs.local = free_page::saved(&store);
         rich::Rich::of(ctx).set_reader(programs.own.clone());
         let (sender, news) = channel::<News>();
@@ -436,14 +526,21 @@ impl VrikshApp {
         });
         let (repaint, finder) = (ctx.clone(), sender.clone());
         let tell: Tell = Arc::new(move |chat, run, event| {
+            // Words come in many small pieces. Several of them are drawn at once.
+            let words = matches!(event, Event::Text { .. } | Event::Thinking { .. } | Event::Saying { .. } | Event::Alive);
             // Fails only while the app is closing.
             let _ = sender.send(News::Agent(chat, run, event));
-            repaint.request_repaint();
+            if words {
+                repaint.request_repaint_after(Duration::from_millis(33));
+            } else {
+                repaint.request_repaint();
+            }
         });
         let mut markdown = CommonMarkCache::default();
         markdown.add_syntax_theme_from_bytes(CODE, look::CODE_THEME)?;
         markdown.add_syntax_theme_from_bytes(CODE_LIGHT, look::CODE_THEME_LIGHT)?;
         let saved = store.chats()?;
+        let asides = writing::asides(&store);
         let mut open: Vec<Chat> = saved.iter().filter(|c| c.open).cloned().collect();
         open.sort_by_key(|c| c.id);
         let added = added::Added::load(&store, &programs);
@@ -458,14 +555,19 @@ impl VrikshApp {
         let mut voice = voice::Voice::default();
         (voice.choice, voice.data) = (layout.dictation(), programs.data.clone());
         let mut app = Self {
+            marks_of: Default::default(),
             added,
             layout,
+            searching: searching::Searching::start(chats, &store, finder.clone(), ctx),
             limits: store.limits().unwrap_or_default().into_iter().collect(),
             known: HashMap::new(),
             unclear: HashSet::new(),
             windows_open: HashSet::new(),
             adding: None,
             renaming: None,
+            saving: None,
+            saves: 0,
+            compacting: None,
             start_problem: None,
             removing: HashSet::new(),
             desks: HashMap::new(),
@@ -479,6 +581,9 @@ impl VrikshApp {
             sides: HashMap::new(),
             beside: beside::Beside::new(ctx),
             git: Default::default(),
+            editor: None,
+            capture: None,
+            pull_requests: None,
             terminals: Default::default(),
             jobs: jobs::Jobs::load(&store, programs.data.as_deref()),
             memory,
@@ -504,6 +609,15 @@ impl VrikshApp {
             draft: None,
             modal: None,
             points: None,
+            menu: None,
+            keyboard: Default::default(),
+            closed: Vec::new(),
+            asides,
+            pastes_whole: false,
+            names: HashMap::new(),
+            usage: None,
+            aloud: Default::default(),
+            writes_next: false,
             markdown,
             versions: Vec::new(),
             codex_sandbox: None,
@@ -514,6 +628,9 @@ impl VrikshApp {
             away: Default::default(),
             restart: false,
             looked_in: None,
+            rests_after: crate::tab::rest::REST_AFTER,
+            shortens_from,
+            shortens_when: None,
             focused: true,
             started: None,
             held: None,
@@ -536,6 +653,7 @@ impl VrikshApp {
         app.load_trials();
         ask_versions(&app.programs, &app.sender, ctx);
         app.load_projects();
+        app.load_marks();
         for chat in open {
             app.open_tab(chat);
         }
@@ -667,12 +785,41 @@ impl VrikshApp {
         }
     }
 
+    /// Ends agents that nobody used for long. One starts again when the user writes to it.
+    fn rest_agents(&mut self, ctx: &egui::Context) {
+        let after = self.rests_after;
+        for tab in self.tabs.iter_mut().chain(self.sides.values_mut()) {
+            if let Some(from) = self.shortens_from {
+                // Only a plan has limits, and with an API key the cheap time is over after 5 minutes. Close to the end of a limit
+                // it would do harm.
+                let used: Vec<f64> = self.limits.get(&tab.chat.account).into_iter().flat_map(|l| l.current(now_seconds())).map(|u| u.used_percent).collect();
+                if !used.is_empty() && used.iter().all(|used| *used < 90.) {
+                    tab.shorten(from, self.shortens_when.clone());
+                }
+            }
+            tab.rest(after);
+        }
+        let types = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Ime(_) | egui::Event::Paste(_))));
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|t| types && ctx.memory(|m| m.has_focus(composer::draft_id(t.chat.id)))) else { return };
+        tab.used.now();
+        if tab.rests {
+            self.wake();
+        }
+    }
+
+    fn wake(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.rests = false;
+        }
+        self.connect();
+    }
+
     fn connect(&mut self) {
         self.mark_search();
         self.mark_projects();
         self.mark_tools();
         let (programs, tell) = (&self.programs, &self.tell);
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| !t.rests) {
             tab.connect(programs, tell);
         }
         // All that are side by side show their models.
@@ -691,9 +838,11 @@ impl VrikshApp {
             }
         }
         self.look_who_works();
+        let mut turns_over = Vec::new();
         let (mut changed, mut ended, mut renamed) = (Vec::new(), Vec::new(), false);
         while let Ok(news) = self.news.try_recv() {
             match news {
+                News::Agent(_, run, event) if self.drafted(run, &event) || self.compaction_event(run, &event) => {}
                 News::Agent(chat, run, event) => {
                     let (store, programs, tell) = (&self.store, &self.programs, &self.tell);
                     let desks = self.desks.values_mut().map(|d| &mut d.tab);
@@ -712,6 +861,9 @@ impl VrikshApp {
                     renamed |= tab.chat.title != title;
                     if was_busy && !tab.busy && tab.search && tab.worked() {
                         changed.push(tab.chat.project.clone());
+                    }
+                    if was_busy && !tab.busy && tab.side.is_none() {
+                        turns_over.push(chat);
                     }
                     if was_busy && !tab.busy && tab.in_job {
                         ended.push(chat);
@@ -758,6 +910,8 @@ impl VrikshApp {
                         }
                     }
                 }
+                News::Names(place, names) => self.names_listed(place, names),
+                News::Found(id, found) => self.searching.found(id, found),
                 News::Files(told) => self.told_files(told),
                 News::Copied(chat, said) => self.copied(chat, said),
                 News::Compared(job, run, found) => self.compared(job, run, found),
@@ -795,6 +949,7 @@ impl VrikshApp {
         for project in changed {
             self.update_search(&project, ctx);
         }
+        self.rest_agents(ctx);
         let mut anew = false;
         for tab in self.tabs.iter_mut().chain(self.sides.values_mut()) {
             tab.check_stop(&self.store);
@@ -817,6 +972,7 @@ impl VrikshApp {
         if self.tabs.iter().chain(self.sides.values()).any(|t| t.stopping.is_some()) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+        self.update_marks(&turns_over, ctx);
         self.go_on(ctx);
         self.look_outside(ctx);
     }
@@ -859,7 +1015,7 @@ impl VrikshApp {
 
     /// Whether something would be lost with the window. What is typed or attached is kept.
     fn unsaved(&self) -> bool {
-        !self.voice.idle() || self.unsaved_settings()
+        !self.voice.idle() || self.saving.is_some() || self.unsaved_settings()
     }
 
     /// Sends what waits in chats whose agent is done, and writes down what is typed.
@@ -878,6 +1034,7 @@ impl VrikshApp {
             }
             sent |= tab.send_waiting(&self.store, &self.programs, &self.tell, id);
         }
+        sent |= self.go_on_after_limits(ctx);
         let beside: Vec<(i64, i64)> = self.sides.iter().filter_map(|(main, side)| Some((*main, side.next_waiting()?))).collect();
         for (main, id) in beside {
             self.ask_side_of(main, What::Waiting(id));
@@ -892,6 +1049,33 @@ impl VrikshApp {
         }
     }
 
+    /// Chats that wait for their limit to start anew.
+    fn go_on_after_limits(&mut self, ctx: &egui::Context) -> bool {
+        let (now, mut sent) = (now_seconds(), false);
+        for at in 0..self.tabs.len() {
+            let tab = &mut self.tabs[at];
+            if tab.limit.is_some() && tab.resets_at.is_none() {
+                // Codex tells it apart from the limit. All that are used up have to start anew.
+                let used_up = self.limits.get(&tab.chat.account).into_iter().flat_map(|limits| limits.current(now)).filter(|u| u.used_percent >= 99.5);
+                tab.resets_at = used_up.filter_map(|u| u.resets_at).max();
+            }
+            if let Some(on) = tab.goes_on_at.filter(|on| !on.missed) {
+                ctx.request_repaint_after(Duration::from_secs(u64::try_from(on.at - now).unwrap_or(0).clamp(5, 3600)));
+            }
+            if !tab.is_time_to_go_on() || self.same_folder_as(at).is_some() {
+                continue;
+            }
+            let tab = &mut self.tabs[at];
+            if let Some(why) = tab.missing_rules() {
+                tab.plan_go_on(&self.store, None);
+                tab.problem = Some(format!("Some of your rules cannot be read, so the chat did not go on by itself. {why}"));
+                continue;
+            }
+            sent |= tab.go_on_now(&self.store, &self.programs, &self.tell);
+        }
+        sent
+    }
+
     fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
         self.everyone().for_each(Tab::disconnect);
@@ -900,7 +1084,11 @@ impl VrikshApp {
 
     /// Another chat that is working in this chat's folder, where both may change files.
     fn same_folder(&self) -> Option<&str> {
-        let tab = self.tabs.get(self.active).filter(|t| !t.chat.project.is_empty())?;
+        self.same_folder_as(self.active)
+    }
+
+    fn same_folder_as(&self, at: usize) -> Option<&str> {
+        let tab = self.tabs.get(at).filter(|t| !t.chat.project.is_empty())?;
         let same = |a: &str, b: &str| a.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']));
         let other = |t: &&Tab| t.chat.id != tab.chat.id && t.busy && t.may_write() && same(&t.place(), &tab.place());
         tab.may_write().then(|| self.tabs.iter().find(other)).flatten().map(|t| t.chat.title.as_str())
@@ -921,6 +1109,7 @@ impl VrikshApp {
             What::Edit => tab.send_edit(&self.store, &self.programs, &self.tell),
             What::Waiting(id) => _ = tab.send_waiting(&self.store, &self.programs, &self.tell, id),
         }
+        tab.show_end();
         self.reload();
     }
 
@@ -963,14 +1152,18 @@ impl VrikshApp {
         if let Ok(saved) = self.store.chats() {
             self.saved = saved;
             self.layout.refresh(&self.store);
+            self.search_chats();
         }
+        self.load_marks();
     }
 
     fn close_tab(&mut self, chat: i64) {
         let Some(at) = self.tabs.iter().position(|t| t.chat.id == chat) else { return };
+        self.closed.push(chat);
         // Dropping the tab ends its agent.
         let mut tab = self.tabs.remove(at);
         tab.end(&self.store);
+        tab.plan_go_on(&self.store, None);
         if tab.started() {
             tab.chat.open = false;
             tab.save(&self.store);
@@ -1017,6 +1210,7 @@ impl VrikshApp {
         }
         tab.leave(&self.store);
         tab.disconnect();
+        tab.plan_go_on(&self.store, None);
         tab.set_auto_calls(&self.store, false);
         tab.usual_sandbox = false;
         tab.last_failed = false;
@@ -1050,18 +1244,21 @@ impl VrikshApp {
         self.take_news(&ctx);
         self.try_waiting_notes(&ctx);
         self.mark_free();
+        if !self.in_front() {
+            self.long_paste(&ctx);
+        }
         self.pictures(&ctx);
         self.files_read(&ctx);
         self.follow_look(&ctx);
         self.glass.draw(ui);
-        if self.settings.is_none() && self.modal.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Backtick)) {
-            let shown = self.layout.beside() && self.beside.part == beside::Part::Terminal && self.browsing.big.is_none();
-            self.acts.push(if shown { Act::ShowSide(false) } else { Act::ShowPart(beside::Part::Terminal) });
-        }
+        self.shortcuts(&ctx);
+        self.follow_voice();
+        self.list_names(&ctx);
         // Before anything else that Escape may do.
         if !self.voice.idle() && ctx.input(|i| i.key_pressed(Key::Escape)) && self.voice.cancel() {
             ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         }
+        self.find_keys(&ctx);
         glide::check(&mut self.glide, &ctx);
         self.turn_tabs(&ctx);
         self.voice.check_setup();
@@ -1072,13 +1269,23 @@ impl VrikshApp {
         self.rest_sides();
         self.close_desks(&ctx);
         self.draw_points(&ctx);
+        self.draw_menu(&ctx);
         self.dialog(&ctx);
         self.add_dialog(&ctx);
         self.rename_dialog(&ctx);
+        self.skill_dialog(&ctx);
+        self.compact_dialog(&ctx);
+        self.editor_dialog(&ctx);
+        self.capture_dialog(&ctx);
+        self.browsing.mark_dialog(&ctx, self.tabs.get(self.active).map(|t| t.chat.id), &mut self.acts);
+        self.pull_dialog(&ctx);
         glide::draw(&self.glide, &ctx);
 
         for act in std::mem::take(&mut self.acts) {
             self.act(act, &ctx);
+        }
+        if std::mem::take(&mut self.writes_next) {
+            self.beside.focus = self.tabs.get(self.active).map(|t| t.chat.id);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.working() > 0 {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1102,6 +1309,8 @@ impl VrikshApp {
         if self.tabs.is_empty() {
             return self.first_start(ui);
         }
+        self.mark_words();
+        let earlier = self.tabs.get(self.active).map(|t| self.chats_beside(t)).unwrap_or_default();
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         if main && self.looked_in.replace(tab.chat.id) != Some(tab.chat.id) {
             tab.look_at_length();
@@ -1183,17 +1392,32 @@ impl VrikshApp {
                 ui.push_id(("propose", id), |ui| memory_page::propose(ui, *id, line, acts));
             }
         });
-        if let Some(name) = self.added.fitting(tab).filter(|_| tab.asks.is_empty()) {
+        // Who types a slash chooses for themself.
+        if let Some(name) = self.added.fitting(tab).filter(|_| tab.asks.is_empty() && !tab.draft.starts_with('/')) {
             notices::fitting_skill(&mut dock, &name, &mut tab.unwanted, acts);
         }
-        at::choices(&mut dock, tab, &self.store.accounts.all());
+        writing::lines(&mut dock, &self.asides, id, acts);
+        let accounts = self.store.accounts.all();
+        // Before the agents, which leave to it only what was chosen with the arrows.
+        let named = names::look(&mut dock, tab, names::files_of(&self.names, tab), &earlier, at::some(tab, &accounts)).filter(|_| !self.voice.records(id));
+        let calls = at::choices(&mut dock, tab, &accounts);
         self.voice.words(&mut dock, id);
-        composer::compose(&mut dock, tab, acts, &self.limits, &self.accounts, &mut self.voice);
+        let choices = slash::all(tab, &self.added.skills);
+        let list = slash::look(&mut dock, tab, &choices).filter(|_| !self.voice.records(id));
+        let rest = list.as_ref().map_or("", |list| list.rest.as_str());
+        let place = composer::compose(&mut dock, tab, acts, &self.limits, &self.accounts, &mut self.voice, slash::Offer { choices: &choices, rest, open: calls || list.is_some() || named.is_some() });
+        if let Some(list) = &list {
+            slash::show(&mut dock, tab, list, place);
+        }
+        if let Some(named) = &named {
+            names::show(&mut dock, tab, named, place);
+        }
         let h = dock.min_rect().height();
         if (height - h).abs() > 0.5 {
             ui.data_mut(|d| d.insert_temp(height_id, h));
             ui.ctx().request_repaint();
         }
+        self.find_bar(ui, area, top);
     }
 }
 

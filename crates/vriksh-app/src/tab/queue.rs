@@ -99,6 +99,37 @@ impl Tab {
         }
     }
 
+    /// Puts an earlier message of the user into the empty box, or with `back` off a later one. Returns whether the box changed.
+    pub fn recall(&mut self, back: bool) -> bool {
+        // What was changed is a new message, and is not lost for an old one.
+        let now = self.recalled.take().filter(|(_, text)| *text == self.draft);
+        if now.is_none() && (!self.draft.is_empty() || !back) {
+            return false;
+        }
+        let mut own: Vec<&str> = Vec::new();
+        for shown in self.messages.iter().rev().filter(|m| m.role == Role::User) {
+            let words = side::quote_of(&shown.text).1.trim();
+            if !words.is_empty() && own.last() != Some(&words) {
+                own.push(words);
+            }
+        }
+        let at = match (&now, back) {
+            (None, _) => Some(0),
+            (Some((at, _)), true) => Some((at + 1).min(own.len().saturating_sub(1))),
+            // After the latest one the box is empty again.
+            (Some((at, _)), false) => at.checked_sub(1),
+        };
+        match at.map(|at| (at, own.get(at).map(|text| (*text).to_owned()))) {
+            Some((at, Some(text))) => {
+                self.draft.clone_from(&text);
+                self.recalled = Some((at, text));
+            }
+            Some((_, None)) => return false,
+            None => self.draft.clear(),
+        }
+        true
+    }
+
     /// All that was not sent, for another chat that goes on in place of this one.
     pub fn take_unsent(&mut self, store: &Store) -> (String, Vec<PathBuf>, Option<Quote>) {
         let mut images = std::mem::take(&mut self.images);
@@ -144,6 +175,7 @@ impl Tab {
             return;
         }
         let Waiting { mut text, images, .. } = self.queue[at].clone();
+        text = self.wired(&text);
         if self.side.is_none() && memory::may_be_wish(&text) {
             text.push_str(memory::WISH);
         }
@@ -210,19 +242,24 @@ impl Tab {
     /// Sends a waiting message like any other. What is in the message box stays there.
     pub fn send_waiting(&mut self, store: &Store, programs: &Programs, tell: &Tell, id: i64) -> bool {
         let Some(waiting) = self.queue.iter().find(|w| w.id == id).cloned().filter(|_| !self.busy) else { return false };
-        let box_ = (std::mem::take(&mut self.draft), std::mem::take(&mut self.images), self.quote.take());
+        let images = waiting.images.into_iter().filter(|path| path.is_file()).collect();
         // It has its selected part in it already.
-        self.draft = waiting.text;
-        self.images = waiting.images.into_iter().filter(|path| path.is_file()).collect();
-        let sent = self.send(store, programs, tell);
-        (self.draft, self.images, self.quote) = box_;
-        self.keep_unsent(store, true);
+        let sent = self.send_apart(store, programs, tell, waiting.text, images);
         if sent {
             self.keep(store.drop_waiting(id));
             self.queue.retain(|w| w.id != id);
         } else {
             self.hold();
         }
+        sent
+    }
+
+    /// Sends this and leaves the message box as it is.
+    pub(super) fn send_apart(&mut self, store: &Store, programs: &Programs, tell: &Tell, text: String, images: Vec<PathBuf>) -> bool {
+        let box_ = (std::mem::replace(&mut self.draft, text), std::mem::replace(&mut self.images, images), self.quote.take());
+        let sent = self.send(store, programs, tell);
+        (self.draft, self.images, self.quote) = box_;
+        self.keep_unsent(store, true);
         sent
     }
 
@@ -242,12 +279,14 @@ impl Tab {
                 self.keep(store.set_added(message));
             }
             // It belongs to the request now: for the notes, after Stop, and when all of it is sent again.
-            for all in [&mut self.asked, &mut self.given.text] {
+            let wired = self.wired(&text);
+            for (all, text) in [(&mut self.asked, &text), (&mut self.given.text, &wired)] {
                 *all = format!("{all}\n\n{text}").trim_start().to_owned();
             }
             self.asked_images.extend(images.iter().cloned());
             self.given.images.extend(images);
         } else {
+            self.begun_at = SystemTime::now();
             self.begin(store, text, images);
         }
         // Only now, so that it is never in neither place.

@@ -4,7 +4,7 @@ use super::*;
 use super::browsing::{level, OwnAsk};
 use crate::keys::Keys;
 use crate::tab::Kit;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Mutex, PoisonError};
@@ -18,6 +18,34 @@ use vriksh_core::skills::{self, Kept, Theirs};
 
 /// The question that belongs to an added tool, among those of a chat.
 pub(crate) const TOOLS: &str = "vriksh:tools";
+
+/// The skill that is named above the message box.
+#[derive(Default)]
+pub struct Fitting {
+    /// For which draft it was looked up.
+    draft: String,
+    name: Option<String>,
+    /// How many sentences were over when each skill first fitted this draft.
+    since: BTreeMap<String, usize>,
+}
+
+impl Fitting {
+    /// A skill is named until the sentence is over in which it came up. Who has not taken it by then does not need it.
+    fn look(&mut self, skills: &[Kept], draft: &str) {
+        if self.draft == draft {
+            return;
+        }
+        if draft.trim().is_empty() {
+            self.since.clear();
+        }
+        let over = vriksh_core::relevant::sentences_over(draft);
+        let fit = skills.iter().filter_map(|s| Some((vriksh_core::relevant::fits(&s.name, &s.description, draft)?, s)));
+        // Those that lost to a better one count too, or they would come up one after the other.
+        let still = fit.filter(|(_, s)| over <= *self.since.entry(s.name.clone()).or_insert(over));
+        self.name = still.max_by_key(|(fit, _)| *fit).map(|(_, s)| s.name.clone());
+        self.draft = draft.to_owned();
+    }
+}
 
 pub struct Added {
     pub runner: Arc<Runner>,
@@ -113,6 +141,7 @@ pub enum Wish {
     Remove(i64),
     PickSkill,
     RemoveSkill(String),
+    ChangeSkill(String),
     OpenFolder(PathBuf),
     SignIn(i64),
     StopSignIn,
@@ -144,12 +173,9 @@ impl Added {
 
     /// A skill that is off in this chat and fits what is being written.
     pub fn fitting(&self, tab: &mut Tab) -> Option<String> {
-        if tab.fitting.0 != tab.draft {
-            let best = self.skills.iter().filter_map(|s| Some((vriksh_core::relevant::fits(&s.name, &s.description, &tab.draft)?, s))).max_by_key(|(fit, _)| *fit);
-            tab.fitting = (tab.draft.clone(), best.map(|(_, s)| s.name.clone()));
-        }
+        tab.fitting.look(&self.skills, &tab.draft);
         let usable = !tab.chat.project.is_empty() && !tab.only_talks;
-        tab.fitting.1.clone().filter(|name| usable && !tab.unwanted.contains(name) && !tab.on.contains(&skill_item(name)))
+        tab.fitting.name.clone().filter(|name| usable && !tab.unwanted.contains(name) && !tab.on.contains(&skill_item(name)))
     }
 
     /// What has a switch: its item, its name, and what it is.
@@ -197,7 +223,11 @@ impl VrikshApp {
     /// Tells each tab what its agent gets, and ends servers that were switched off there.
     pub(super) fn mark_tools(&mut self) {
         for tab in &mut self.tabs {
-            let on = if tab.chat.project.is_empty() { BTreeSet::new() } else { self.store.chat_items(tab.chat.id, &tab.chat.project).unwrap_or_default() };
+            let mut on = self.store.chat_items(tab.chat.id, &tab.chat.project).unwrap_or_default();
+            if tab.chat.project.is_empty() {
+                // Servers need a project, and skills do not.
+                on.retain(|item| item.starts_with("skill "));
+            }
             let servers: Vec<Server> = self.added.servers.iter().filter(|s| on.contains(&server_item(s.id))).cloned().collect();
             for old in self.added.servers.iter().filter(|s| tab.on.contains(&server_item(s.id)) && !on.contains(&server_item(s.id))) {
                 self.added.runner.end_in(tab.chat.id, old.id);
@@ -212,7 +242,8 @@ impl VrikshApp {
     }
 
     pub(super) fn set_item(&mut self, item: &str, on: bool, whole_project: bool) {
-        let Some(tab) = self.tabs.get(self.active).filter(|t| !t.chat.project.is_empty()) else { return };
+        let alone = item.starts_with("skill ") && !whole_project;
+        let Some(tab) = self.tabs.get(self.active).filter(|t| alone || !t.chat.project.is_empty()) else { return };
         let (chat, project) = (tab.chat.id, tab.chat.project.clone());
         let saved = if whole_project { self.store.set_project_item(&project, item, on) } else { self.store.set_chat_item(chat, item, on) };
         if let Err(error) = saved {
@@ -401,6 +432,11 @@ impl VrikshApp {
             Wish::StopSignIn => self.stop_sign_in(),
             Wish::SignOut(id) => self.forget_pass(id),
             Wish::Shop(wish) => self.shop_wish(wish),
+            Wish::ChangeSkill(name) => {
+                page.problem = None;
+                let problem = self.change_skill(&name).err();
+                self.page_problem(problem);
+            }
             Wish::OpenFolder(folder) => {
                 if let Err(error) = programs::open(&folder) {
                     page.problem = Some(format!("The folder could not be opened: {error}"));

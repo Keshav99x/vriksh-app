@@ -285,6 +285,10 @@ pub enum Event {
     Tool { item: String, title: String, detail: String, status: ToolStatus },
     /// The end of what the command `item` said, when it worked. What a failed one said is in its detail.
     Output { item: String, text: String },
+    /// What the command `item` says while it runs: more of it, or `all` of it so far.
+    Saying { item: String, text: String, all: bool },
+    /// What a helper did that the agent itself started, and the step that started it. It has no place among the agent's own.
+    Within { step: String, event: Box<Event> },
     /// The agent's whole to-do list, as it is now.
     Plan(Vec<Point>),
     Ask { id: String, ask: Ask },
@@ -400,18 +404,24 @@ pub trait Adapter: Send {
     fn only_talks(&self) -> bool {
         false
     }
+    /// Whether something would be lost if the program ended between two turns, beside what it keeps itself: work that goes on in
+    /// the background, a time at which it wakes up, or what the user allowed for this chat.
+    fn must_stay(&self) -> bool {
+        true
+    }
     /// Lines waiting to be written to the program.
     fn outgoing(&mut self) -> Vec<String>;
 }
 
-/// The end of a command's output is kept, because the result stands there.
-const MOST_OUTPUT: usize = 3000;
-
 /// What to keep of a command's output, if it said anything.
 pub(crate) fn output(item: &str, said: &str) -> Option<Event> {
-    let said = said.trim();
-    let from = said.ceil_char_boundary(said.len().saturating_sub(MOST_OUTPUT));
-    (!said.is_empty()).then(|| Event::Output { item: item.to_owned(), text: said[from..].to_owned() })
+    let text = crate::said::readable(said);
+    (!text.is_empty()).then(|| Event::Output { item: item.to_owned(), text })
+}
+
+/// Something of a helper, below the step of the agent that started it.
+pub(crate) fn within(step: &str, event: Event) -> Event {
+    Event::Within { step: step.to_owned(), event: Box::new(event) }
 }
 
 pub fn first_line(text: &str, limit: usize) -> String {

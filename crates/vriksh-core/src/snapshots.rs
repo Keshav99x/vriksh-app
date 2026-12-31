@@ -87,7 +87,7 @@ impl Change {
         self.before != State::Seen && self.after != State::Seen
     }
 
-    fn file(&self) -> PathBuf {
+    pub fn file(&self) -> PathBuf {
         Path::new(&self.folder).join(&self.path)
     }
 }
@@ -565,6 +565,11 @@ impl Snapshots {
 
     pub fn told(&self, chat: i64) -> Result<()> {
         self.db().execute("UPDATE changes SET told = undone WHERE undone != told AND turn IN (SELECT id FROM turns WHERE chat = ?1)", [chat]).map(drop)
+    }
+
+    /// The messages from this one on are in another chat now, and what was changed with them can be taken back there.
+    pub fn moved(&self, chat: i64, from: i64, to: i64) -> Result<()> {
+        self.db().execute("UPDATE turns SET chat = ?3 WHERE chat = ?1 AND message >= ?2", [chat, from, to]).map(drop)
     }
 
     /// Its chat is deleted.

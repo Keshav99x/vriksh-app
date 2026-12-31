@@ -14,7 +14,7 @@ type Window = Harness<'static, Option<VrikshApp>>;
 fn open(data: &Path) -> Window {
     let (chats, mut ready) = (data.join("chats.db"), false);
     let programs = Programs { codex: Some("made-up/agent.exe".into()), data: Some(data.to_owned()), ..Programs::default() };
-    let mut h = Harness::builder().with_size([1180.0, 900.0]).build_ui_state(
+    let mut h = Harness::builder().with_size([1180.0, 900.0]).allow_missing_glyphs().build_ui_state(
         move |ui, app: &mut Option<VrikshApp>| {
             if !std::mem::replace(&mut ready, true) {
                 look::apply(ui.ctx());
@@ -211,4 +211,111 @@ fn the_memory_of_the_project_follows_the_files() {
     a.tabs[0].undo_saved(&a.store, place);
     a.tabs[0].turn_back(&a.store, at, None, false);
     assert_eq!(has(&words), [false; 5], "{}", page());
+}
+
+/// Points at a message of the user, so that its buttons are there, and clicks one.
+fn click_over(h: &mut Window, words: &str, label: &str) {
+    let place = h.get_by_label(words).rect().center();
+    h.hover_at(place);
+    h.run_steps(20);
+    let all: Vec<_> = h.query_all_by_label(label).map(|node| node.rect().center()).collect();
+    let nearest = *all.iter().min_by(|a, b| a.distance(place).total_cmp(&b.distance(place))).expect("the button");
+    h.hover_at(nearest);
+    h.run_steps(2);
+    let button = egui::PointerButton::Primary;
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: nearest, button, pressed, modifiers: Default::default() });
+    }
+    h.run_steps(20);
+}
+
+fn picture(h: &mut Window, name: &str) {
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}{name}.png")).unwrap();
+    }
+}
+
+#[test]
+fn going_back_takes_the_files_and_the_memory_along_or_leaves_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path());
+    let garden = folder.path().join("garden");
+    let read = |name: &str| fs::read_to_string(garden.join(name)).ok();
+    fs::write(garden.join("roses.txt"), "red").unwrap();
+    let said = |why: &str| format!("Done.\n```vriksh-notes\n{{\"why\": \"decision\", {why}}}\n```");
+    turn_with(&mut h, "Plant oaks", &said(r#""changes": ["oaks.txt is new"]"#), || fs::write(garden.join("oaks.txt"), "tall").unwrap());
+    turn_with(&mut h, "Paint them", &said(r#""changes": ["roses.txt is pink now"], "decisions": ["Only bright colours"]"#), || fs::write(garden.join("roses.txt"), "pink").unwrap());
+    turn_with(&mut h, "Paint again", "Blue.", || fs::write(garden.join("roses.txt"), "blue").unwrap());
+    let page = || fs::read_to_string(garden.join("project.md")).unwrap() + &fs::read_to_string(garden.join("context.md")).unwrap_or_default();
+    assert!(page().contains("roses.txt is pink now"), "{}", page());
+    app(&mut h).tabs[0].chat.conversation = Some("own".into());
+
+    // Only the chat.
+    app(&mut h).tabs[0].draft = "typed already".into();
+    click_over(&mut h, "Paint again", "Go back to here");
+    h.get_by_label("Go back to this message?");
+    assert!(h.query_by_label_contains("Since then agents changed a file: roses.txt.").is_some());
+    picture(&mut h, "go-back");
+    click(&mut h, "Chat only");
+    assert_eq!(read("roses.txt").as_deref(), Some("blue"));
+    let a = app(&mut h);
+    let tab = &a.tabs[0];
+    assert_eq!((tab.draft.as_str(), tab.chat.conversation.as_deref()), ("Paint again\n\ntyped already", None));
+    assert!(tab.messages.last().unwrap().text.contains("The files were left as they are now"));
+    assert!(tab.continuation("go on").contains("The user went back to this place of the chat") && tab.continuation("go on").contains("The files were left as they are now"));
+    let later = a.store.chats().unwrap().into_iter().find(|c| c.title.ends_with("(before going back)")).unwrap();
+    assert_eq!((later.conversation.as_deref(), later.open), (Some("own"), false));
+    picture(&mut h, "went-back");
+
+    // With the files, and a change of the user's own that would go too.
+    app(&mut h).tabs[0].draft.clear();
+    fs::write(garden.join("roses.txt"), "mine").unwrap();
+    click_over(&mut h, "Paint them", "Go back to here");
+    assert!(h.query_by_label_contains("Changed again after the agent's last turn: roses.txt").is_some());
+    click(&mut h, "Cancel");
+    assert_eq!((read("roses.txt").as_deref(), app(&mut h).tabs[0].messages.iter().filter(|m| m.is_request()).count()), (Some("mine"), 2));
+    click_over(&mut h, "Paint them", "Go back to here");
+    click(&mut h, "Chat and files");
+    assert_eq!((read("roses.txt").as_deref(), read("oaks.txt").as_deref()), (Some("red"), Some("tall")));
+    assert!(!page().contains("roses.txt is pink now") && page().contains("oaks.txt is new") && page().contains("Only bright colours"), "{}", page());
+    let a = app(&mut h);
+    // The made-up agent is no program.
+    assert!(a.tabs[0].problem.take().unwrap().contains("was not found"));
+    assert_eq!((a.tabs[0].draft.as_str(), a.tabs[0].messages.iter().filter(|m| m.is_request()).count()), ("Paint them", 1));
+    assert!(a.tabs[0].continuation("go on").contains("The files are as they were here"));
+
+    // The other chat has the files, and can put them back.
+    let later = a.store.chats().unwrap().into_iter().filter(|c| c.title.ends_with("(before going back)")).max_by_key(|c| c.id).unwrap();
+    let mut later = Tab::open(&a.store, later);
+    later.use_snapshots(a.snapshots.clone());
+    let at = later.messages.iter().rposition(|m| m.files.is_some()).unwrap();
+    later.turn_back(&a.store, at, None, false);
+    assert_eq!((later.problem.as_deref(), read("roses.txt").as_deref()), (None, Some("mine")));
+    assert!(page().contains("roses.txt is pink now"));
+}
+
+#[test]
+fn going_back_leaves_files_alone_that_may_be_from_another_chat() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path());
+    let garden = folder.path().join("garden");
+    let read = |name: &str| fs::read_to_string(garden.join(name)).unwrap();
+    for name in ["roses.txt", "oaks.txt"] {
+        fs::write(garden.join(name), "old").unwrap();
+    }
+    turn(&mut h, "First", || for name in ["roses.txt", "oaks.txt"] { fs::write(garden.join(name), "first").unwrap() });
+    // Another chat is at work in the folder during the second turn.
+    let snapshots = app(&mut h).snapshots.clone().unwrap();
+    let mut other = None;
+    turn(&mut h, "Second", || {
+        other = snapshots.begin(99, &[garden.clone()], std::time::SystemTime::now());
+        fs::write(garden.join("roses.txt"), "second").unwrap();
+    });
+    drop(other);
+    let a = app(&mut h);
+    let later = a.tabs[0].later(0);
+    assert_eq!((later.files, later.left), (vec!["oaks.txt".to_owned()], vec!["roses.txt".to_owned()]));
+    assert!(a.tabs[0].go_back(&a.store, 0, true));
+    assert_eq!((read("oaks.txt").as_str(), read("roses.txt").as_str()), ("old", "second"));
+    assert!(a.tabs[0].messages[0].text.contains("except for roses.txt"));
 }

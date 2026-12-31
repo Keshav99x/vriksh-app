@@ -25,6 +25,7 @@ pub(super) fn plain_box(ui: &mut Ui, text: &str) {
 struct Switches {
     chat: BTreeSet<String>,
     project: BTreeSet<String>,
+    everywhere: BTreeSet<String>,
     enabled: bool,
 }
 
@@ -58,6 +59,7 @@ impl VrikshApp {
         let switches = Switches {
             chat: tab.map(|t| t.on.clone()).unwrap_or_default(),
             project: self.store.project_items(&project).unwrap_or_default(),
+            everywhere: self.store.everywhere_items().unwrap_or_default(),
             enabled: !project.is_empty(),
         };
         let mut acts = Vec::new();
@@ -222,7 +224,7 @@ impl VrikshApp {
         }
         ui.horizontal(|ui| {
             if let Some(testing) = testing {
-                ui.add(egui::Spinner::new().size(16.));
+                ui.add(look::Spinner(16.));
                 ui.label(RichText::new(format!("Starting  {} s", testing.since.elapsed().as_secs())).color(dim()));
                 if ui.button("Stop").clicked() {
                     *wish = Some(Wish::StopTest);
@@ -286,7 +288,7 @@ impl VrikshApp {
     fn sign_in_part(&self, ui: &mut Ui, server: &Server, wish: &mut Option<Wish>) {
         if let Some(signing) = self.added.signing.as_ref().filter(|s| s.server == server.id) {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.));
+                ui.add(look::Spinner(16.));
                 ui.label(RichText::new(if signing.page.is_some() { "Sign in on the page in your browser" } else { "Looking where to sign in" }).color(dim()));
                 if let Some(page) = &signing.page {
                     if hint(ui.button("Copy its address"), "If no page has opened").clicked() {
@@ -390,7 +392,10 @@ impl VrikshApp {
             ui.push_id(&skill.name, |ui| {
                 let r = folder_line(ui, &skill.name, &skill.description, false, "Skill", false);
                 let end = Rect::from_center_size(pos2(r.rect.right() - 17., r.rect.center().y), vec2(26., 26.));
-                if cross_at(ui, end, &format!("Remove {}", skill.name)) {
+                let change = Rect::from_center_size(end.center() - vec2(28., 0.), end.size());
+                if controls::small_icon(ui, change, Icon::Pencil, &format!("Change {}", skill.name), false, true).clicked() {
+                    *wish = Some(Wish::ChangeSkill(skill.name.clone()));
+                } else if cross_at(ui, end, &format!("Remove {}", skill.name)) {
                     *wish = Some(Wish::RemoveSkill(skill.name.clone()));
                 } else if r.clicked() {
                     *wish = Some(Wish::OpenFolder(skill.folder.clone()));
@@ -400,7 +405,15 @@ impl VrikshApp {
                 }
                 ui.horizontal(|ui| {
                     ui.add_space(controls::PAD);
-                    switches.show(ui, &skill_item(&skill.name), &skill.name, acts);
+                    let item = skill_item(&skill.name);
+                    let mut on = switches.everywhere.contains(&item);
+                    let r = look::switch(ui, &mut on, "Everywhere");
+                    ui.ctx().accesskit_node_builder(r.id, |node| node.set_label(format!("{}: everywhere", skill.name)));
+                    if r.clicked() {
+                        acts.push(Act::Everywhere(item.clone(), on));
+                    }
+                    ui.add_space(12.);
+                    switches.show(ui, &item, &skill.name, acts);
                 });
             });
         }

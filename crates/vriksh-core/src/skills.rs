@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub mod servers;
 pub mod shared;
+pub mod written;
 
 const FILE: &str = "SKILL.md";
 const INSIDE: &str = "skills";
@@ -59,14 +60,22 @@ fn read(folder: &Path) -> Option<Kept> {
     Some(Kept { name, description: first_line(&field(&text, "description"), 300), folder: folder.to_owned() })
 }
 
-/// One value from the lines between the first two "---". It may go on in the lines below it.
-fn field(text: &str, name: &str) -> String {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return String::new();
+/// The lines between the first two "---", and what comes after them.
+fn header(text: &str) -> (Vec<&str>, &str) {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut parts = text.split_inclusive('\n');
+    if parts.next().map(str::trim) != Some("---") {
+        return (Vec::new(), text);
     }
+    let head: Vec<&str> = parts.by_ref().take_while(|line| line.trim() != "---").map(str::trim_end).collect();
+    let rest = parts.map(str::len).sum::<usize>();
+    (head, &text[text.len() - rest..])
+}
+
+/// One value from the lines at the top. It may go on in the lines below it.
+fn field(text: &str, name: &str) -> String {
     let mut found: Option<Vec<&str>> = None;
-    for line in lines.take_while(|l| l.trim() != "---") {
+    for line in header(text).0 {
         match &mut found {
             Some(more) if line.starts_with([' ', '\t']) => more.push(line.trim()),
             Some(_) => break,
@@ -75,7 +84,9 @@ fn field(text: &str, name: &str) -> String {
     }
     let mut parts = found.unwrap_or_default();
     parts.retain(|part| !matches!(*part, "" | ">" | "|" | ">-" | "|-"));
-    parts.join(" ").trim_matches(['"', '\'']).to_owned()
+    let value = parts.join(" ");
+    // One that Vriksh wrote has its own quotes marked.
+    serde_json::from_str::<String>(&value).unwrap_or_else(|_| value.trim_matches(['"', '\'']).to_owned())
 }
 
 /// Copies a skill into Vriksh's folder. The one that the user chose stays as it is.
@@ -86,8 +97,7 @@ pub fn add(from: &Path, into: &Path) -> Result<String, String> {
     let text = fs::read_to_string(from.join(FILE)).map_err(|error| format!("{FILE} could not be read: {error}"))?;
     let named = field(&text, "name");
     let named = if named.is_empty() { from.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { named };
-    let name: String = named.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
-    let name: String = name.chars().take(60).collect();
+    let name = written::slug(&named);
     if name.is_empty() {
         return Err("This skill has no name with plain letters.".into());
     }

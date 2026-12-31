@@ -870,11 +870,18 @@ fn a_line_of_the_memory_that_fits_comes_once_with_a_later_message() {
     assert!(!say(&mut tab, "Hello there").contains("zipped"));
     let said = say(&mut tab, "Why is the zipped export so large?");
     assert!(said.contains("[How it works now] - The export is zipped by pack.rs") && !said.contains("flowers.json"), "{said}");
+    let reply = tab.messages.iter().rfind(|m| m.role == Role::Agent).unwrap();
+    let sent = reply.sent_memory.clone().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.contains("zipped by pack.rs") && !sent[0].1.contains("flowers.json"));
+    let reply_id = reply.id;
     assert!(!say(&mut tab, "And why is the zipped export slow?").contains("[How it works now]"), "it knows it");
     assert!(say(&mut tab, "Which menu has flowers.json?").contains("The menu reads flowers.json"));
     // What it wrote itself is no news to it.
     turn(&store, &mut tab, "Go", r#"{"why": "learned", "how": ["The timer lives in clock.rs"]}"#, || {});
     assert!(!say(&mut tab, "Show the timer of clock.rs").contains("[How it works now]"));
+    let reopened = again(&store, tab);
+    assert_eq!(reopened.messages.iter().find(|m| m.id == reply_id).unwrap().sent_memory.as_ref(), Some(&sent));
 }
 
 #[test]

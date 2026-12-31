@@ -58,6 +58,9 @@ impl VrikshApp {
             return r.clicked();
         }
         let plus = icon_at(ui, end(r.rect, 0.0), Icon::Plus, "New project", true);
+        if std::mem::take(&mut self.layout.open_new_project) {
+            Popup::open_id(ui.ctx(), Popup::default_response_id(&plus));
+        }
         if is_open(&plus) && self.draft.as_ref().is_none_or(|d| d.project.id != 0) {
             let project = Project { id: 0, name: String::new(), folders: Vec::new(), primary: String::new(), pinned: false };
             self.draft = Some(Draft { project, problem: None, new: true, popup: Popup::default_response_id(&plus) });

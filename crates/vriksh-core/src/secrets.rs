@@ -26,6 +26,18 @@ pub fn hide_typed(text: &str) -> String {
     without(text, Look::Typed)
 }
 
+/// The step of the tool that types into a page. In older chats it has the other name.
+pub const TYPES: &str = "Type into the page";
+
+pub fn types(title: &str) -> bool {
+    [TYPES, "browser_type"].iter().any(|name| title.contains(name))
+}
+
+/// A step without what looks like a password or a key.
+pub fn covered(step: &str) -> String {
+    if step.lines().next().is_some_and(types) { hide_typed(step) } else { hide(step) }
+}
+
 /// Whether a line for the memory seems to hold a password or a key.
 pub fn holds_one(line: &str) -> bool {
     !found(line, Look::Note).is_empty()

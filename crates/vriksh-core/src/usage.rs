@@ -41,12 +41,29 @@ pub struct Counted {
     pub since: Option<i64>,
 }
 
+/// What one account used on one day with one model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Used {
+    /// How many days ago, by the clock of this PC. 0 is today.
+    pub ago: u32,
+    pub account: String,
+    pub agent: String,
+    /// Empty if the agent did not tell.
+    pub model: String,
+    pub tokens: Tokens,
+}
+
 pub(crate) fn prepare(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat_tokens (
             chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE,
             fresh INTEGER NOT NULL, again INTEGER NOT NULL, written INTEGER NOT NULL,
             partly INTEGER NOT NULL, since INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS used_tokens (
+            day TEXT NOT NULL, account TEXT NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL,
+            fresh INTEGER NOT NULL, again INTEGER NOT NULL, written INTEGER NOT NULL, partly INTEGER NOT NULL,
+            PRIMARY KEY (day, account, agent, model)
         );
         CREATE TABLE IF NOT EXISTS account_limits (account TEXT PRIMARY KEY, limits TEXT NOT NULL, at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS last_models (account TEXT PRIMARY KEY, model TEXT, effort TEXT);
@@ -74,6 +91,32 @@ impl Store {
             params![chat, count(tokens.fresh), count(tokens.again), count(tokens.written), tokens.partly, since],
         )?;
         Ok(())
+    }
+
+    /// Adds to what an account has used today.
+    pub fn add_used(&self, account: &str, agent: AgentKind, model: &str, used: Tokens) -> Result<()> {
+        let count = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        self.db.execute(
+            "INSERT INTO used_tokens (day, account, agent, model, fresh, again, written, partly) VALUES (date('now', 'localtime'), ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (day, account, agent, model) DO UPDATE SET fresh = fresh + excluded.fresh, again = again + excluded.again,
+             written = written + excluded.written, partly = max(partly, excluded.partly)",
+            params![account, agent.id(), model, count(used.fresh), count(used.again), count(used.written), used.partly],
+        )?;
+        Ok(())
+    }
+
+    /// What all accounts used in the last days, today included, the newest first.
+    pub fn used(&self, days: u32) -> Result<Vec<Used>> {
+        let mut query = self.db.prepare(
+            "SELECT CAST(julianday(date('now', 'localtime')) - julianday(day) AS INTEGER) AS ago, account, agent, model, fresh, again, written, partly
+             FROM used_tokens WHERE ago >= 0 AND ago < ?1 ORDER BY ago, account, model",
+        )?;
+        let rows = query.query_map([days], |row| {
+            let count = |at: usize| row.get::<_, i64>(at).map(|n| u64::try_from(n).unwrap_or(0));
+            let tokens = Tokens { fresh: count(4)?, again: count(5)?, written: count(6)?, partly: row.get(7)? };
+            Ok(Used { ago: row.get(0)?, account: row.get(1)?, agent: row.get(2)?, model: row.get(3)?, tokens })
+        })?;
+        rows.collect()
     }
 
     /// The names that an agent last gave its models, by their ids.
@@ -122,5 +165,34 @@ impl Store {
     pub fn set_last_model(&self, account: &str, model: Option<&str>, effort: Option<&str>) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO last_models (account, model, effort) VALUES (?1, ?2, ?3)", params![account, model, effort])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_used_is_added_up_for_each_day_account_and_model() {
+        let store = Store::in_memory().unwrap();
+        let tokens = |fresh, partly| Tokens { fresh, again: 100, written: 10, partly };
+        store.add_used("codex-1", AgentKind::Codex, "luna", tokens(5, false)).unwrap();
+        store.add_used("codex-1", AgentKind::Codex, "luna", tokens(7, true)).unwrap();
+        store.add_used("codex-1", AgentKind::Codex, "", tokens(1, false)).unwrap();
+        store.add_used("codex-2", AgentKind::Codex, "luna", tokens(2, false)).unwrap();
+        let old = |days: i64| {
+            let sql = "INSERT INTO used_tokens VALUES (date('now', 'localtime', ?1), 'codex-1', 'codex', 'luna', 9, 0, 0, 0)";
+            store.db.execute(sql, [format!("-{days} days")]).unwrap();
+        };
+        old(6);
+        old(7);
+
+        let today = store.used(1).unwrap();
+        assert_eq!(today.len(), 3);
+        let luna = today.iter().find(|u| u.account == "codex-1" && u.model == "luna").unwrap();
+        // It is not whole any more once a part of it was not.
+        assert_eq!(luna.tokens, Tokens { fresh: 12, again: 200, written: 20, partly: true });
+        assert_eq!(store.used(7).unwrap().iter().map(|u| u.ago).collect::<Vec<_>>(), [0, 0, 0, 6]);
+        assert_eq!(store.used(30).unwrap().len(), 5);
     }
 }

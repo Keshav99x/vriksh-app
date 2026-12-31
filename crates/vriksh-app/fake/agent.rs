@@ -142,6 +142,12 @@ fn main() {
         }
         return;
     }
+    if args.get(1).is_some_and(|a| a == "--runs") {
+        while std::fs::exists(&args[2]).unwrap_or(false) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        return;
+    }
     if args.get(1).is_some_and(|a| a == "auth") {
         return auth(&args[2]);
     }
@@ -185,7 +191,11 @@ fn main() {
                 if light {
                     models.as_array_mut().unwrap().push(json!({ "value": "haiku", "displayName": "Haiku 5.5", "supportedEffortLevels": ["low", "high"] }));
                 }
-                let response = if request["subtype"] == "initialize" { json!({ "models": models }) } else { json!({}) };
+                let mut response = if request["subtype"] == "initialize" { json!({ "models": models }) } else { json!({}) };
+                // A test can give it commands of its own.
+                if let Some(commands) = std::fs::read_to_string("commands.json").ok().filter(|_| request["subtype"] == "initialize") {
+                    response["commands"] = serde_json::from_str(&commands).unwrap();
+                }
                 say(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } }));
             }
             "user" => {
@@ -194,6 +204,21 @@ fn main() {
                 // A test can keep what it was really given.
                 if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open("given.txt") {
                     write!(file, "{said}\n----\n").unwrap();
+                }
+                // Vriksh wants a message turned into a skill. A test can make it wait, and says what it answers.
+                if said.starts_with("Make a skill out of the user's message") {
+                    while std::fs::exists("hold.txt").unwrap_or(false) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    finish(&std::fs::read_to_string("draft.txt").unwrap_or("I would rather not.".into()));
+                    continue;
+                }
+                if said.starts_with("Select historical notes to move out of project.md.") {
+                    while std::fs::exists("hold.txt").unwrap_or(false) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    finish(&std::fs::read_to_string("compact-selection.json").unwrap_or("[]".into()));
+                    continue;
                 }
                 // What the app says about the project is not the task.
                 let task = said.split_once("</project>\n\n").map_or(said, |(_, task)| task);
@@ -254,6 +279,28 @@ fn main() {
                         say(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "planted" }] } }));
                         say(json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": "m", "name": "mcp__vriksh__todo_list", "input": list(["x"; 3]) }] } }));
                         finish("All seeds are in the ground.");
+                    }
+                    (Some(("/compact", _)), _) => {
+                        std::thread::sleep(Duration::from_millis(200));
+                        say(json!({ "type": "system", "subtype": "compact_boundary", "compact_metadata": { "trigger": "manual", "pre_tokens": 250_000, "post_tokens": 8_100 } }));
+                        say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "" }));
+                    }
+                    // As long as a real one needs for its first word.
+                    _ if task == "think" => {
+                        std::thread::sleep(Duration::from_millis(700));
+                        finish("Thought.");
+                    }
+                    // A helper goes on in the background, or ends.
+                    _ if task == "leave a helper" || task == "end the helper" => {
+                        let all = if task.starts_with("leave") { json!([{ "task_id": "b", "task_type": "local_agent", "description": "Waters" }]) } else { json!([]) };
+                        say(json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": all }));
+                        finish("done");
+                    }
+                    // A program goes on, which ends when the test takes the file away.
+                    _ if task == "leave a program" => {
+                        std::fs::write("runs.txt", "").unwrap();
+                        std::process::Command::new(std::env::current_exe().unwrap()).args(["--runs", "runs.txt"]).spawn().unwrap();
+                        finish("done");
                     }
                     (Some(("say", rest)), _) => finish(rest),
                     // Reads nothing until the test lets it go on.

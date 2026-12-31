@@ -7,6 +7,64 @@ use std::sync::Arc;
 thread_local! {
     /// The window is drawn by one thread, which knows how it is drawn now.
     static LIGHT: Cell<bool> = const { Cell::new(false) };
+    static TINT: Cell<Tint> = const { Cell::new(Tint::None) };
+}
+
+/// A colour for the whole window, over dark or light. The usual one has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Tint {
+    #[default]
+    None,
+    Ocean,
+    Forest,
+    Sand,
+    Dusk,
+    /// No colour, but the strongest letters and lines.
+    Strong,
+}
+
+impl Tint {
+    pub const ALL: [(Self, &'static str); 6] =
+        [(Self::None, "Neutral"), (Self::Ocean, "Ocean"), (Self::Forest, "Forest"), (Self::Sand, "Sand"), (Self::Dusk, "Dusk"), (Self::Strong, "Strong contrast")];
+
+    /// How much of red, green and blue a dark ground has, and the colour of what stands out most, dark and light.
+    fn mix(self) -> Option<([f32; 3], [Color32; 2])> {
+        let rgb = Color32::from_rgb;
+        Some(match self {
+            Self::None | Self::Strong => return None,
+            Self::Ocean => ([0.78, 0.98, 1.30], [rgb(178, 212, 255), rgb(22, 62, 122)]),
+            Self::Forest => ([0.82, 1.10, 0.88], [rgb(184, 228, 192), rgb(20, 74, 42)]),
+            Self::Sand => ([1.16, 1.02, 0.80], [rgb(244, 218, 176), rgb(96, 58, 14)]),
+            Self::Dusk => ([1.06, 0.88, 1.28], [rgb(218, 200, 255), rgb(74, 38, 124)]),
+        })
+    }
+}
+
+/// Which colour the window has.
+pub fn tint() -> Tint {
+    TINT.get()
+}
+
+/// The ground of a pane, a card or a menu in the colour of the window.
+fn ground(colour: Color32) -> Color32 {
+    let Some((mix, _)) = tint().mix() else {
+        // Nothing shines through between the letters.
+        return if tint() == Tint::Strong && colour.a() == 255 { two(Color32::from_gray(colour.r() / 3), Color32::WHITE) } else { colour };
+    };
+    let [r, g, b, a] = colour.to_srgba_unmultiplied();
+    let [r, g, b] = std::array::from_fn(|n| {
+        let old = f32::from([r, g, b][n]);
+        // A light ground only loses a little of the other colours.
+        let new = if is_light() { old * (1.0 - (1.30 - mix[n]).max(0.0) * 0.10) } else { old * mix[n] };
+        new.round().clamp(0.0, 255.0) as u8
+    });
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// What stands out most, in the colour of the window.
+fn standing(dark: Color32, light: Color32) -> Color32 {
+    let usual = two(dark, light);
+    tint().mix().map_or(usual, |(_, [dark, light])| two(dark, light))
 }
 
 /// Whether the window is drawn light now.
@@ -21,23 +79,33 @@ fn two(dark: Color32, light: Color32) -> Color32 {
 
 /// The fill of what stands out most: the main button, a switch that is on.
 pub fn accent() -> Color32 {
-    two(Color32::from_gray(242), Color32::from_gray(30))
+    standing(Color32::from_gray(242), Color32::from_gray(30))
 }
 /// The same, while the pointer is elsewhere.
 pub fn accent_resting() -> Color32 {
-    two(Color32::from_gray(204), Color32::from_gray(58))
+    let resting = two(Color32::from_gray(204), Color32::from_gray(58));
+    // A coloured one gets quieter, and does not turn grey.
+    if tint().mix().is_some() { accent().lerp_to_gamma(two(Color32::BLACK, Color32::WHITE), 0.14) } else { resting }
 }
 /// Under the pointer.
 pub fn accent_over() -> Color32 {
-    two(Color32::WHITE, Color32::BLACK)
+    let over = two(Color32::WHITE, Color32::BLACK);
+    if tint().mix().is_some() { accent().lerp_to_gamma(over, 0.4) } else { over }
 }
 pub fn on_accent() -> Color32 {
     two(Color32::from_gray(18), Color32::from_gray(250))
 }
 pub fn ink() -> Color32 {
+    if tint() == Tint::Strong {
+        // Links are told from it by their colour, see [`underline_links`].
+        return two(Color32::from_gray(253), Color32::from_gray(2));
+    }
     two(Color32::from_gray(246), Color32::from_gray(24))
 }
 pub fn dim() -> Color32 {
+    if tint() == Tint::Strong {
+        return two(Color32::from_gray(222), Color32::from_gray(38));
+    }
     two(Color32::from_gray(177), Color32::from_gray(80))
 }
 /// Links differ from other text by their underline. See [`underline_links`].
@@ -53,34 +121,35 @@ pub fn red() -> Color32 {
 }
 /// Shown where there is no glass.
 pub fn behind() -> Color32 {
-    two(Color32::from_gray(10), Color32::from_gray(232))
+    ground(two(Color32::from_gray(10), Color32::from_gray(232)))
 }
 /// Menus and dialogs, dense enough that nothing below them can be read through them.
 pub fn menu() -> Color32 {
-    two(Color32::from_gray(30), Color32::from_gray(253))
+    ground(two(Color32::from_gray(30), Color32::from_gray(253)))
 }
 /// A card that lies on the chat.
 pub fn raised() -> Color32 {
-    two(Color32::from_gray(37), Color32::WHITE)
+    ground(two(Color32::from_gray(37), Color32::WHITE))
 }
 /// The message box.
 pub fn field() -> Color32 {
-    two(Color32::from_gray(45), Color32::WHITE)
+    ground(two(Color32::from_gray(45), Color32::WHITE))
 }
 /// Where a picture will be.
 pub fn still() -> Color32 {
-    two(Color32::from_gray(28), Color32::from_gray(238))
+    ground(two(Color32::from_gray(28), Color32::from_gray(238)))
 }
 /// Behind the message box, so that the chat ends above it.
 pub fn dock() -> Color32 {
-    two(Color32::from_rgba_unmultiplied(22, 22, 23, 248), Color32::from_rgba_unmultiplied(251, 251, 251, 248))
+    ground(two(Color32::from_rgb(22, 22, 23), Color32::from_gray(251)))
 }
 /// Behind the title bar.
 pub fn header(alpha: u8) -> Color32 {
-    two(Color32::from_rgba_unmultiplied(26, 26, 26, alpha), Color32::from_rgba_unmultiplied(248, 248, 248, alpha))
+    ground(two(Color32::from_rgba_unmultiplied(26, 26, 26, alpha), Color32::from_rgba_unmultiplied(248, 248, 248, alpha)))
 }
 /// Something that stands out from what is below it: a line, a chosen row, what is under the pointer.
 pub fn veil(alpha: u8) -> Color32 {
+    let alpha = if tint() == Tint::Strong { alpha.saturating_mul(2).min(alpha.max(84)) } else { alpha };
     // The same step looks larger on a light ground.
     two(Color32::from_white_alpha(alpha), Color32::from_black_alpha((f32::from(alpha) * 0.68).round() as u8))
 }
@@ -170,7 +239,7 @@ pub fn pane_fill(strength: Strength, calm: bool) -> Color32 {
         (Strength::Clear, true) => 232,
     };
     let base = match (is_light(), calm) { (false, true) => 21, (false, false) => 36, (true, true) => 251, (true, false) => 238 };
-    Color32::from_rgba_unmultiplied(base, base, base, alpha)
+    ground(Color32::from_rgba_unmultiplied(base, base, base, if tint() == Tint::Strong { 255 } else { alpha }))
 }
 /// A part of a pane that stands out a little.
 pub fn card() -> Color32 {
@@ -279,7 +348,7 @@ pub fn underline_links<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub const CODE_THEME: &[u8] = include_bytes!("code.tmTheme");
 pub const CODE_THEME_LIGHT: &[u8] = include_bytes!("code-light.tmTheme");
 
-/// Whether Windows was asked to show no animations.
+/// Whether the user wants fewer animations.
 #[derive(Clone, Copy)]
 struct Calm(bool);
 
@@ -294,6 +363,37 @@ pub fn calm(ctx: &egui::Context) -> bool {
 pub fn moved(ctx: &egui::Context, id: egui::Id, on: bool, time: f32) -> f32 {
     ctx.animate_bool_with_time(id, on, if calm(ctx) { 0.0 } else { time })
 }
+/// Draws again soon, because something small turns or beats for as long as an agent works. That can be hours, so it gets as many
+/// pictures as it needs to look smooth, and not as many as the screen can show. Behind other windows fewer are enough.
+pub fn go_on(ctx: &egui::Context) {
+    ctx.request_repaint_after(std::time::Duration::from_millis(if ctx.input(|i| i.focused) { 33 } else { 100 }));
+}
+
+/// The turning arc of egui, which would draw as often as the screen can.
+pub struct Spinner(pub f32);
+
+impl egui::Widget for Spinner {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let (rect, response) = ui.allocate_exact_size(vec2(self.0, self.0), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
+        if ui.is_rect_visible(rect) {
+            // Who wants no animations sees most of a circle.
+            let time = if calm(ui.ctx()) { 0.25 } else { ui.input(|i| i.time) };
+            let start = time * std::f64::consts::TAU;
+            let end = start + 240_f64.to_radians() * time.sin();
+            let end = if calm(ui.ctx()) { start + 240_f64.to_radians() } else { end };
+            let radius = rect.width() * 0.5 - 2.0;
+            let count = (radius.round() as u32).clamp(8, 128);
+            let points = (0..count).map(|n| rect.center() + radius * egui::Vec2::angled(egui::lerp(start..=end, f64::from(n) / f64::from(count)) as f32)).collect();
+            ui.painter().add(egui::Shape::line(points, egui::Stroke::new(3.0, ui.visuals().strong_text_color())));
+            if !calm(ui.ctx()) {
+                go_on(ui.ctx());
+            }
+        }
+        response
+    }
+}
+
 /// A list that slides out from under the line above it, and back. Nothing of it is drawn while it is closed.
 pub fn unfold(ui: &mut Ui, id: &str, open: bool, add: impl FnOnce(&mut Ui)) {
     let id = ui.scope_id().with(("unfold", id));
@@ -326,15 +426,6 @@ pub fn unfold(ui: &mut Ui, id: &str, open: bool, add: impl FnOnce(&mut Ui)) {
     ui.allocate_rect(Rect::from_min_size(egui::pos2(place.left(), top), vec2(place.width(), shown)), Sense::hover());
 }
 
-#[cfg(windows)]
-fn windows_is_calm() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
-    let mut on: i32 = 1;
-    // SAFETY: it writes one BOOL, for which there is room.
-    let told = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
-    told != 0 && on == 0
-}
-
 /// How long a usual small movement takes.
 const MOVES: f32 = 0.22;
 
@@ -350,7 +441,13 @@ pub fn apply_once(ctx: &egui::Context) {
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts(None, None));
-    set_light(ctx, false);
+    set_tint(ctx, false, Tint::None);
+}
+
+/// Draws the window light or dark from now on, in this colour.
+pub fn set_tint(ctx: &egui::Context, light: bool, tint: Tint) {
+    TINT.set(tint);
+    set_light(ctx, light);
 }
 
 /// Draws the window light or dark from now on.
@@ -358,8 +455,8 @@ pub fn set_light(ctx: &egui::Context, light: bool) {
     LIGHT.set(light);
     ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.all_styles_mut(style);
-    #[cfg(windows)]
-    set_calm(ctx, windows_is_calm());
+    // The style is new, and forgot this.
+    set_calm(ctx, calm(ctx));
 }
 
 /// Takes other letters for the text and for code, or the usual ones.

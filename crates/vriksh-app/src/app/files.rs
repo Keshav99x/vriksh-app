@@ -1,7 +1,7 @@
 //! The files that a turn changed, below its last message: closed one line, and open each file with its lines.
 use super::*;
 use crate::tab::files::{count, Files};
-use vriksh_core::snapshots::{Change, Sign};
+use vriksh_core::snapshots::{Change, Line, Sign};
 
 /// More files than this are only counted.
 const MOST: usize = 100;
@@ -22,7 +22,7 @@ fn link(ui: &mut Ui, words: &str, label: &str, about: &str) -> bool {
 }
 
 pub(super) fn show(ui: &mut Ui, files: &Files, at: usize, acts: &mut Vec<Act>) {
-    let mut wish = None;
+    let (mut wish, mut comment) = (None, None);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let (words, count) = (files.words(), files.count());
@@ -44,7 +44,7 @@ pub(super) fn show(ui: &mut Ui, files: &Files, at: usize, acts: &mut Vec<Act>) {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
             for change in files.changes.all.iter().take(MOST) {
-                ui.push_id(change.id, |ui| wish = file(ui, files, change).or(wish));
+                ui.push_id(change.id, |ui| wish = file(ui, files, change, &mut comment).or(wish));
             }
             let more = files.changes.all.len().saturating_sub(MOST);
             let more = if more > 0 { format!("{more} more files are not listed here. ") } else { String::new() };
@@ -54,33 +54,101 @@ pub(super) fn show(ui: &mut Ui, files: &Files, at: usize, acts: &mut Vec<Act>) {
         });
     }
     acts.extend(wish.map(|wish| Act::Files(at, wish)));
+    acts.extend(comment.map(Act::DraftComment));
 }
 
-/// The changed lines of a file, or why they are not shown.
-pub(super) fn lines(ui: &mut Ui, lines: &crate::tab::files::Lines) {
-    Frame::new().inner_margin(Margin { left: 24, right: 8, top: 2, bottom: 8 }).show(ui, |ui| match lines.as_ref() {
-        Ok((lines, more)) => {
-            for line in lines {
-                let (sign, colour, fill) = match line.sign {
-                    Sign::Gap => ("\u{2026}", dim(), Color32::TRANSPARENT),
-                    Sign::Same => (" ", dim(), Color32::TRANSPARENT),
-                    Sign::Added => ("+", ink(), look::veil(26)),
-                    Sign::Removed => ("\u{2212}", dim(), look::sunken(70)),
-                };
-                Frame::new().fill(fill).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(Label::new(RichText::new(format!("{sign} {}", line.text)).monospace().color(colour)).wrap());
-                });
-            }
-            if *more > 0 {
-                ui.label(RichText::new(format!("{more} more lines")).small().color(dim()));
-            }
+/// Review the changed lines and put a line reference into the chat draft.
+pub(super) fn lines(ui: &mut Ui, lines: &crate::tab::files::Lines, path: &str, version: Option<&str>, comment: &mut Option<String>) {
+    let (lines, more) = match lines.as_ref() {
+        Ok(result) => result,
+        Err(why) => {
+            ui.add(Label::new(RichText::new(why).color(dim())).wrap());
+            return;
         }
-        Err(why) => _ = ui.add(Label::new(RichText::new(why).color(dim())).wrap()),
+    };
+    let id = ui.scope_id().with(("side by side diff", path, version));
+    let mut split = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        if ui.selectable_label(!split, "Unified").clicked() { split = false; }
+        if ui.selectable_label(split, "Side by side").clicked() { split = true; }
+    });
+    ui.data_mut(|d| d.insert_temp(id, split));
+    if split {
+        ui.columns(2, |cols| {
+            cols[0].label(RichText::new("Before").small().color(dim()));
+            cols[1].label(RichText::new("After").small().color(dim()));
+        });
+    }
+    let mut at = 0;
+    while at < lines.len() {
+        let line = &lines[at];
+        if line.sign == Sign::Gap {
+            ui.label(RichText::new("…").color(dim()));
+            at += 1;
+        } else if !split {
+            let (number, side) = if line.after.is_some() { (line.after, "after") } else { (line.before, "before") };
+            diff_line(ui, Some((line, number, side)), path, version, comment);
+            at += 1;
+        } else if line.sign == Sign::Same {
+            pair(ui, Some(line), Some(line), path, version, comment);
+            at += 1;
+        } else {
+            let end = at + lines[at..].iter().take_while(|line| matches!(line.sign, Sign::Added | Sign::Removed)).count();
+            let mut old = lines[at..end].iter().filter(|line| line.sign == Sign::Removed);
+            let mut new = lines[at..end].iter().filter(|line| line.sign == Sign::Added);
+            loop {
+                let (old, new) = (old.next(), new.next());
+                if old.is_none() && new.is_none() { break; }
+                pair(ui, old, new, path, version, comment);
+            }
+            at = end;
+        }
+    }
+    if *more > 0 {
+        ui.label(RichText::new(format!("{more} more lines")).small().color(dim()));
+    }
+}
+
+fn pair(ui: &mut Ui, old: Option<&Line>, new: Option<&Line>, path: &str, version: Option<&str>, comment: &mut Option<String>) {
+    ui.columns(2, |cols| {
+        diff_line(&mut cols[0], old.map(|line| (line, line.before, "before")), path, version, comment);
+        diff_line(&mut cols[1], new.map(|line| (line, line.after, "after")), path, version, comment);
     });
 }
 
-fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
+fn diff_line(ui: &mut Ui, row: Option<(&Line, Option<usize>, &str)>, path: &str, version: Option<&str>, comment: &mut Option<String>) {
+    let Some((line, number, side)) = row else { return };
+    let (sign, colour) = diff_style(line.sign);
+    let fill = if matches!(line.sign, Sign::Added | Sign::Removed) { colour.gamma_multiply(0.12) } else { Color32::TRANSPARENT };
+    Frame::new().fill(fill).inner_margin(Margin::symmetric(4, 1)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 20.;
+            if let (Some(number), Some(version)) = (number, version) {
+                let r = ui.add(controls::quiet(RichText::new(number.to_string()).monospace().color(colour)));
+                let label = format!("Comment on {side} line {number}");
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+                if hint(r, &label).clicked() {
+                    *comment = Some(format!("Comment on {path}:{number} ({side} · {version})\n"));
+                }
+            }
+            if let (Some(number), None) = (number, version) { ui.label(RichText::new(number.to_string()).monospace().color(colour)); }
+            ui.add(Label::new(RichText::new(format!("{sign} {}", line.text)).monospace().color(colour)).wrap().selectable(true));
+        });
+    });
+}
+
+pub(super) fn diff_style(sign: Sign) -> (&'static str, Color32) {
+    match (look::is_light(), sign) {
+        (true, Sign::Added) => ("+", Color32::from_rgb(20, 103, 56)),
+        (true, Sign::Removed) => ("−", Color32::from_rgb(166, 43, 51)),
+        (false, Sign::Added) => ("+", Color32::from_rgb(135, 217, 163)),
+        (false, Sign::Removed) => ("−", Color32::from_rgb(255, 159, 162)),
+        _ => (" ", dim()),
+    }
+}
+
+fn file(ui: &mut Ui, files: &Files, change: &Change, comment: &mut Option<String>) -> Option<Wish> {
     let mut wish = None;
     let lines = files.shown.get(&change.id);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
@@ -105,7 +173,7 @@ fn file(ui: &mut Ui, files: &Files, change: &Change) -> Option<Wish> {
         }
     });
     if let Some(lines) = lines {
-        self::lines(ui, lines);
+        self::lines(ui, lines, &change.path, Some("chat change"), comment);
     }
     wish
 }

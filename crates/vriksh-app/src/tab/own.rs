@@ -117,6 +117,6 @@ impl Tab {
     }
 }
 
-pub(super) fn tokens(text: &str) -> u64 {
+pub(crate) fn tokens(text: &str) -> u64 {
     text.len() as u64 * 2 / 7
 }

@@ -63,6 +63,8 @@ pub struct Choice {
     pub language: Option<String>,
     /// The words are shown only at the end.
     pub no_live: bool,
+    /// Names and words that Whisper would write wrong otherwise.
+    pub words: String,
 }
 
 #[derive(Clone, Debug)]
@@ -173,12 +175,16 @@ pub enum How {
 
 impl Engine {
     /// The words of a recording, or nothing in them. `stop` ends it early.
-    pub fn read(&self, samples: &[f32], rate: u32, language: Option<&str>, how: How, stop: &AtomicBool) -> Result<String, String> {
+    pub fn read(&self, samples: &[f32], rate: u32, language: Option<&str>, known: &str, how: How, stop: &AtomicBool) -> Result<String, String> {
         let mut command = Command::new(&self.cli);
         command.current_dir(self.cli.parent().unwrap_or(Path::new("."))).creation_flags(CREATE_NO_WINDOW);
         command.arg("-m").arg(if how == How::Live { &self.live } else { &self.model });
         // A recording from "-" is taken to mean that the results go there too, and then only those of a kind that was named are written.
         command.args(["-l", language.unwrap_or("auto"), "-nt", "-np", "-otxt", "-f", "-"]);
+        let known = known_words(known);
+        if !known.is_empty() {
+            command.args(["--prompt", &known]);
+        }
         if !self.card {
             command.arg("-t").arg(threads().to_string());
         }
@@ -214,6 +220,23 @@ impl Engine {
         };
         Ok(String::from_utf8_lossy(&said).split_whitespace().collect::<Vec<_>>().join(" "))
     }
+}
+
+/// The user's own words as one line. Whisper takes them for what was said before, and has room for only so many.
+fn known_words(all: &str) -> String {
+    const ROOM: usize = 600;
+    let mut line = String::new();
+    for word in all.split([',', ';', '\n']).map(|word| word.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|word| !word.is_empty()) {
+        if line.len() + word.len() + 2 > ROOM {
+            break;
+        }
+        line.push_str(if line.is_empty() { "" } else { ", " });
+        line.push_str(&word);
+    }
+    if !line.is_empty() {
+        line.push('.');
+    }
+    line
 }
 
 /// Whether someone may have spoken. Whisper makes up words for silence.
@@ -322,6 +345,13 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_the_user_become_one_short_line() {
+        assert_eq!(known_words(" Vriksh, Codex\nKeshava  K;; ,"), "Vriksh, Codex, Keshava K.");
+        assert_eq!(known_words(" \n"), "");
+        assert!(known_words(&"a long word, ".repeat(500)).len() < 610);
+    }
+
+    #[test]
     fn notes_of_whisper_are_no_words() {
         assert_eq!(without_notes("[BLANK_AUDIO]"), "");
         assert_eq!(without_notes("(music)"), "");
@@ -343,7 +373,7 @@ mod tests {
         let engine = engine(&Choice::default(), Some(folder.path())).unwrap();
         for how in [How::Live, How::Full] {
             let begun = std::time::Instant::now();
-            let words = engine.read(&samples, 16000, None, how, &AtomicBool::new(false)).unwrap();
+            let words = engine.read(&samples, 16000, None, "", how, &AtomicBool::new(false)).unwrap();
             println!("{:.1} s for {:.1} s: {words}", begun.elapsed().as_secs_f32(), samples.len() as f32 / 16000.);
             assert!(words.to_lowercase().contains("country"), "{words}");
         }

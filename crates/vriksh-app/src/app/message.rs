@@ -23,6 +23,8 @@ pub(super) struct View<'a> {
     pub edit: Option<&'a mut Edit>,
     /// It is in a side chat, where nothing is learned from a like.
     pub beside: bool,
+    /// The chat can go back to this message, or branch after it.
+    pub forks: bool,
 }
 
 /// The place for the messages of a chat.
@@ -63,6 +65,8 @@ pub(super) fn all(
     chat.scroll_bar_rect(rail).overlay_viewport(ui, |ui, view| {
         glide::go_on(glide, ui, id);
         let origin = ui.max_rect().top();
+        // What neither the title bar nor the box below covers.
+        let free = Rect::from_min_max(room.area.min + vec2(0., room.above + 8.), room.area.max - vec2(0., room.below));
         ui.add_space(room.above);
         centred(ui, room.margin, |ui| {
             let width = ui.available_width();
@@ -74,6 +78,7 @@ pub(super) fn all(
                 let at = next;
                 let run = tab.messages[at].is_step();
                 next = if run { crate::steps::run_end(&tab.messages, at) } else { at + 1 };
+                let forks = if tab.messages[at].is_request() { tab.may_fork() } else { tab.may_branch(at) };
                 let shown = &mut tab.messages[at];
                 let buttons = std::mem::replace(&mut below_buttons, shown.role == Role::Agent && !shown.visible().trim().is_empty());
                 let top = ui.cursor().top() - origin;
@@ -91,10 +96,16 @@ pub(super) fn all(
                 }
                 if run {
                     let working = busy && next == count && at >= from;
+                    if tab.messages[at].steps_open {
+                        // Only what is on screen is made ready, however much a command says.
+                        tab.messages[at..next].iter_mut().filter(|m| m.status == Some(ToolStatus::Running)).for_each(|m| m.inside.said.refresh());
+                    }
                     let steps = &tab.messages[at..next];
+                    let before = searching::drawn(ui);
+                    let mut sought = steps.iter().position(|m| m.id.is_some() && m.id == tab.sought.now).map(|n| (n, Rect::NOTHING));
                     let mut plain = steps[0].plain;
                     let drawn = ui.push_id(at, |ui| {
-                        plain = plain || !works(ui, |ui| fold::section(ui, steps, at, working, acts));
+                        plain = plain || !works(ui, |ui| fold::section(ui, steps, at, working, acts, &mut sought));
                         if plain {
                             let lines: Vec<String> = steps.iter().map(|m| first_line(&m.text.replace('\n', "  "), 120)).collect();
                             plainly(ui, &lines.join("\n"));
@@ -103,14 +114,17 @@ pub(super) fn all(
                             files::show(ui, files, at + n, acts);
                         }
                     });
+                    let step = sought.map(|(_, rect)| rect).filter(|rect| rect.is_positive());
+                    tab.sought.show(ui, before, step.is_some(), step.unwrap_or(drawn.response.rect), free);
                     marks.push((at, drawn.response.rect));
                     tab.messages[at].plain = plain;
                     tab.messages[at].drawn = Some((width, drawn.response.rect.height()));
                     continue;
                 }
+                let before = searching::drawn(ui);
                 let edit = tab.editing.as_mut().filter(|e| e.at == at);
                 let changing = edit.is_some();
-                let view = View { chat: id, project: &project, at, writing: busy && at >= from, below_buttons: buttons, busy, edit, beside: room.beside };
+                let view = View { chat: id, project: &project, at, writing: busy && at >= from, below_buttons: buttons, busy, edit, beside: room.beside, forks };
                 let drawn = ui.push_id(at, |ui| {
                     if !works(ui, |ui| show(ui, shown, markdown, view, acts)) {
                         shown.plain = true;
@@ -119,7 +133,11 @@ pub(super) fn all(
                     if let Some(files) = &shown.files {
                         files::show(ui, files, at, acts);
                     }
+                    if let Some(parts) = &shown.sent_memory {
+                        memory_page::sent(ui, parts, &mut shown.open);
+                    }
                 });
+                tab.sought.show(ui, before, shown.id.is_some() && shown.id == tab.sought.now, drawn.response.rect, free);
                 if let Some((_, Some(seen))) = looks.filter(|(id, _)| shown.id == Some(*id)) {
                     let mut around = drawn.response.rect;
                     // Above the user's own words is room for buttons.
@@ -141,6 +159,12 @@ pub(super) fn all(
             }
         });
         ui.add_space(room.below);
+        if tab.to_end > 0 {
+            // More than once, because what comes into view may be higher than it was thought to be.
+            tab.to_end -= 1;
+            ui.scroll_to_cursor_animation(Some(Align::BOTTOM), egui::style::ScrollAnimation::none());
+            ui.ctx().request_repaint();
+        }
     });
 }
 
@@ -169,7 +193,7 @@ fn doing(ui: &mut Ui, tab: &Tab) {
         _ => doing,
     };
     ui.horizontal(|ui| {
-        ui.add(egui::Spinner::new().size(16.));
+        ui.add(look::Spinner(16.));
         ui.label(RichText::new(doing).color(dim()));
     });
     if tab.may_wait_for_windows() {
@@ -281,7 +305,9 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
     let boxed = boxed.inner;
     let small = egui::TextStyle::Small.resolve(ui.style());
     let when = ui.painter().layout_no_wrap(if editing { "Esc cancels".into() } else { ago(shown.at, now_seconds()) }, small, dim());
-    let wide = when.size().x + 2.0 * SMALL + 18.0;
+    let skill = !editing && !view.beside && !shown.text.trim().is_empty();
+    let back = !editing && view.forks && shown.is_request();
+    let wide = when.size().x + (2.0 + f32::from(u8::from(skill)) + f32::from(u8::from(back))) * SMALL + 18.0;
     let bar = Rect::from_min_size(pos2(boxed.right() - wide, above.bottom() - BAR - 4.0), vec2(wide, BAR));
     let near = ui.rect_contains_pointer(Rect::from_min_max(pos2(bar.left().min(boxed.left()), bar.top()), boxed.max));
     let seen = look::moved(ui.ctx(), ui.scope_id().with("bar"), near || editing, 0.12);
@@ -309,10 +335,20 @@ fn own(ui: &mut Ui, shown: &mut Shown, view: View, acts: &mut Vec<Act>) {
         hint(r, local(shown.at, full));
     }
     copy(&mut over, place(1.0), &words);
+    if skill && small_icon(&mut over, place(2.0), Icon::Bookmark, SAVE_SKILL, false, true).clicked() {
+        acts.push(Act::SaveSkill(view.at));
+    }
+    if back && small_icon(&mut over, place(if skill { 3.0 } else { 2.0 }), Icon::Return, GO_BACK, false, true).clicked() {
+        acts.push(Act::AskGoBack(view.at));
+    }
     if small_icon(&mut over, place(0.0), Icon::Pencil, "Edit", false, !view.busy).clicked() {
         acts.push(Act::Edit(view.at));
     }
 }
+
+const SAVE_SKILL: &str = "Save as skill";
+pub(super) const GO_BACK: &str = "Go back to here";
+pub(super) const BRANCH: &str = "Branch from here";
 
 /// Where the words of a selected part begin, after the line at its left.
 pub(super) const QUOTE_AT: f32 = 12.0;
@@ -397,6 +433,17 @@ fn reply(ui: &mut Ui, shown: &mut Shown, markdown: &mut CommonMarkCache, view: &
         if r.clicked() {
             acts.push(Act::Like(view.at, liked));
         }
+    }
+    if small_icon(ui, place(3.0), Icon::Bookmark, SAVE_SKILL, false, true).clicked() {
+        acts.push(Act::SaveSkill(view.at));
+    }
+    if view.forks && small_icon(ui, place(4.0), Icon::Branch, BRANCH, false, true).clicked() {
+        acts.push(Act::Branch(view.at));
+    }
+    let reads = ui.data(|d| d.get_temp(aloud::now())) == Some((view.chat, view.at));
+    let (icon, label) = if reads { (Icon::Stop, "Stop reading") } else { (Icon::Speaker, "Read aloud") };
+    if small_icon(ui, place(if view.forks { 5.0 } else { 4.0 }), icon, label, reads, true).clicked() {
+        acts.push(Act::ReadAloud(view.at));
     }
 }
 

@@ -58,6 +58,24 @@ struct Preferences {
     letters: Option<String>,
     #[serde(default)]
     code_letters: Option<String>,
+    #[serde(default)]
+    tint: look::Tint,
+    #[serde(default)]
+    less_animations: bool,
+    /// Shortcuts that the user has changed.
+    #[serde(default)]
+    keys: shortcuts::Changed,
+    /// A very long paste stays in the message.
+    #[serde(default)]
+    whole_pastes: bool,
+    /// Names and words that dictation should know.
+    #[serde(default)]
+    dictation_words: String,
+    /// The voice that reads aloud, and its speed in percent. 0 is not chosen yet, which is 100.
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    voice_speed: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -127,9 +145,15 @@ pub(super) struct Workspace {
     prefs: Preferences,
     query: String,
     searching: bool,
+    /// The field was just opened, and gets the keyboard.
+    fresh: bool,
     /// Another part of the window asked for the Accounts menu.
     pub open_accounts: bool,
+    /// The same for the box that makes a project.
+    pub open_new_project: bool,
     history: Vec<i64>,
+    /// The chats that are put away are shown.
+    away_open: bool,
     /// The chat that the tabs were last moved to, and how many there were.
     pub in_view: Option<(i64, usize)>,
 }
@@ -159,11 +183,22 @@ impl Workspace {
             zoom: 0,
             letters: None,
             code_letters: None,
+            tint: Default::default(),
+            less_animations: false,
+            keys: Default::default(),
+            whole_pastes: false,
+            dictation_words: String::new(),
+            voice: None,
+            voice_speed: 0,
         });
-        Self { prefs, query: String::new(), searching: false, open_accounts: false, in_view: None, history: store.history("").unwrap_or_default() }
+        Self { prefs, query: String::new(), searching: false, fresh: false, open_accounts: false, open_new_project: false, away_open: false, in_view: None, history: store.history("").unwrap_or_default() }
     }
     pub fn refresh(&mut self, store: &Store) {
-        self.history = store.history(&self.query).unwrap_or_default();
+        self.history = store.history("").unwrap_or_default();
+    }
+    /// What the user searches in all chats.
+    pub fn sought(&self) -> Option<&str> {
+        Some(self.query.trim()).filter(|query| self.searching && !query.is_empty())
     }
     pub fn unpin(&mut self, id: i64, store: &Store) {
         if self.prefs.pins.remove(&id) {
@@ -176,6 +211,13 @@ impl Workspace {
     pub fn show_accounts(&mut self) {
         self.prefs.visible[0] = true;
         self.open_accounts = true;
+    }
+    /// Opens the box that makes a project, also when the sidebar is hidden or narrow.
+    pub fn show_new_project(&mut self) {
+        self.prefs.visible[0] = true;
+        self.prefs.widths[0] = self.prefs.widths[0].max(210.);
+        (self.searching, self.open_new_project) = (false, true);
+        self.query.clear();
     }
     /// Shows the list and the chats of this project. It is saved with the next change.
     pub fn open_project(&mut self, id: i64) {
@@ -200,7 +242,50 @@ impl Workspace {
     }
     pub fn dictation(&self) -> whisper::Choice {
         let prefs = &self.prefs;
-        whisper::Choice { small: prefs.small, exact: prefs.dictation_exact, language: prefs.dictation_language.clone(), no_live: prefs.dictation_at_end }
+        whisper::Choice { small: prefs.small, exact: prefs.dictation_exact, language: prefs.dictation_language.clone(), no_live: prefs.dictation_at_end, words: prefs.dictation_words.clone() }
+    }
+    pub fn tint(&self) -> look::Tint {
+        self.prefs.tint
+    }
+    pub fn less_animations(&self) -> bool {
+        self.prefs.less_animations
+    }
+    pub fn keys(&self) -> &shortcuts::Changed {
+        &self.prefs.keys
+    }
+    pub fn set_keys(&mut self, keys: shortcuts::Changed) {
+        self.prefs.keys = keys;
+    }
+    pub fn pastes_files(&self) -> bool {
+        !self.prefs.whole_pastes
+    }
+    pub fn set_pastes_files(&mut self, on: bool) {
+        self.prefs.whole_pastes = !on;
+    }
+    pub fn voice(&self) -> crate::speak::Voice {
+        let speed = if self.prefs.voice_speed == 0 { 100 } else { self.prefs.voice_speed };
+        crate::speak::Voice { name: self.prefs.voice.clone(), speed: f64::from(speed) / 100. }
+    }
+    pub fn set_voice(&mut self, voice: &crate::speak::Voice) {
+        self.prefs.voice.clone_from(&voice.name);
+        self.prefs.voice_speed = (voice.speed * 100.).round() as u32;
+    }
+    /// All chats, the newest first.
+    pub fn chats(&self) -> &[i64] {
+        &self.history
+    }
+    /// Opens the field that searches all chats, wide enough to write in it.
+    pub fn search(&mut self) {
+        (self.searching, self.fresh, self.prefs.visible[0]) = (true, true, true);
+        self.prefs.widths[0] = self.prefs.widths[0].max(210.);
+    }
+    pub fn search_for(&mut self, words: String) {
+        self.query = words;
+        self.search();
+    }
+    /// Shows the list of chats, or hides it.
+    pub fn turn_list(&mut self) {
+        self.prefs.visible[0] ^= true;
     }
     pub fn side_tabs(&self) -> bool {
         self.prefs.side_tabs
@@ -292,6 +377,14 @@ impl VrikshApp {
         self.layout.prefs.theme = theme;
         self.persist();
     }
+    pub fn set_tint(&mut self, tint: look::Tint) {
+        self.layout.prefs.tint = tint;
+        self.persist();
+    }
+    pub fn set_less_animations(&mut self, less: bool) {
+        self.layout.prefs.less_animations = less;
+        self.persist();
+    }
     pub(super) fn set_zoom(&mut self, percent: u32) {
         self.layout.prefs.zoom = percent;
         self.ctx.set_zoom_factor(percent as f32 / 100.);
@@ -309,8 +402,12 @@ impl VrikshApp {
             Theme::Light => true,
             Theme::Windows => crate::glass::windows_is_light(),
         };
-        if light != look::is_light() || light == ctx.global_style().visuals.dark_mode {
-            look::set_light(ctx, light);
+        let anew = light != look::is_light() || light == ctx.global_style().visuals.dark_mode || self.layout.tint() != look::tint();
+        if anew {
+            look::set_tint(ctx, light, self.layout.tint());
+        }
+        if look::calm(ctx) != self.layout.less_animations() {
+            look::set_calm(ctx, self.layout.less_animations());
         }
         let zoom = (ctx.zoom_factor() * 100.).round() as u32;
         if zoom != self.layout.zoom() {
@@ -327,6 +424,7 @@ impl VrikshApp {
     pub(super) fn choose_dictation(&mut self, choice: whisper::Choice) {
         let prefs = &mut self.layout.prefs;
         (prefs.small, prefs.dictation_exact, prefs.dictation_language, prefs.dictation_at_end) = (choice.small, choice.exact, choice.language.clone(), choice.no_live);
+        prefs.dictation_words.clone_from(&choice.words);
         self.voice.choice = choice;
         self.persist();
     }
@@ -510,7 +608,8 @@ impl VrikshApp {
                     caption(ui, "Memory");
                     let standalone = tab.chat.project.is_empty();
                     let label = if standalone { "Open chat notes" } else { "Open project.md" };
-                    let actions = [Some((label, Act::OpenMemory)), (!standalone).then_some(("Open recipes", Act::OpenRecipes)),
+                    let actions = [(!standalone && !tab.in_job).then_some(("Review memory", Act::Review)),
+                        Some((label, Act::OpenMemory)), (!standalone).then_some(("Open recipes", Act::OpenRecipes)),
                         (!standalone).then_some(("Undo the last change", Act::UndoMemory))];
                     for (label, act) in actions.into_iter().flatten() {
                         if Row::new(label).show(ui).clicked() {
@@ -592,16 +691,24 @@ impl VrikshApp {
             self.layout.searching ^= true;
             if !self.layout.searching {
                 self.layout.query.clear();
-                self.layout.refresh(&self.store)
+                self.search_chats();
             } else {
+                self.layout.fresh = true;
                 self.layout.prefs.widths[0] = self.layout.prefs.widths[0].max(210.);
                 dirty = true;
             }
         }
-        if self.layout.searching && !compact && ui.add(controls::field(&mut self.layout.query, "Search chats")).changed() {
-            self.layout.refresh(&self.store)
+        if self.layout.searching && !compact {
+            let r = ui.add(controls::field(&mut self.layout.query, "Search chats"));
+            if r.changed() {
+                self.search_chats();
+            }
+            if std::mem::take(&mut self.layout.fresh) {
+                r.request_focus();
+            }
         }
-        if self.projects_line(ui, self.layout.prefs.projects_closed, compact) {
+        let sought = self.layout.sought().is_some() && !compact;
+        if !sought && self.projects_line(ui, self.layout.prefs.projects_closed, compact) {
             self.layout.prefs.projects_closed ^= true;
             if compact {
                 self.layout.prefs.projects_closed = false;
@@ -621,25 +728,39 @@ impl VrikshApp {
                 if compact {
                     return;
                 }
-                look::unfold(ui, "projects", !self.layout.prefs.projects_closed, |ui| dirty |= self.project_list(ui));
+                if !sought {
+                    look::unfold(ui, "projects", !self.layout.prefs.projects_closed, |ui| dirty |= self.project_list(ui));
+                }
                 let current = self.tabs.get(self.active).map(|t| t.chat.id);
                 let chats: HashMap<_, _> = self.saved.iter().map(|c| (c.id, c)).collect();
                 let mut recent = Vec::new();
                 let mut pinned = Vec::new();
-                for id in &self.layout.history {
+                let mut away = Vec::new();
+                let marks = &self.marks_of;
+                let busy: HashSet<i64> = self.tabs.iter().filter(|t| t.busy).map(|t| t.chat.id).collect();
+                let history = if sought { &[][..] } else { &self.layout.history };
+                for id in history {
                     let Some(c) = chats.get(id).copied().filter(|c| c.title != "New chat") else { continue };
-                    if self.layout.prefs.pins.contains(id) {
+                    // A search finds all.
+                    if marks.is_away(*id) && !self.layout.searching {
+                        away.push(c)
+                    } else if self.layout.prefs.pins.contains(id) {
                         pinned.push(c)
                     } else {
                         recent.push(c)
                     }
                 }
                 let prefs = &mut self.layout.prefs;
-                let mut row = |ui: &mut Ui, c: &Chat| {
+                let mut row = |ui: &mut Ui, c: &Chat, hit: Option<&vriksh_core::look_up::Hit>| {
                     ui.push_id(c.id, |ui| {
-                        let r = Row::new(&c.title).chosen(current == Some(c.id)).fill().boxed().show(ui);
+                        let (unread, chosen) = (marks.is_unread(c.id), current == Some(c.id));
+                        let r = match hit.filter(|hit| hit.message.is_some()) {
+                            Some(hit) => searching::line(ui, &c.title, &hit.line, &hit.words, chosen, unread),
+                            None => Row::new(&c.title).unread(unread).chosen(chosen).fill().boxed().show(ui),
+                        };
                         if r.clicked() {
-                            self.acts.push(Act::Reopen(c.id))
+                            self.acts.push(Act::Reopen(c.id));
+                            self.acts.extend(hit.map(|hit| Act::Found(c.id, hit.message)));
                         }
                         about_chat(&r, &self.store, c);
                         context_menu(&r, |ui| {
@@ -653,6 +774,7 @@ impl VrikshApp {
                                 dirty = true;
                                 ui.close();
                             }
+                            marks.menu(ui, &mut self.acts, c.id, busy.contains(&c.id));
                             if Row::new(points::NAME).show(ui).clicked() {
                                 self.acts.push(Act::Points(c.id));
                                 ui.close();
@@ -672,11 +794,36 @@ impl VrikshApp {
                     section(ui, "Pinned");
                 }
                 for c in pinned {
-                    row(ui, c)
+                    row(ui, c, None)
                 }
                 section(ui, if self.layout.searching { "Results" } else { "Recents" });
                 for c in recent {
-                    row(ui, c);
+                    row(ui, c, None);
+                }
+                if sought {
+                    let mut none = true;
+                    for hit in &self.searching.hits {
+                        // One that was deleted since is not in the list any more.
+                        let Some(c) = chats.get(&hit.chat).copied() else { continue };
+                        none = false;
+                        row(ui, c, Some(hit));
+                    }
+                    if none && self.searching.answered && self.searching.problem.is_none() {
+                        under(ui, 0., RichText::new("No chat has these words").small().color(dim()));
+                    }
+                    if let Some(problem) = &self.searching.problem {
+                        hint(under(ui, 0., RichText::new("The search has a problem").small().color(amber())), problem);
+                    }
+                }
+                if !away.is_empty() {
+                    let count = away.len().to_string();
+                    let line = Row::new(marks::PUT_AWAY).icon(Icon::Box).note(count).arrow(Some(self.layout.away_open)).dim().fill();
+                    self.layout.away_open ^= ui.push_id("put away", |ui| line.show(ui)).inner.clicked();
+                    look::unfold(ui, "away", self.layout.away_open, |ui| away.into_iter().for_each(|c| row(ui, c, None)));
+                }
+                if sought && !self.searching.notes.is_empty() {
+                    section(ui, "Project memory");
+                    self.found_notes(ui);
                 }
                 if let Some(find) = &finding {
                     if let Some((doing, part)) = &find.doing {
@@ -725,17 +872,18 @@ impl VrikshApp {
                 let open = self.layout.prefs.open_projects.contains(&project.id);
                 look::unfold(ui, "chats", open, |ui| {
                     let current = self.tabs.get(self.active).map(|t| t.chat.id);
-                    let mine = |c: &&Chat| self.chat_projects.get(&c.id) == Some(&project.id) && c.title != "New chat";
+                    let mine = |c: &&Chat| self.chat_projects.get(&c.id) == Some(&project.id) && c.title != "New chat" && !self.marks_of.is_away(c.id);
                     let mut none = true;
                     for chat in self.saved.iter().filter(mine) {
                         none = false;
-                        let row = Row::new(&chat.title).indent(TEXT_AT - PAD + 12.).chosen(current == Some(chat.id)).fill().boxed();
+                        let row = Row::new(&chat.title).unread(self.marks_of.is_unread(chat.id)).indent(TEXT_AT - PAD + 12.).chosen(current == Some(chat.id)).fill().boxed();
                         let r = ui.push_id(chat.id, |ui| row.show(ui)).inner;
                         if r.clicked() {
                             self.acts.push(Act::Reopen(chat.id))
                         }
                         about_chat(&r, &self.store, chat);
                         context_menu(&r, |ui| {
+                            self.marks_of.menu(ui, &mut self.acts, chat.id, self.tabs.iter().any(|t| t.busy && t.chat.id == chat.id));
                             if Row::new(points::NAME).show(ui).clicked() {
                                 self.acts.push(Act::Points(chat.id));
                                 ui.close();
@@ -769,19 +917,25 @@ impl VrikshApp {
             ("Attention", Some(Icon::Alert), red())
         } else if t.messages.last().is_some_and(|m| m.role == Role::Note && m.text == STOPPED) {
             ("Stopped", None, dim())
+        } else if self.marks_of.is_unread(t.chat.id) {
+            ("Unread", None, accent())
         } else if t.started() {
             ("Finished", Some(Icon::Check), ink())
         } else {
             ("Ready", None, dim())
         };
-        let time = ui.input(|i| i.time as f32);
+        let calm = look::calm(ui.ctx());
+        let time = if calm { 0. } else { ui.input(|i| i.time as f32) };
+        if !calm && matches!(status, "Working" | "Waiting") {
+            look::go_on(ui.ctx());
+        }
         if status == "Working" {
             let pts = (0..19).map(|n| center + egui::Vec2::angled(time * 4. + n as f32 * 0.23) * 12.).collect();
             p.add(egui::Shape::line(pts, Stroke::new(1.4, ink())));
-            ui.ctx().request_repaint();
         } else if status == "Waiting" {
             p.circle_filled(center + vec2(10., -9.), 3.2 + 0.6 * (time * 5.).sin(), color);
-            ui.ctx().request_repaint();
+        } else if status == "Unread" {
+            p.circle_filled(center + vec2(10., -9.), 3.4, color);
         } else if let Some(mark) = mark {
             // Two thirds of the usual size, beside the logo.
             let mut shapes = egui::Shape::Vec(mark.shapes(egui::Pos2::ZERO, color, 0.));
@@ -846,6 +1000,7 @@ impl VrikshApp {
                     self.acts.push(Act::CloseTab(t.chat.id))
                 }
                 context_menu(&r, |ui| {
+                    self.marks_of.menu(ui, &mut self.acts, t.chat.id, t.busy);
                     if Row::new(points::NAME).show(ui).clicked() {
                         self.acts.push(Act::Points(t.chat.id));
                         ui.close();

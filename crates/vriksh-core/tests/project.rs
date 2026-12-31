@@ -494,7 +494,7 @@ fn a_context_file_of_the_user_is_left_alone() {
 
 /// Nothing that every agent must know is cut, however much there is.
 #[test]
-fn all_of_the_page_is_told_and_a_long_line_is_whole_in_the_other_file() {
+fn long_rules_reach_the_next_agent_and_helpers_in_full() {
     let folder = tempfile::tempdir().unwrap();
     let project = folder.path();
     let rules: Vec<String> = (0..200).map(|n| format!("Rule {n}: a wish of the user with a few more words in it")).collect();
@@ -502,9 +502,158 @@ fn all_of_the_page_is_told_and_a_long_line_is_whole_in_the_other_file() {
     record(project, &task("a"), &Notes { instructions: rules.clone(), decisions: vec![long.clone()], ..Notes::default() }).unwrap();
     let said = started(project);
     assert!(rules.iter().all(|rule| said.contains(&format!("- {rule}\n"))));
-    assert!(!said.contains("the end of the reason") && context(project).contains(&long));
+    assert!(said.contains(&long) && !context(project).contains(&long));
+    record(project, &task("b"), &Notes { limits: vec![long.clone()], ..Notes::default() }).unwrap();
+    assert!(memory::for_helper(project).contains(&long));
     record(project, &task("b"), &Notes { instructions: (0..60).map(|n| format!("More {n} {}", "words ".repeat(20))).collect(), ..Notes::default() }).unwrap();
     assert!(matches!(memory::too_long(project, 1), Some(memory::TooLong::Sent(4000..))));
+}
+
+#[test]
+fn compaction_preserves_rules_and_moves_history_word_for_word() {
+    use memory::compact::prepare;
+    let folder = tempfile::tempdir().unwrap();
+    let p = folder.path();
+    let original = concat!(
+        "# Project memory\n",
+        "<!-- vriksh:instructions -->\n- Keep the backups\n- Use square buttons\n- Keep the backups\n<!-- /vriksh:instructions -->\n",
+        "<!-- vriksh:failed -->\n- Installer crash; fixed in 0.3.1\n- New timeout is not fixed\n<!-- /vriksh:failed -->\n",
+        "<!-- vriksh:facts -->\n- Version: 0.3.1\n- Done 0.1 to 0.3: installer and tabs\n<!-- /vriksh:facts -->\n",
+        "<!-- vriksh:chats -->\n### Garden <!-- chat 1 -->\n- To do: Update the readme\n<!-- /vriksh:chats -->\n"
+    );
+    let old_context = "# Project context\n<!-- vriksh:how -->\n- The layout uses rows\n<!-- /vriksh:how -->\n";
+    fs::write(p.join(memory::FILE), original).unwrap();
+    fs::write(p.join(memory::CONTEXT), old_context).unwrap();
+    let told = memory::Told::now(p, Some(vec![])).unwrap();
+    let draft = prepare(p).unwrap();
+    let prompt = draft.prompt().unwrap();
+    for text in ["Keep the backups", "Update the readme", "Version: 0.3.1", "New timeout"] {
+        assert!(!prompt.contains(text));
+    }
+    let result = draft.apply(Some("[1,2]"), 1).unwrap();
+    assert_eq!(result.changes.len(), 3);
+    assert!(result.estimates().0 > result.estimates().1);
+    assert_eq!(page(p).matches("Keep the backups").count(), 1);
+    for text in ["Keep the backups", "Update the readme", "Version: 0.3.1", "New timeout"] {
+        assert!(page(p).contains(text));
+    }
+    for text in ["- Installer crash; fixed in 0.3.1", "- Done 0.1 to 0.3: installer and tabs"] {
+        assert!(!page(p).contains(text));
+        assert!(memory::context_pieces(p).iter().any(|piece| piece.text == text));
+    }
+    assert!(told.news(&memory::Told::now(p, Some(vec![])).unwrap(), p).is_empty());
+    result.undo().unwrap();
+    assert_eq!(page(p), original);
+    assert_eq!(context(p), old_context);
+}
+
+#[test]
+fn compaction_skips_moves_that_would_make_the_handover_longer() {
+    let folder = tempfile::tempdir().unwrap();
+    let p = folder.path();
+    let old = format!("# Project memory\n<!-- vriksh:failed -->\n- Short issue; fixed in 0.3.0\n{}- An older warning. {}\n- Another warning\n<!-- /vriksh:failed -->\n",
+        "- Recent warning\n".repeat(11), "Details ".repeat(80));
+    fs::write(p.join(memory::FILE), &old).unwrap();
+    let result = memory::compact::prepare(p).unwrap().apply(Some("[1]"), 1).unwrap();
+    assert!(result.changes.is_empty());
+    assert_eq!(page(p), old);
+    assert!(!p.join(memory::CONTEXT).exists());
+}
+
+#[test]
+fn compaction_refuses_invalid_selections_and_concurrent_changes() {
+    use memory::compact::prepare;
+    let folder = tempfile::tempdir().unwrap();
+    let p = folder.path();
+    record(p, &task("a"), &noted(r#"{"facts":{"Done 0.3":"Tabs and search"}}"#)).unwrap();
+    let original = page(p);
+    let original_context = context(p);
+    assert!(prepare(p).unwrap().apply(Some("[]"), 1).unwrap().changes.is_empty());
+    assert_eq!((page(p), context(p)), (original.clone(), original_context));
+    for answer in ["[0]", "[2]", "{\"rewrite\":true}", "I changed it.", "[1] trailing"] {
+        assert!(prepare(p).unwrap().apply(Some(answer), 1).is_err());
+        assert_eq!(page(p), original);
+    }
+    let changed = prepare(p).unwrap();
+    record(p, &task("b"), &noted(r#"{"instructions":["Keep the old installer"]}"#)).unwrap();
+    assert!(changed.apply(Some("[1]"), 1).is_err());
+    let result = prepare(p).unwrap().apply(Some("```json\n[1]\n```"), 1).unwrap();
+    record(p, &task("c"), &noted(r#"{"instructions":["Keep the old readme"]}"#)).unwrap();
+    assert!(result.undo().is_err());
+    assert!(page(p).contains("Keep the old readme"));
+}
+
+#[test]
+fn review_checks_the_files_and_archives_only_the_chosen_chat_task() {
+    use memory::review::{apply, scan};
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let manifest = project.join("Cargo.toml");
+    fs::write(&manifest, "[workspace.package]\nversion = '2.0.0'").unwrap();
+    record(project, &task("a"), &noted(r#"{"facts":{"Version":"1.0.0"}, "chat":{"todo":["Build the garden timer"]}, "instructions":["Use the small garden timer","Do not use the small garden timer"],"changes":["Built the garden timer"]}"#)).unwrap();
+    record(project, &Task { chat: 2, title: "Shop", ..task("b") }, &noted(r#"{"chat":{"todo":["Build the garden timer"]}, "decisions":["Read src/garden.rs"]}"#)).unwrap();
+    let before = page(project);
+    let items = scan(project).unwrap();
+    assert_eq!(before, page(project));
+    assert!(items.iter().any(|r| r.reason.contains("File missing")));
+    assert!(items.iter().any(|r| r.reason.contains("Compare with")));
+    let version = items.iter().find(|s| s.action() == "Update").unwrap();
+    fs::write(&manifest, "[package]\nversion = '3.0.0'").unwrap();
+    assert!(apply(project, version).is_err());
+    let items = scan(project).unwrap();
+    apply(project, items.iter().find(|s| s.action() == "Update").unwrap()).unwrap();
+    assert!(page(project).contains("Version: 3.0.0"));
+    let task = items.iter().find(|s| s.source == "Task · Shop").unwrap();
+    apply(project, task).unwrap();
+    assert!(!memory::opening("Garden", project.to_str().unwrap(), &[], 2).contains("To do: Build"));
+    assert!(memory::opening("Garden", project.to_str().unwrap(), &[], 1).contains("To do: Build"));
+    assert!(undo(project).unwrap());
+    assert_eq!(page(project).matches("To do: Build").count(), 2);
+}
+
+#[test]
+fn review_spots_an_opposite_rule_and_does_not_choose_for_the_user() {
+    let folder = tempfile::tempdir().unwrap();
+    let p = folder.path();
+    record(p, &task("a"), &noted(r#"{"instructions":["Use rounded buttons","Use square buttons"]}"#)).unwrap();
+    let rows = memory::review::scan(p).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].reason.contains("square buttons"));
+    assert!(memory::for_helper(p).contains("rounded buttons"));
+}
+
+#[test]
+fn review_recovers_a_shortened_rule_only_when_the_full_text_survived() {
+    let folder = tempfile::tempdir().unwrap();
+    let p = folder.path();
+    record(p, &task("a"), &noted(r#"{"instructions":["Ask before changing…"],"chat":{"todo":["Prepare release 0.9.0"]}}"#)).unwrap();
+    fs::write(p.join("package.json"), r#"{"version":"0.10.0"}"#).unwrap();
+    fs::write(p.join(memory::CONTEXT), "<!-- vriksh:done -->\n- In full: Ask before changing colours (2026-12-01)\n<!-- /vriksh:done -->\n").unwrap();
+    let rows = memory::review::scan(p).unwrap();
+    assert!(rows.iter().any(|s| s.reason.contains("Earlier release")));
+    memory::review::apply(p, rows.iter().find(|s| s.action()=="Update").unwrap()).unwrap();
+    assert!(memory::for_helper(p).contains("Ask before changing colours"));
+}
+
+#[test]
+fn only_reviewed_root_instructions_are_shared_and_can_be_undone() {
+    use memory::review::{apply, scan};
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    fs::write(project.join("CLAUDE.md"), "Use the garden timer").unwrap();
+    fs::write(project.join("AGENTS.md"), "# Rules\n- Use the garden\n  timer\n- Run tests first\n```\nexample\n```").unwrap();
+    fs::create_dir(project.join("nested")).unwrap();
+    fs::write(project.join("nested/AGENTS.md"), "Only inside this folder").unwrap();
+    let items = scan(project).unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(!project.join(memory::FILE).exists());
+    apply(project, &items[0]).unwrap();
+    assert!(memory::for_helper(project).contains("Use the garden timer"));
+    assert!(!page(project).contains("Run tests first"));
+    assert!(apply(project, &items[0]).is_err());
+    assert!(undo(project).unwrap());
+    assert!(!memory::for_helper(project).contains("garden timer"));
+    assert_eq!(fs::read_to_string(project.join("CLAUDE.md")).unwrap(), "Use the garden timer");
 }
 
 #[test]
@@ -702,4 +851,36 @@ fn a_page_that_came_with_the_files_goes_and_comes_with_them() {
     // The memory's own Undo after the files' one leaves nothing twice.
     let out = memory::follow(project, &saved, &file, &[], &[], "Video").unwrap();
     assert!(memory::take_back(project, &out).unwrap() && !project.join(memory::FILE).exists() && !project.join(memory::CONTEXT).exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_page_that_is_held_for_a_moment_is_still_written() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let decided = |what: &str| Notes { decisions: vec![what.into()], ..Notes::default() };
+    record(folder.path(), &task("one"), &decided("Red roses")).unwrap();
+    // As a virus scanner does: others may read it, and nobody may put another in its place.
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(folder.path().join(memory::FILE)).unwrap();
+    let scanner = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(held);
+    });
+    record(folder.path(), &task("two"), &decided("Old oaks")).unwrap();
+    scanner.join().unwrap();
+    assert!(page(folder.path()).contains("Red roses") && page(folder.path()).contains("Old oaks"));
+}
+
+#[test]
+fn work_that_was_never_a_task_goes_with_its_files_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path();
+    let chat = memory::ChatNotes { done: vec!["Painted roses.txt blue".into()], ..Default::default() };
+    let saved = record(project, &task("Paint"), &Notes { changes: vec!["roses.txt is blue".into()], chat, ..Notes::default() }).unwrap();
+    let before = context(project);
+    assert!(before.contains("- Done: Painted roses.txt blue"));
+    let out = memory::follow(project, &saved, &["roses.txt".into()], &[], &[], "Video").unwrap();
+    assert!(!context(project).contains("Done: Painted") && !context(project).contains("roses.txt is blue") && context(project).contains("Paint \u{b7} finished"), "{}", context(project));
+    memory::follow(project, &out, &[], &["roses.txt".into()], &[], "Video").unwrap();
+    assert_eq!(context(project), before);
 }

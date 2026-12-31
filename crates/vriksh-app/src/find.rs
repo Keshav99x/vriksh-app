@@ -251,7 +251,7 @@ fn update_now(programs: &Programs, project: &Path, stop: &AtomicBool, tell: &imp
 }
 
 /// Typing into a page, in plain words.
-pub const TYPES: &str = "Type into the page";
+pub use vriksh_core::secrets::TYPES;
 
 /// What an agent does in the browser, and with what.
 fn in_browser(first: &str) -> Option<(&'static str, String)> {

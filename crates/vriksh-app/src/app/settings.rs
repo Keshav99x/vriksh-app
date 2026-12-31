@@ -8,8 +8,10 @@ use egui::{pos2, Popup, Stroke};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Look,
+    Keyboard,
     Background,
     Agents,
+    Usage,
     Free,
     Memory,
     Files,
@@ -21,14 +23,16 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 11] = [Self::Look, Self::Background, Self::Agents, Self::Free, Self::Memory, Self::Files, Self::Tools, Self::Extras, Self::Dictation, Self::Browser, Self::About];
+    pub const ALL: [Self; 13] = [Self::Look, Self::Keyboard, Self::Background, Self::Agents, Self::Usage, Self::Free, Self::Memory, Self::Files, Self::Tools, Self::Extras, Self::Dictation, Self::Browser, Self::About];
 
     /// Its name in the list, the title of its page, and what the page is for.
     pub fn words(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Look => ("Look", "Look of the window", "How Vriksh looks on your screen."),
+            Self::Keyboard => ("Keyboard", "Keyboard and writing", "All shortcuts, and how you write a message."),
             Self::Background => ("Background", "While you do something else", "What Vriksh does when you are not looking at it."),
             Self::Agents => ("Agents", "Agents and accounts", "Who can work for you, and which account each of them uses."),
+            Self::Usage => ("Usage", "What was used", "How much each agent and account has used, and when its limits begin anew."),
             Self::Free => ("Free models", "Models that cost nothing", "Work without a subscription: with free models on the internet, or with a model on your own PC."),
             Self::Memory => ("Memory", "Memory of all projects", "What agents know about you and your other projects."),
             Self::Files => ("Files", "File changes", "See what an agent changed in your project, and undo it."),
@@ -40,11 +44,13 @@ impl Section {
         }
     }
 
-    fn icon(self) -> Icon {
+    pub(super) fn icon(self) -> Icon {
         match self {
             Self::Look => Icon::Contrast,
+            Self::Keyboard => Icon::Keyboard,
             Self::Background => Icon::Bell,
             Self::Agents => Icon::Person,
+            Self::Usage => Icon::Chart,
             Self::Free => Icon::Leaf,
             Self::Memory => Icon::Book,
             Self::Files => Icon::Folder,
@@ -106,6 +112,7 @@ impl VrikshApp {
         match section {
             Section::Agents => self.look_up_accounts(),
             Section::Free => self.open_free(),
+            Section::Usage => self.open_usage(),
             Section::Memory => self.open_memory(),
             Section::Tools => self.open_tools(),
             _ => {}
@@ -116,6 +123,7 @@ impl VrikshApp {
     /// What was typed and not saved stays, and is there when the page opens again.
     pub(super) fn close_settings(&mut self) {
         self.settings = None;
+        self.keyboard = Default::default();
         self.stop_test();
         self.leave_shop();
     }
@@ -136,7 +144,7 @@ impl VrikshApp {
     pub(super) fn settings_page(&mut self, ui: &mut Ui, section: Section) {
         let all = ui.ctx().content_rect();
         // A question or a menu in front of the page closes first.
-        let in_front = self.modal.is_some() || self.points.is_some() || self.adding.is_some() || self.renaming.is_some() || Popup::is_any_open(ui.ctx());
+        let in_front = self.in_front() || Popup::is_any_open(ui.ctx());
         if !in_front && ui.input(|i| i.key_pressed(Key::Escape)) {
             return self.close_settings();
         }
@@ -170,13 +178,28 @@ impl VrikshApp {
         if !narrow {
             controls::caption(ui, "Settings");
         }
+        // A small window has no room for all of them.
+        ScrollArea::vertical().id_salt("sections").auto_shrink([false, false]).overlay(ui, |ui| self.sections(ui, now, narrow));
+    }
+
+    fn sections(&mut self, ui: &mut Ui, now: Section, narrow: bool) {
         for section in Section::ALL {
             if section == Section::Memory && self.memory.is_none() || section == Section::Files && self.snapshots.is_none() {
                 continue;
             }
             let row = Row::new(section.words().0).icon(section.icon()).chosen(section == now).fill().only_icon(narrow);
             let row = if self.unsaved_in(section) && !narrow { row.note("Not saved") } else { row };
-            if row.show(ui).clicked() && section != now {
+            let row = row.show(ui);
+            // It may be opened from elsewhere, or with the keyboard.
+            let opened = egui::Id::unique("section in view");
+            if section == now && ui.data(|d| d.get_temp(opened)) != Some(section.words().0) {
+                row.scroll_to_me(None);
+                ui.data_mut(|d| d.insert_temp(opened, section.words().0));
+            }
+            if row.has_focus() && row.gained_focus() {
+                row.scroll_to_me(None);
+            }
+            if row.clicked() && section != now {
                 self.open_settings(section);
             }
         }
@@ -200,8 +223,10 @@ impl VrikshApp {
         self.settings_problem(ui);
         match section {
             Section::Look => self.look_part(ui),
+            Section::Keyboard => self.keyboard_part(ui),
             Section::Background => self.background_part(ui),
             Section::Agents => self.agents_part(ui),
+            Section::Usage => self.usage_part(ui),
             Section::Free => self.free_part(ui),
             Section::Memory => self.memory_part(ui),
             Section::Files => self.files_part(ui),
@@ -255,10 +280,23 @@ impl VrikshApp {
             }
             ui.add_space(6.);
             let mut on = self.layout.tab_key();
-            if look::switch(ui, &mut on, "Ctrl+Tab goes to the next tab").clicked() {
+            let keys = |doing| self.keys_for(doing).unwrap_or("No key".into());
+            let (next, before) = (keys(shortcuts::Doing::Next), keys(shortcuts::Doing::Before));
+            if look::switch(ui, &mut on, &format!("{next} goes to the next tab")).clicked() {
                 self.set_tab_key(on);
             }
-            quiet(ui, "Ctrl+Shift+Tab goes back. Neither does anything while you are typing or speaking.");
+            quiet(ui, format!("{before} goes back. Neither does anything while you are typing or speaking."));
+        });
+        group(ui, "Colour", "The usual window has no colour of its own. Strong contrast makes letters and lines as clear as they can be.", |ui| {
+            if let Some(tint) = pick(ui, self.layout.tint(), &look::Tint::ALL) {
+                self.set_tint(tint);
+            }
+        });
+        group(ui, "Animations", "With less, panels, menus and arrows change at once, and the signs of a working agent stand still.", |ui| {
+            let mut less = self.layout.less_animations();
+            if look::switch(ui, &mut less, "Less animations").clicked() {
+                self.set_less_animations(less);
+            }
         });
     }
 
@@ -302,6 +340,13 @@ impl VrikshApp {
                 self.acts.push(Act::ShortStyle(short));
             }
             quiet(ui, if short { "Short answers in plain words, and the smallest change that does the job. It adds about 900 tokens to a chat." } else { "Vriksh does not tell agents how long to answer or how to write code." });
+        });
+        group(ui, "Long, quiet chats", "Claude Code on a plan keeps a chat ready for one hour. After that, your next message pays for reading all of it again.", |ui| {
+            let mut on = self.shortens_from.is_some();
+            if look::switch(ui, &mut on, "Shorten a long chat before that hour is over").clicked() {
+                self.acts.push(Act::ShortenQuiet(on));
+            }
+            quiet(ui, "Only chats of more than 200,000 tokens. The agent goes on with a summary. The chat itself stays as it is, and a line in it says how many tokens this saves.");
         });
         if !self.versions.is_empty() {
             group(ui, "Their programs", "", |ui| {
@@ -354,7 +399,14 @@ impl VrikshApp {
                 choice.no_live = !live;
             }
             quiet(ui, "These first words can be wrong. When you are done, the text is read more exactly.");
+            if let Some(keys) = self.keys_for(shortcuts::Doing::Dictate) {
+                quiet(ui, format!("{keys} begins and ends it. Or hold these keys while you speak, and let go when you are done."));
+            }
         });
+        group(ui, "Your own words", "Names and words that come out wrong. Write them here, with a comma between them.", |ui| {
+            ui.add(controls::field(&mut choice.words, "Vriksh, Codex, Hyderabad").desired_width(f32::INFINITY));
+        });
+        self.aloud_part(ui);
         if choice != self.voice.choice {
             self.choose_dictation(choice);
         }

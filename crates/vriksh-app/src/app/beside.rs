@@ -265,6 +265,7 @@ impl VrikshApp {
                 side.send(&self.store, &self.programs, &self.tell);
             }
         }
+        side.show_end();
     }
 
     /// One of the offers. What is typed already stays.
@@ -433,7 +434,7 @@ impl VrikshApp {
                 asking(ui, ask, look::raised(), &mut acts);
             }
         });
-        composer::compose(&mut dock, side, &mut acts, &self.limits, &self.accounts, &mut self.voice);
+        composer::compose(&mut dock, side, &mut acts, &self.limits, &self.accounts, &mut self.voice, Default::default());
         let writes = ui.memory(|m| m.has_focus(composer::draft_id(id)));
         // Its agent starts when the user begins to write, so that the answer comes sooner.
         if writes && self.beside.writes != Some(main) {

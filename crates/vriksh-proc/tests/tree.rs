@@ -2,7 +2,7 @@
 use vriksh_proc::AgentProcess;
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A shell that starts a long-running child, like an agent running a command.
 fn tree() -> (AgentProcess, u32) {
@@ -37,6 +37,10 @@ fn stop_ends_grandchildren() {
     let (mut p, pid) = tree();
     assert!(running(pid));
     assert!(p.active().unwrap() >= 2);
+    let (_, job) = tree().0.into_parts();
+    let now = SystemTime::now();
+    assert!(job.started_after(now - Duration::from_secs(60)).unwrap() >= 1);
+    assert_eq!(job.started_after(now + Duration::from_secs(1)).unwrap(), 0);
     p.stop().unwrap();
     assert!(gone(pid));
     assert_eq!(p.active().unwrap(), 0);

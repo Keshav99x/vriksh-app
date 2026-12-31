@@ -34,8 +34,13 @@ pub(crate) fn run_start(messages: &[Shown], at: usize) -> usize {
 /// The title of a step, and what it works on in a few words.
 pub(crate) fn parts(shown: &Shown) -> (&str, String) {
     let (title, detail) = shown.text.split_once('\n').unwrap_or((&shown.text, ""));
+    (title, about(title, detail))
+}
+
+/// What a step with this title works on, in a few words.
+pub(crate) fn about(title: &str, detail: &str) -> String {
     let about = if title == COMMAND { inner(detail) } else { detail.trim().to_owned() };
-    (title, first_line(&about, 160))
+    first_line(&about, 160)
 }
 
 /// "Ran 8 commands, edited 2 files", and how many failed.

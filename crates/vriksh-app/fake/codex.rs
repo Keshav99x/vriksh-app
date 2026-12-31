@@ -81,6 +81,7 @@ fn main() {
                 let _ = fs::remove_file(&account);
                 json!({})
             }
+            "skills/list" => json!({ "data": [{ "skills": [{ "name": "tidy", "description": "Tidies tables", "enabled": true }] }] }),
             "model/list" => json!({ "data": [] }),
             // Like the real one, it keeps a conversation only once something was said in it.
             "thread/resume" if !home.join("kept.txt").exists() => {

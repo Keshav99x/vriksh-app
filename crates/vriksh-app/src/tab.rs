@@ -7,7 +7,7 @@ use vriksh_core::accounts::Accounts;
 use vriksh_core::agent::*;
 use vriksh_core::everywhere::{self, Change, Everywhere};
 use vriksh_core::link::{self, Access, Call, Link, Links};
-use vriksh_core::secrets::{hide, hide_typed};
+use vriksh_core::secrets::{covered, hide, hide_typed, types};
 use vriksh_core::servers::Offer;
 use vriksh_core::skills::Kept;
 use vriksh_core::{manners, naming, todo};
@@ -25,15 +25,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 pub mod files;
+pub mod forks;
 mod handover;
+pub mod inside;
 mod models;
+pub mod rest;
 mod points;
+pub mod resets;
 pub mod own;
 pub mod queue;
 pub mod reading;
 pub(crate) mod side;
 pub use side::{Quote, Side};
 pub use models::plain_name;
+pub(crate) use models::tidy;
 
 /// How long an agent gets to stop by itself before it is ended.
 const STOP_PATIENCE: Duration = Duration::from_secs(3);
@@ -87,6 +92,9 @@ impl Adapter for Agent {
     fn only_talks(&self) -> bool {
         each!(self, a => a.only_talks())
     }
+    fn must_stay(&self) -> bool {
+        each!(self, a => a.must_stay())
+    }
     fn outgoing(&mut self) -> Vec<String> {
         each!(self, a => a.outgoing())
     }
@@ -131,6 +139,7 @@ pub struct Shown {
     pub undo: Option<Vec<Change>>,
     /// The same for project.md.
     pub page: Option<memory::Saved>,
+    pub sent_memory: Option<Vec<(String, String)>>,
     /// What the turn that ends here changed in the project.
     pub files: Option<files::Files>,
     /// The user opened it to see more.
@@ -138,6 +147,8 @@ pub struct Shown {
     /// On the first of several steps: the user opened all of them.
     pub steps_open: bool,
     pub status: Option<ToolStatus>,
+    /// What a command said, and what a helper did.
+    pub inside: inside::Inside,
     /// Width and height when last drawn, so far-away messages need no drawing.
     pub drawn: Option<(f32, f32)>,
     /// Drawing it failed once. Plain text is used from then on.
@@ -148,7 +159,7 @@ pub struct Shown {
 
 impl Shown {
     fn new(id: Option<i64>, role: Role, text: String) -> Self {
-        Self { id, item: String::new(), role, text, images: Vec::new(), at: now_seconds(), liked: None, told: false, undo: None, page: None, files: None, open: false, steps_open: false, status: None, drawn: None, plain: false, added: false }
+        Self { id, item: String::new(), role, text, images: Vec::new(), at: now_seconds(), liked: None, told: false, undo: None, page: None, sent_memory: None, files: None, open: false, steps_open: false, status: None, inside: Default::default(), drawn: None, plain: false, added: false }
     }
 
     /// A message of the user that began a turn.
@@ -233,18 +244,6 @@ impl Asking {
     }
 }
 
-/// What the tool that types into a page is called, now and in older chats.
-const TYPES: [&str; 2] = [crate::find::TYPES, "browser_type"];
-
-fn types(title: &str) -> bool {
-    TYPES.iter().any(|name| title.contains(name))
-}
-
-/// A step without what looks like a password or a key.
-pub(crate) fn covered(step: &str) -> String {
-    if step.lines().next().is_some_and(types) { hide_typed(step) } else { hide(step) }
-}
-
 pub type Tell = Arc<dyn Fn(i64, u64, Event) + Send + Sync>;
 
 /// What the user has added for a chat.
@@ -275,6 +274,8 @@ pub struct Tab {
     /// Why its messages could not be read. They are still there, so it is never treated as empty.
     pub unread: Option<String>,
     pub draft: String,
+    /// The earlier message that the arrow up put into the box, and which one it is.
+    recalled: Option<(usize, String)>,
     /// A selected part of the chat that goes with the next message.
     pub quote: Option<Quote>,
     pub images: Vec<PathBuf>,
@@ -312,6 +313,10 @@ pub struct Tab {
     /// Why notes for project.md are still waiting.
     pub unsaved: Option<String>,
     pub limit: Option<String>,
+    /// When that limit starts anew, if the agent said so.
+    pub resets_at: Option<i64>,
+    /// The user lets the chat go on by itself then.
+    pub goes_on_at: Option<resets::GoesOn>,
     pub busy: bool,
     pub last_failed: bool,
     pub thinking: bool,
@@ -371,8 +376,23 @@ pub struct Tab {
     pub page_asked: bool,
     /// The user opened or closed something in the chat, so for a few frames the page stays where it is.
     pub steady: u8,
+    /// The user sent something, so for a few frames the chat goes to its end, wherever it was.
+    pub to_end: u8,
     /// The message that the user wants to see, by its id, and when it came into view.
     pub look_at: Option<(i64, Option<f64>)>,
+    /// Its agent was ended because nobody used it. It starts again when the user begins to write.
+    pub rests: bool,
+    pub(crate) used: rest::Used,
+    /// How many tokens the agent reads again with each message, as far as it has told since it started.
+    pub(crate) size: Option<u64>,
+    /// It shortens the chat by itself right now, and how long that was before.
+    pub(crate) shortens: Option<u64>,
+    /// How long the chat was before it was shortened, and what the first message after that read.
+    shorter: Option<(u64, Option<u64>)>,
+    /// Commands that still ran when their turn was over, by the agent's name and the number of the message. Codex tells later how they end.
+    goes_past: Vec<(String, i64)>,
+    /// The words that are marked, while the user searches in this chat.
+    pub sought: crate::app::searching::Sought,
     /// Why something for the memory is still waiting.
     pub unkept: Option<String>,
     /// A question of the browser that the user has not answered yet.
@@ -385,8 +405,8 @@ pub struct Tab {
     pub on: BTreeSet<String>,
     /// Skills that the user did not want here when they were named.
     pub unwanted: BTreeSet<String>,
-    /// The skill that fits a draft, and for which draft that was looked up.
-    pub fitting: (String, Option<String>),
+    /// The skill that fits the draft.
+    pub fitting: crate::app::added::Fitting,
     /// The skills that Grok Build was told about.
     skills_told: Vec<String>,
     /// Whether the running agent was started with the tools for searching.
@@ -417,6 +437,7 @@ pub struct Tab {
     asked: String,
     /// What the agent was really given for it, with the earlier chat after a switch.
     given: Prompt,
+    sent_memory: Option<Vec<(String, String)>>,
     /// The primary and the other folders that the agent was told about in this conversation.
     pub told: Option<Vec<String>>,
     /// The same in a message that it has not answered yet.
@@ -447,6 +468,15 @@ pub struct Tab {
     naming: bool,
 }
 
+/// A message as it is shown.
+fn show(m: vriksh_core::store::Message) -> Shown {
+    // Older chats were saved as they were. That stays so, and only the view leaves out what looks like a key.
+    let text = if m.role == Role::Tool { covered(&m.text) } else { m.text };
+    let mut shown = Shown::new(Some(m.id), m.role, text);
+    (shown.images, shown.at, shown.liked, shown.told) = (m.images, m.at, m.liked, m.told);
+    shown
+}
+
 impl Tab {
     pub fn open(store: &Store, chat: Chat) -> Self {
         let mut unread = None;
@@ -460,13 +490,6 @@ impl Tab {
         let begin = messages.first().map_or(0, |m| m.id);
         let left_out = store.count_before(chat.id, begin).unwrap_or(0);
         let first = if left_out > 0 { store.first_messages(chat.id, begin, 400).unwrap_or_default() } else { Vec::new() };
-        let show = |m: vriksh_core::store::Message| {
-            // Older chats were saved as they were. That stays so, and only the view leaves out what looks like a key.
-            let text = if m.role == Role::Tool { covered(&m.text) } else { m.text };
-            let mut shown = Shown::new(Some(m.id), m.role, text);
-            (shown.images, shown.at, shown.liked, shown.told) = (m.images, m.at, m.liked, m.told);
-            shown
-        };
         let (messages, first) = (messages.into_iter().map(show), first.into_iter().map(show).collect());
         let chat_id = chat.id;
         let mut tab = Self {
@@ -486,6 +509,7 @@ impl Tab {
             editing: None,
             queue: Vec::new(),
             unsent: Default::default(),
+            recalled: None,
             unsent_at: Instant::now(),
             goes_on: None,
             earlier: None,
@@ -504,6 +528,8 @@ impl Tab {
             sign_in_page: None,
             unsaved: None,
             limit: None,
+            resets_at: None,
+            goes_on_at: None,
             busy: false,
             last_failed: false,
             thinking: false,
@@ -531,7 +557,15 @@ impl Tab {
             proposals: Vec::new(),
             page_asked: false,
             steady: 0,
+            to_end: 0,
             look_at: None,
+            sought: Default::default(),
+            rests: false,
+            used: Default::default(),
+            size: None,
+            shortens: None,
+            shorter: None,
+            goes_past: Vec::new(),
             unkept: None,
             own_asks: Vec::new(),
             in_git: Default::default(),
@@ -555,6 +589,7 @@ impl Tab {
             forgotten: false,
             asked: String::new(),
             given: Prompt::default(),
+            sent_memory: None,
             told: None,
             telling: None,
             rules: None,
@@ -581,28 +616,13 @@ impl Tab {
         }
         if tab.unread.is_none() {
             tab.read_unsent(store);
+            tab.read_go_on(store);
         }
         tab.recall_names(store);
         tab.tokens = tab.keep(store.tokens(chat_id)).flatten();
         tab.read_proposals(store);
-        for (message, changes) in tab.keep(store.saved(chat_id)).unwrap_or_default() {
-            if let Some(shown) = tab.messages.iter_mut().find(|m| m.id == Some(message)) {
-                shown.undo = Some(changes);
-            }
-        }
-        let mut pages = tab.keep(store.page_saved(chat_id)).unwrap_or_default();
-        let failed = tab.keep(store.failed_steps(chat_id)).unwrap_or_default();
-        let added = tab.keep(store.added(chat_id)).unwrap_or_default();
-        for shown in tab.messages.iter_mut().chain(&mut tab.first) {
-            shown.added = shown.id.is_some_and(|id| added.contains(&id));
-        }
-        for shown in &mut tab.messages {
-            let Some(id) = shown.id else { continue };
-            shown.page = pages.remove(&id);
-            if failed.contains(&id) {
-                shown.status = Some(ToolStatus::Failed);
-            }
-        }
+        let all = tab.messages.len();
+        tab.read_about(store, all);
         if tab.unread.is_none() && tab.keep(store.setting(&turn_setting(chat_id))).flatten().is_some() {
             tab.note(store, INTERRUPTED.into());
             tab.keep(store.drop_setting(&turn_setting(chat_id)));
@@ -612,6 +632,63 @@ impl Tab {
         // Notes that could not be written last time.
         tab.write_notes(store);
         tab
+    }
+
+    /// What is known of the first `count` messages beside their words.
+    fn read_about(&mut self, store: &Store, count: usize) {
+        let chat = self.chat.id;
+        let saved = self.keep(store.saved(chat)).unwrap_or_default();
+        let mut pages = self.keep(store.page_saved(chat)).unwrap_or_default();
+        let range = &self.messages[..count];
+        let from = range.first().and_then(|m| m.id).unwrap_or(0);
+        let to = range.last().and_then(|m| m.id).unwrap_or(0);
+        let mut sent = self.keep(store.sent_memory(chat, from, to)).unwrap_or_default();
+        let failed = self.keep(store.failed_steps(chat)).unwrap_or_default();
+        let added = self.keep(store.added(chat)).unwrap_or_default();
+        for shown in self.messages[..count].iter_mut().chain(&mut self.first) {
+            shown.added = shown.id.is_some_and(|id| added.contains(&id));
+        }
+        for (message, changes) in saved {
+            if let Some(shown) = self.messages[..count].iter_mut().find(|m| m.id == Some(message)) {
+                shown.undo = Some(changes);
+            }
+        }
+        for shown in &mut self.messages[..count] {
+            let Some(id) = shown.id else { continue };
+            shown.page = pages.remove(&id);
+            shown.sent_memory = sent.remove(&id);
+            if failed.contains(&id) {
+                shown.status = Some(ToolStatus::Failed);
+            }
+        }
+    }
+
+    /// Makes sure that a message is shown, however old it is. While the agent works, the messages stay as they are.
+    pub fn reach(&mut self, store: &Store, message: i64) -> bool {
+        if self.messages.iter().any(|m| m.id == Some(message)) {
+            return true;
+        }
+        let Some(begin) = self.messages.first().and_then(|m| m.id).filter(|begin| message < *begin && !self.busy) else { return false };
+        // With a few before it.
+        let Some(earlier) = self.keep(store.messages_since(self.chat.id, message, 40, begin)) else { return false };
+        let count = earlier.len();
+        self.messages.splice(0..0, earlier.into_iter().map(show));
+        self.read_about(store, count);
+        self.left_out = self.left_out.saturating_sub(count);
+        if self.left_out == 0 {
+            self.first.clear();
+        } else if let Some(begin) = self.messages[0].id {
+            self.first.retain(|m| m.id < Some(begin));
+        }
+        self.turn_from += count;
+        if let Some(edit) = &mut self.editing {
+            edit.at += count;
+        }
+        if let Some(at) = &mut self.unwritten {
+            *at += count;
+        }
+        self.messages.iter_mut().for_each(|m| m.drawn = None);
+        self.messages.iter().any(|m| m.id == Some(message))
     }
 
     /// Whether the user should make project.md shorter.
@@ -682,6 +759,7 @@ impl Tab {
         resume: Option<String>,
         brief: &str,
         link: Option<Link>,
+        beside: bool,
     ) -> Result<Agent, String> {
         let entry = self.accounts.get(account).ok_or_else(|| {
             format!("{} was removed from Vriksh. This chat stays here to read. Pick another agent below to carry on with it.", self.accounts.name(account))
@@ -705,8 +783,8 @@ impl Tab {
             account_home: cli.home,
             keeps_variables: cli.keeps_variables,
             link,
-            skills: self.kit.skills.clone(),
-            side: self.side.is_some(),
+            skills: if beside { Vec::new() } else { self.kit.skills.clone() },
+            side: beside,
             only_talks,
             local: programs.local.clone(),
         };
@@ -723,6 +801,14 @@ impl Tab {
             AgentKind::OpenCode => Agent::OpenCode(opencode::OpenCode::new(launch)),
             AgentKind::Grok => Agent::Grok(grok::Grok::new(launch)),
         })
+    }
+
+    /// The agent of this chat once more, only to write something for Vriksh. It reads nothing of the chat and changes nothing.
+    pub(crate) fn writer(&self, programs: &Programs, tell: &Tell, run: u64, brief: &str) -> Result<Session<Agent>, String> {
+        let settings = Settings { mode: side::side_mode(self.chat.agent).to_owned(), ..self.settings() };
+        let agent = self.agent(programs, &self.chat.account, &settings, None, brief, None, true)?;
+        let (tell, chat) = (tell.clone(), self.chat.id);
+        Session::start(agent, &Jobs, move |event| tell(chat, run, event)).map_err(|error| format!("{} could not be started: {error}", self.agent_name()))
     }
 
     pub(crate) fn working_folder(&self, programs: &Programs) -> Result<PathBuf, String> {
@@ -789,7 +875,7 @@ impl Tab {
         });
         // A conversation without a message was never kept by the agent.
         let resume = self.chat.conversation.clone().filter(|_| self.started());
-        let agent = match self.agent(programs, &self.chat.account, &self.settings(), resume, &brief, link) {
+        let agent = match self.agent(programs, &self.chat.account, &self.settings(), resume, &brief, link, self.side.is_some()) {
             Ok(agent) => agent,
             Err(error) => {
                 self.problem = Some(error);
@@ -797,7 +883,8 @@ impl Tab {
             }
         };
         self.run += 1;
-        (self.begun, self.old_keys) = (None, false);
+        (self.begun, self.old_keys, self.rests) = (None, false, false);
+        self.used.started();
         let (tell, chat, run) = (tell.clone(), self.chat.id, self.run);
         match Session::start(agent, &Jobs, move |event| tell(chat, run, event)) {
             Ok(session) => self.session = Some(session),
@@ -842,6 +929,8 @@ impl Tab {
             links.close(self.chat.id);
         }
         self.run += 1;
+        (self.size, self.shortens) = (None, None);
+        self.goes_past.clear();
         self.lost();
         self.asks.clear();
         (self.signing_in, self.sign_in_page) = (false, None);
@@ -880,7 +969,8 @@ impl Tab {
         }
         // Before they are put into words, so that a change at this very moment comes with the next message.
         let rules = self.rules_now();
-        let (mut before, mut said) = self.parts_in(&self.messages, &text);
+        let (mut before, said, sent) = self.parts_in(&self.messages, &text);
+        let mut said = self.wired(&said);
         // A command must stand alone, so the rest waits for the message after it.
         let command = self.is_command(&text);
         let likes = if command { String::new() } else { self.likes() };
@@ -923,13 +1013,20 @@ impl Tab {
         let prompt = Prompt { before, text: said, images };
         news.said.clone_from(&prompt.before);
         let Some(session) = &self.session else { return false };
+        // Before it is sent: a fast agent may change a file while the message is still being saved.
+        self.begun_at = SystemTime::now();
         session.with(|a| a.send(&prompt));
 
         let alone = self.lacks_the_chat() && self.is_command(&text);
-        self.sent(store, text);
+        self.was_sent(store, text);
+        if self.goes_on_at.is_some() {
+            // The user was faster.
+            self.plan_go_on(store, None);
+        }
         self.called_in = called_in.into_iter().map(|a| a.id).collect();
         self.naming = naming;
         self.given = prompt;
+        self.sent_memory = Some(sent);
         self.telling = telling;
         if let Some(side) = &mut self.side {
             side.sent();
@@ -948,6 +1045,14 @@ impl Tab {
         }
         self.tell_left_out(store);
         true
+    }
+
+    /// The user has just sent something, and wants to see it and what comes, wherever the chat was. What Vriksh sends by itself
+    /// leaves the page where it is.
+    pub fn show_end(&mut self) {
+        if self.busy {
+            (self.to_end, self.steady) = (4, 0);
+        }
     }
 
     pub fn edit(&mut self, at: usize) {
@@ -1024,6 +1129,11 @@ impl Tab {
 
     /// Shows and saves the user's message.
     pub fn sent(&mut self, store: &Store, text: String) {
+        self.begun_at = SystemTime::now();
+        self.was_sent(store, text);
+    }
+
+    fn was_sent(&mut self, store: &Store, text: String) {
         let images = std::mem::take(&mut self.images);
         self.begin(store, text, images);
         self.draft.clear();
@@ -1058,12 +1168,13 @@ impl Tab {
         self.plan.clear();
         self.plan_folded = false;
         self.given = Prompt { before: String::new(), text: text.clone(), images: self.asked_images.clone() };
+        self.sent_memory = None;
         self.asked = text;
         self.turn_from = self.messages.len();
-        self.begun_at = SystemTime::now();
         self.begin_files();
         self.last_failed = false;
         self.busy = true;
+        self.used.now();
         self.thinking = false;
         self.keep(store.set_setting(&turn_setting(self.chat.id), "working"));
         self.listen();
@@ -1347,7 +1458,8 @@ impl Tab {
         self.connect(programs, tell);
         if let Some(now) = now {
             let asked = self.asked.clone();
-            let (before, text) = self.parts_in(&self.messages[..now], &asked);
+            let (before, text, sent) = self.parts_in(&self.messages[..now], &asked);
+            self.sent_memory = Some(sent);
             self.given = Prompt { before, text, images: self.asked_images.clone() };
             self.telling = (!self.is_command(&asked)).then(|| self.folders());
             self.telling_rules = self.rules_now().filter(|_| !self.is_command(&asked));
@@ -1392,8 +1504,9 @@ impl Tab {
                 self.save(store);
             }
         }
-        if matches!(event, Event::Text { .. } | Event::Message { .. } | Event::Thinking { .. } | Event::Tool { .. } | Event::Ask { .. } | Event::Alive | Event::Shortened) {
+        if matches!(event, Event::Text { .. } | Event::Message { .. } | Event::Thinking { .. } | Event::Tool { .. } | Event::Ask { .. } | Event::Alive | Event::Shortened | Event::Saying { .. } | Event::Within { .. }) {
             self.heard = Some(Instant::now());
+            self.used.answers();
             self.trouble = None;
         }
         match event {
@@ -1409,8 +1522,18 @@ impl Tab {
                 self.settle(store, Some(&model), None);
                 self.using = Some(model);
             }
-            Event::Tokens(used) => self.count(store, used),
-            Event::Size(tokens) => _ = self.keep(store.set_size(self.chat.id, &self.chat.account, tokens)),
+            Event::Tokens(used) => {
+                self.count(store, used);
+                let model = self.using.clone().or(self.chat.model.clone()).unwrap_or_default();
+                self.keep(store.add_used(&self.chat.account, self.chat.agent, &model, used));
+            }
+            Event::Size(tokens) => {
+                self.size = Some(tokens);
+                if let Some((_, now @ None)) = &mut self.shorter {
+                    *now = Some(tokens);
+                }
+                self.keep(store.set_size(self.chat.id, &self.chat.account, tokens));
+            }
             Event::Skills(skills) => self.skills = skills,
             Event::Account { signed_in, label } => self.set_account(signed_in, label),
             // Only a normal web page, so an agent cannot make Windows open anything else.
@@ -1442,7 +1565,11 @@ impl Tab {
             Event::Tool { item, title, detail, status } => {
                 self.thinking = false;
                 let (title, detail) = crate::find::readable(title, detail);
-                let at = self.message(store, item, Role::Tool);
+                if status == ToolStatus::Running {
+                    self.goes_past.retain(|(old, _)| *old != item);
+                }
+                let past = self.past_step(&item);
+                let at = past.unwrap_or_else(|| self.message(store, item, Role::Tool));
                 self.steps_changed(at);
                 let new = self.messages[at].text.is_empty();
                 self.messages[at].text = covered(&format!("{title}\n{detail}"));
@@ -1452,14 +1579,17 @@ impl Tab {
                 if new || status != ToolStatus::Running {
                     self.save_message(store, at);
                 }
-            }
-            Event::Output { item, text } => {
-                let from = self.turn_from.min(self.messages.len());
-                let step = self.messages[from..].iter().rfind(|m| m.item == item && m.role == Role::Tool).and_then(|m| m.id);
-                if let Some(id) = step {
-                    self.keep(store.set_output(id, &hide(&text)));
+                if status != ToolStatus::Running {
+                    self.step_ended(store, at);
+                    self.keep_did(store, at);
+                    if let Some(id) = self.messages[at].id.filter(|_| past.is_some() && status == ToolStatus::Failed) {
+                        self.keep(store.step_failed(id));
+                    }
                 }
             }
+            Event::Output { item, text } => self.said_all(store, &item, text),
+            Event::Saying { item, text, all } => self.saying(&item, &text, all),
+            Event::Within { step, event } => self.inside(store, &step, *event),
             Event::Ask { id, ask } => {
                 self.asks.push(Asking::new(id, ask));
             }
@@ -1469,7 +1599,11 @@ impl Tab {
             Event::Plan(points) => self.plan = points,
             // They belong to the account, so the window keeps them.
             Event::Usage(_) => {}
-            Event::LimitReached { message, .. } => {
+            Event::LimitReached { message, resets_at } => {
+                self.resets_at = resets_at.filter(|at| *at > now_seconds());
+                if self.resets_at.is_none() {
+                    self.read_limits();
+                }
                 self.hidden.remove("limit");
                 self.limit = Some(message);
                 self.ran_out.push(self.chat.agent);
@@ -1481,9 +1615,19 @@ impl Tab {
             // A note would make an empty chat look like one that has begun.
             Event::Warning(message) if self.messages.is_empty() => self.problem = Some(message),
             Event::Warning(message) => self.note(store, message),
-            Event::TurnEnded { outcome, message } => self.finish(store, outcome, &message),
+            // What the user sent meanwhile comes after it.
+            Event::TurnEnded { .. } if self.shortens.is_some() => {
+                let before = self.shortens.take().unwrap_or_default();
+                self.was_shortened(store, before);
+            }
+            Event::TurnEnded { outcome, message } => {
+                self.finish(store, outcome, &message);
+                self.tell_what_it_saved(store);
+            }
             Event::Exited { stderr, code } => {
                 self.session = None;
+                (self.size, self.shortens) = (None, None);
+                self.goes_past.clear();
                 self.lost();
                 self.asks.clear();
                 (self.signing_in, self.sign_in_page) = (false, None);
@@ -1522,16 +1666,29 @@ impl Tab {
             self.save(store);
         }
         for at in self.turn_from.min(self.messages.len())..self.messages.len() {
+            let goes_on = self.messages[at + 1..].iter().any(|m| m.role == Role::Agent && !m.is_nothing());
             let shown = &mut self.messages[at];
             if shown.status == Some(ToolStatus::Running) {
-                shown.status = Some(ToolStatus::Failed);
+                // One that the agent left running did not fail.
+                let left = outcome == Outcome::Finished && self.chat.agent == AgentKind::Codex;
+                shown.status = Some(if left { ToolStatus::Done } else { ToolStatus::Failed });
+                self.goes_past.extend(shown.id.filter(|_| left).map(|id| (shown.item.clone(), id)));
             }
             if shown.role == Role::Agent {
+                // A light model may begin a later reply with the name once more, or write only a new one before it does something.
+                let mut without = shown.text.clone();
+                if naming::take_odd(&mut without).is_some_and(|name| name.eq_ignore_ascii_case(&self.chat.title) || without.is_empty() && goes_on) {
+                    shown.text = without;
+                }
                 broken |= memory::broken_notes(&shown.text);
                 let (text, found) = memory::split_notes(&shown.text);
                 shown.text = text;
                 notes = found.or(notes);
             }
+            if shown.role == Role::Tool {
+                self.inside_ended(store, at);
+            }
+            let shown = &mut self.messages[at];
             shown.drawn = None;
             // The next turn may use the same names again.
             shown.item.clear();
@@ -1539,6 +1696,14 @@ impl Tab {
                 self.keep(store.step_failed(id));
             }
             self.save_message(store, at);
+        }
+        if let Some(parts) = self.sent_memory.take().filter(|_| self.side.is_none() && !self.chat.project.is_empty()) {
+            let from = self.turn_from.min(self.messages.len());
+            if let Some(reply) = self.messages[from..].iter_mut().rev().find(|m| m.role == Role::Agent && !m.is_nothing()) {
+                let id = reply.id;
+                reply.sent_memory = Some(parts.clone());
+                if let Some(id) = id { self.keep(store.set_sent_memory(id, &parts)); }
+            }
         }
         self.unwritten = None;
         self.keep(store.drop_setting(&turn_setting(self.chat.id)));
@@ -1713,6 +1878,12 @@ impl Tab {
         if turn.iter().any(told) { Some(true) } else { changed::since(&folders, self.begun_at) }
     }
 
+    pub(crate) fn can_review(&self, store: &Store) -> bool {
+        let choice = self.page_choice(store);
+        !self.in_job && !self.chat.project.is_empty() && choice.as_deref() != Some(NOT_HERE)
+            && (choice.is_some() || !memory::is_the_users(Path::new(&self.chat.project)))
+    }
+
     /// What the user said about the project.md that was there before Vriksh.
     fn page_choice(&self, store: &Store) -> Option<String> {
         store.setting(&page_setting(&self.chat.project)).ok().flatten()
@@ -1858,9 +2029,32 @@ impl Tab {
         [moved, news].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
 
-    /// Codex has no commands, only skills, which may stand anywhere.
+    /// Whether the agent gets this alone, because it knows a command only at the very start. Codex has no commands, only
+    /// skills, which may stand anywhere, and Grok Build is told where a skill of Vriksh lies.
     fn is_command(&self, text: &str) -> bool {
-        self.side.is_none() && self.chat.agent != AgentKind::Codex && is_command(text)
+        let Some((name, _)) = called(text).filter(|_| self.side.is_none()) else { return false };
+        match self.chat.agent {
+            AgentKind::Codex => false,
+            AgentKind::Grok => self.kit.skills.iter().all(|s| s.name != name),
+            AgentKind::Claude | AgentKind::OpenCode => true,
+        }
+    }
+
+    /// The user calls a skill with a slash, whichever agent it is. This is how the agent itself knows it.
+    pub(crate) fn wired(&self, text: &str) -> String {
+        let Some((name, rest)) = called(text).filter(|_| self.side.is_none()) else { return text.to_owned() };
+        let quote = text[..text.len() - side::quote_of(text).1.len()].trim_end();
+        let kept = self.kit.skills.iter().find(|s| s.name == name);
+        let first = match (self.chat.agent, kept) {
+            // Until it has told its skills, a name after the slash is taken for one of them.
+            (AgentKind::Codex, _) if kept.is_some() || self.skills.is_empty() || self.skills.iter().any(|s| s.name == name) => format!("${name} "),
+            (AgentKind::Codex, _) => return text.to_owned(),
+            (AgentKind::Grok, Some(kept)) => format!("Use the skill “{name}”: read {} and follow it.\n\n", kept.folder.join("SKILL.md").display()),
+            _ if quote.is_empty() => return text.to_owned(),
+            _ => format!("/{name} "),
+        };
+        // Nothing may stand before it, also not a selected part.
+        [&format!("{first}{rest}"), quote].map(str::trim_end).iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join("\n\n")
     }
 
     pub(crate) fn message(&mut self, store: &Store, item: String, role: Role) -> usize {
@@ -1873,6 +2067,12 @@ impl Tab {
         shown.item = item;
         self.messages.push(shown);
         self.messages.len() - 1
+    }
+
+    /// The step of an earlier turn that this is about.
+    fn past_step(&self, item: &str) -> Option<usize> {
+        let id = self.goes_past.iter().find(|(old, _)| old == item)?.1;
+        self.messages.iter().rposition(|m| m.id == Some(id))
     }
 
     pub(crate) fn note(&mut self, store: &Store, text: String) {
@@ -1896,6 +2096,13 @@ impl Tab {
     pub(crate) fn keep<T>(&mut self, result: Result<T, impl std::fmt::Display>) -> Option<T> {
         result.map_err(|error| self.problem = Some(format!("This chat could not be saved: {error}"))).ok()
     }
+}
+
+/// The skill or command that the user's own words begin with, and what follows it.
+pub(crate) fn called(message: &str) -> Option<(&str, &str)> {
+    let words = side::quote_of(message).1;
+    let end = words.find(char::is_whitespace).unwrap_or(words.len());
+    is_command(words).then(|| (&words[1..end], words[end..].trim_start()))
 }
 
 /// Whether the notes of a turn are kept, and gives them their reason. `changed` tells whether files were changed, if that
@@ -1995,4 +2202,33 @@ pub fn now() -> String {
     let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     let format = time::macros::format_description!("[year]-[month]-[day] [hour]:[minute]");
     now.format(format).unwrap_or_default()
+}
+
+#[test]
+fn a_skill_is_called_with_a_slash_whichever_agent_it_is() {
+    let store = Store::in_memory().unwrap();
+    let chat = Chat {
+        id: 1, title: String::new(), project: String::new(), agent: AgentKind::Claude, account: "claude".into(),
+        model: None, effort: None, mode: "default".into(), conversation: None, open: true,
+    };
+    let mut tab = Tab::open(&store, chat);
+    tab.kit.skills = vec![Kept { name: "tidy".into(), description: String::new(), folder: "kept".into() }];
+    tab.skills = vec![Skill { name: "docx".into(), description: String::new() }];
+    let read = format!("Use the skill “tidy”: read {} and follow it.\n\nnow", Path::new("kept").join("SKILL.md").display());
+    let quoted = "> the table\n\n/tidy now";
+    for (agent, text, wanted, command) in [
+        (AgentKind::Claude, "/tidy now", "/tidy now", true),
+        (AgentKind::OpenCode, "/tidy now", "/tidy now", true),
+        (AgentKind::Codex, "/tidy now", "$tidy now", false),
+        (AgentKind::Codex, "/docx", "$docx", false),
+        (AgentKind::Codex, "/src is empty", "/src is empty", false),
+        (AgentKind::Grok, "/tidy now", read.as_str(), false),
+        (AgentKind::Grok, "/docx now", "/docx now", true),
+        (AgentKind::Claude, quoted, "/tidy now\n\n> the table", true),
+        (AgentKind::Codex, quoted, "$tidy now\n\n> the table", false),
+        (AgentKind::Claude, "use /tidy now", "use /tidy now", false),
+    ] {
+        tab.chat.agent = agent;
+        assert_eq!((tab.wired(text).as_str(), tab.is_command(text)), (wanted, command), "{agent:?} {text}");
+    }
 }

@@ -107,6 +107,8 @@ pub struct Acp<M> {
     session_mode: String,
     waiting: VecDeque<Prompt>,
     tools: HashMap<String, (String, String)>,
+    /// The step that began or went on last.
+    last_step: Option<String>,
     working: bool,
     replied: bool,
     stopping: bool,
@@ -129,6 +131,7 @@ impl<M: Maker> Acp<M> {
             session_mode: "default".into(),
             waiting: VecDeque::new(),
             tools: HashMap::new(),
+            last_step: None,
             working: false,
             replied: false,
             stopping: false,
@@ -364,6 +367,22 @@ impl<M: Maker> Acp<M> {
         }
     }
 
+    /// Some agents tell what their helpers do under the name of another conversation.
+    fn of_a_helper(&self, params: &Value) -> bool {
+        params["sessionId"].as_str().zip(self.session.as_deref()).is_some_and(|(of, ours)| of != ours)
+    }
+
+    /// It is shown with the step that goes on right now. Without one, nobody can say where it belongs.
+    fn helped(&mut self, update: &Value) -> Vec<Event> {
+        let Some(step) = self.last_step.clone().filter(|step| self.tools.contains_key(step)) else { return vec![Event::Alive] };
+        let events = match update["sessionUpdate"].as_str() {
+            Some("tool_call" | "tool_call_update") => self.tool(update),
+            _ => return vec![Event::Alive],
+        };
+        self.last_step = Some(step.clone());
+        events.into_iter().filter(|event| matches!(event, Event::Tool { .. })).map(|event| within(&step, event)).collect()
+    }
+
     fn update(&mut self, update: &Value) -> Vec<Event> {
         let item = || text(update, "messageId");
         let delta = || text(&update["content"], "text");
@@ -411,8 +430,14 @@ impl<M: Maker> Acp<M> {
         };
         if status == ToolStatus::Running {
             self.tools.insert(item.clone(), (title.clone(), detail.clone()));
+            self.last_step = Some(item.clone());
         }
-        let said = if status == ToolStatus::Done && title == "Run a command" { output(&item, &output_of(update)) } else { None };
+        let said = Some(output_of(update)).filter(|said| title == "Run a command" && !said.trim().is_empty());
+        let said = match status {
+            ToolStatus::Done => said.and_then(|said| output(&item, &said)),
+            // Why it failed is worth a look, too.
+            ToolStatus::Running | ToolStatus::Failed => said.map(|text| Event::Saying { item: item.clone(), text, all: true }),
+        };
         std::iter::once(Event::Tool { item, title, detail, status }).chain(said).collect()
     }
 
@@ -466,6 +491,7 @@ impl<M: Maker> Adapter for Acp<M> {
         match (message["method"].as_str(), message.get("id")) {
             (Some(method), Some(id)) => self.asked(id, method, &message["params"]),
             (Some(_), None) if self.shortened(&message["params"]) => vec![Event::Shortened],
+            (Some("session/update"), None) if self.of_a_helper(&message["params"]) => self.helped(&message["params"]["update"]),
             (Some("session/update"), None) => self.update(&message["params"]["update"]),
             (Some(_), None) | (None, None) => Vec::new(),
             (None, Some(id)) => {

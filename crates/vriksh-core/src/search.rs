@@ -166,6 +166,32 @@ fn documents(project: &Path) -> Vec<Found> {
     found
 }
 
+/// The names of all files and folders of a project, for the list that opens while one is written. A folder ends with a slash. What
+/// Git ignores is left out.
+pub fn names(project: &Path) -> Vec<String> {
+    const MOST: usize = 50_000;
+    let own = crate::memory::folder_name(project).to_lowercase();
+    let walk = ignore::WalkBuilder::new(project)
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(move |e| {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            e.depth() == 0 || name != ".git" && !(e.depth() == 1 && name == own) && !(e.file_type().is_some_and(|t| t.is_dir()) && NEVER_IN.contains(&name.as_str()))
+        })
+        .build();
+    let mut names: Vec<String> = walk
+        .flatten()
+        .filter_map(|entry| {
+            let inside = entry.path().strip_prefix(project).ok().filter(|inside| !inside.as_os_str().is_empty())?;
+            let end = if entry.file_type()?.is_dir() { "/" } else { "" };
+            Some(format!("{}{end}", inside.to_string_lossy().replace('\\', "/")))
+        })
+        .take(MOST)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 fn place(project: &Path) -> PathBuf {
     project.join(crate::memory::folder_name(project)).join("search.db")
 }

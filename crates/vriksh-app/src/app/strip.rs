@@ -72,6 +72,7 @@ impl VrikshApp {
             close |= icon_with(ui, r.id.with("close"), cross, Icon::Close, "Close tab", true).clicked();
         }
         context_menu(&r, |ui| {
+            self.marks_of.menu(ui, &mut self.acts, id, tab.busy);
             if Row::new(points::NAME).show(ui).clicked() {
                 self.acts.push(Act::Points(id));
                 ui.close();
@@ -104,15 +105,20 @@ impl VrikshApp {
         if types {
             self.typed = now;
         }
-        let in_front = self.settings.is_some() || self.modal.is_some() || self.points.is_some() || self.adding.is_some() || self.renaming.is_some() || Popup::is_any_open(ctx);
+        let in_front = self.settings.is_some() || self.in_front() || Popup::is_any_open(ctx);
         if !self.layout.tab_key() || self.tabs.len() < 2 || in_front || !self.voice.idle() || now - self.typed < TYPING {
             return;
         }
-        // Shift first: without it, the other one would match too.
-        let back = ctx.input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab));
-        let on = !back && ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab));
-        if back || on {
-            let count = self.tabs.len();
+        let back = self.pressed(ctx, shortcuts::Doing::Before, true);
+        if back || self.pressed(ctx, shortcuts::Doing::Next, true) {
+            self.turn(back);
+        }
+    }
+
+    /// Goes to the next chat, or to the one before.
+    pub(super) fn turn(&mut self, back: bool) {
+        let count = self.tabs.len();
+        if count > 1 {
             self.active = (self.active + if back { count - 1 } else { 1 }) % count;
             self.connect();
         }

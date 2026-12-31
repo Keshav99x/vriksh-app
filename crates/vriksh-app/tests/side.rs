@@ -27,7 +27,10 @@ fn open(folder: &Path) -> Window {
             let programs = Programs { claude, data: Some(data.clone()), ..Programs::default() };
             app.get_or_insert_with(|| {
                 let chats = data.join("chats.db");
-                Store::open(&chats).unwrap().add_first_five().unwrap();
+                let store = Store::open(&chats).unwrap();
+                store.add_first_five().unwrap();
+                // The PC-specific first-use notice would change the message numbers in this fixture.
+                store.set_setting("left-out-Claude", "told").unwrap();
                 VrikshApp::new(ui.ctx(), &chats, programs, Default::default()).unwrap()
             })
             .draw(ui);

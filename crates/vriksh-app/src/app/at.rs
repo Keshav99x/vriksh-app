@@ -9,16 +9,21 @@ fn fitting(tab: &Tab, all: &[Account]) -> Option<(usize, Vec<Account>)> {
     (!fit.is_empty()).then_some((at, fit))
 }
 
-/// The agents to choose from, above the message box. Tab or Enter takes the first one.
-pub(super) fn choices(ui: &mut Ui, tab: &mut Tab, all: &[Account]) {
+/// Whether there are agents that fit.
+pub(super) fn some(tab: &Tab, all: &[Account]) -> bool {
+    tab.side.is_none() && !tab.only_talks && !tab.chat.project.is_empty() && fitting(tab, all).is_some()
+}
+
+/// The agents to choose from, above the message box. Tab or Enter takes the first one. Returns whether there are some.
+pub(super) fn choices(ui: &mut Ui, tab: &mut Tab, all: &[Account]) -> bool {
     if tab.side.is_some() || tab.only_talks || tab.chat.project.is_empty() {
-        return;
+        return false;
     }
     let id = composer::draft_id(tab.chat.id);
     if !ui.memory(|m| m.has_focus(id)) {
-        return;
+        return false;
     }
-    let Some((at, fit)) = fitting(tab, all) else { return };
+    let Some((at, fit)) = fitting(tab, all) else { return false };
     let mut chosen = None;
     look::pane(ui, look::card(), Margin::symmetric(14, 8), false, |ui| {
         ui.set_width(ui.available_width());
@@ -39,10 +44,7 @@ pub(super) fn choices(ui: &mut Ui, tab: &mut Tab, all: &[Account]) {
     }
     if let Some(name) = chosen {
         tab.draft.replace_range(at.., &format!("@{name} "));
-        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        let end = egui::text::CCursor::new(tab.draft.chars().count());
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-        state.store(ui.ctx(), id);
-        ui.memory_mut(|m| m.request_focus(id));
+        composer::cursor_to_end(ui.ctx(), tab);
     }
+    true
 }

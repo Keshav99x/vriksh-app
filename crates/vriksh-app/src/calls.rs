@@ -4,7 +4,7 @@
 //! with checks on, shows its own questions in the same chat, and cannot call anyone itself.
 
 use crate::programs::Programs;
-use crate::tab::{asks_first, covered, first_mode, Agent, Asking, Tab, Tell};
+use crate::tab::{asks_first, first_mode, Agent, Asking, Tab, Tell};
 use std::path::Path;
 use vriksh_core::accounts::Account;
 use vriksh_core::agent::*;
@@ -185,7 +185,7 @@ impl Tab {
     fn start_helper(&mut self, programs: &Programs, tell: &Tell, account: &str, settings: &Settings) -> Result<(Session<Agent>, u64), String> {
         // It may search the project, but not call anyone.
         let link = self.link(false).unwrap_or_default();
-        let agent = self.agent(programs, account, settings, None, &[BRIEF, "\n\n", manners::short(programs.short_style), manners::small(programs.short_style)].concat(), link)?;
+        let agent = self.agent(programs, account, settings, None, &[BRIEF, "\n\n", manners::short(programs.short_style), manners::small(programs.short_style)].concat(), link, false)?;
         self.calls += 1;
         // Far from the numbers of the chat's own agent.
         let (tell, chat, run) = (tell.clone(), self.chat.id, u64::MAX / 2 + self.calls);
@@ -311,7 +311,7 @@ impl Tab {
             Event::Tool { item, title, detail, status } => {
                 let (title, detail) = crate::find::readable(title, detail);
                 let failed = if status == ToolStatus::Failed { " (did not finish)" } else { "" };
-                let step = format!("{title}: {}{failed}", first_line(covered(&format!("{title}\n{detail}")).split_once('\n').map_or("", |parts| parts.1), 120));
+                let step = format!("{title}: {}{failed}", first_line(vriksh_core::secrets::covered(&format!("{title}\n{detail}")).split_once('\n').map_or("", |parts| parts.1), 120));
                 match helper.steps.iter_mut().find(|s| s.0 == item) {
                     Some(old) => old.1 = step,
                     None => helper.steps.push((item, step)),
@@ -356,10 +356,15 @@ impl Tab {
                 };
                 self.end_call(store, Err(error));
             }
-            Event::Tokens(used) => self.count(store, used),
+            Event::Tokens(used) => {
+                // It counts for the chat, and for the account that the helper uses.
+                let saved = store.add_used(&helper.account, helper.kind, helper.settings.model.as_deref().unwrap_or_default(), used);
+                self.count(store, used);
+                self.keep(saved);
+            }
             Event::Exited { stderr, .. } => self.end_call(store, Err(format!("{name} ended early. {stderr}"))),
             // The step of the helper has its own row, and only its answer goes on.
-            Event::Size(_) | Event::Output { .. } | Event::Plan(_) | Event::Taken { .. } | Event::NotTaken { .. } => {}
+            Event::Size(_) | Event::Output { .. } | Event::Saying { .. } | Event::Within { .. } | Event::Plan(_) | Event::Taken { .. } | Event::NotTaken { .. } => {}
             Event::Conversation { .. }
             | Event::Skills(_)
             | Event::Account { .. }

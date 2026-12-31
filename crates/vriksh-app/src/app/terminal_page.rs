@@ -22,6 +22,8 @@ struct Place {
     /// Turns of the wheel that were less than a line.
     turned: f32,
     focus: bool,
+    actions: Vec<(&'static str, &'static str)>,
+    checked: Option<std::time::Instant>,
 }
 
 /// The terminals of each folder.
@@ -161,7 +163,55 @@ fn paint(ui: &Ui, rect: Rect, terminal: &Terminal, font: &FontId, cell: egui::Ve
     }
 }
 
+fn project_actions(folder: &Path) -> Vec<(&'static str, &'static str)> {
+    use std::io::Read;
+    let mut actions = Vec::new();
+    if folder.join("Cargo.toml").is_file() {
+        actions.extend([("Start", "cargo run"), ("Test", "cargo test"), ("Build", "cargo build")]);
+    } else if let Ok(file) = std::fs::File::open(folder.join("package.json")) {
+        let mut bytes = Vec::new();
+        if file.take(256 * 1024).read_to_end(&mut bytes).is_ok() {
+            if let Ok(package) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                for (script, label, command) in [
+                    ("start", "Start", "npm.cmd run start"), ("dev", "Start", "npm.cmd run dev"),
+                    ("test", "Test", "npm.cmd run test"), ("build", "Build", "npm.cmd run build"),
+                ] {
+                    if package["scripts"][script].is_string() && !actions.iter().any(|(name, _)| *name == label) {
+                        actions.push((label, command));
+                    }
+                }
+            }
+        }
+    }
+    actions
+}
+
 impl Place {
+    fn quick_actions(&mut self, ui: &mut Ui, folder: &Path, size: Size) {
+        if self.checked.is_none_or(|at| at.elapsed().as_secs() >= 3) {
+            self.checked = Some(std::time::Instant::now());
+            self.actions = project_actions(folder);
+        }
+        if self.actions.is_empty() { return; }
+        let mut run = None;
+        ui.horizontal_wrapped(|ui| {
+            for &(label, command) in &self.actions {
+                if hint(ui.add_enabled(self.all.len() < MOST, Button::new(label)), command).clicked() { run = Some(command); }
+            }
+        });
+        if let Some(command) = run {
+            let number = (1..).find(|n| self.all.iter().all(|t| t.number != *n)).unwrap_or(1);
+            let ctx = ui.ctx().clone();
+            match Terminal::project_action(folder, command, size, number, move || ctx.request_repaint()) {
+                Ok(terminal) => {
+                    self.all.push(terminal);
+                    (self.shown, self.problem, self.focus) = (self.all.len() - 1, None, true);
+                }
+                Err(error) => self.problem = Some(format!("Could not start {command}. {error}")),
+            }
+        }
+    }
+
     fn open(&mut self, folder: &Path, size: Size, ctx: &egui::Context) {
         let number = (1..).find(|n| self.all.iter().all(|t| t.number != *n)).unwrap_or(1);
         let ctx = ctx.clone();
@@ -265,7 +315,9 @@ impl VrikshApp {
         let cell = ui.ctx().fonts_mut(|f| vec2(f.glyph_width(&font, 'M'), f.row_height(&font).ceil()));
         let fits = |rect: Rect| Size { columns: ((rect.width() / cell.x) as usize).max(NARROWEST), lines: ((rect.height() / cell.y) as usize).max(4) };
         let place = self.terminals.0.entry(folder.clone()).or_insert_with(|| Place { focus: true, ..Place::default() });
-        let given = place.head(ui, &folder, fits(area.with_min_y(area.top() + HEIGHT + 6.)));
+        let size = fits(area.with_min_y(area.top() + HEIGHT + 6.));
+        place.quick_actions(ui, &folder, size);
+        let given = place.head(ui, &folder, size);
         if let Some(problem) = &place.problem {
             ui.add(Label::new(RichText::new(problem).color(amber())).wrap());
         }
@@ -303,6 +355,7 @@ impl VrikshApp {
             r.request_focus();
         }
         if r.has_focus() {
+            ui.data_mut(|d| d.insert_temp(searching::own_keys(), r.id));
             // Tab, the arrows and Escape belong to the shell and not to the window.
             ui.memory_mut(|m| m.set_focus_lock_filter(r.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
             if let Some(text) = typed(ui, terminal, size.lines as i32 - 1) {

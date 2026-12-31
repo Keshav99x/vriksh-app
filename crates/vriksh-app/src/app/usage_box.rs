@@ -15,7 +15,7 @@ const WIDE: f32 = 320.;
 /// A box that opens asks again if the numbers are older than this, in seconds.
 const OLD: i64 = 60;
 
-pub(super) fn ring(ui: &mut Ui, tab: &Tab, limits: Option<&Limits>) {
+pub(super) fn ring(ui: &mut Ui, tab: &Tab, limits: Option<&Limits>, acts: &mut Vec<Act>) {
     let now = now_seconds();
     let fullest = limits.and_then(|l| l.current(now).map(|u| u.used_percent).reduce(f64::max));
     let (rect, _) = ui.allocate_exact_size(vec2(HEIGHT, HEIGHT), Sense::hover());
@@ -29,7 +29,7 @@ pub(super) fn ring(ui: &mut Ui, tab: &Tab, limits: Option<&Limits>) {
     let used = ui.ctx().animate_value_with_time(r.id.with("used"), fullest.unwrap_or(0.) as f32, time);
     circle(ui.painter(), rect.center(), used);
     if r.clicked() && limits.is_none_or(|l| now - l.at > OLD) {
-        tab.read_limits();
+        if tab.rests { acts.push(Act::Wake) } else { tab.read_limits() }
     }
     popup(&r, RectAlign::TOP_END, WIDE, true, |ui| {
         ui.set_max_width(WIDE);
@@ -105,16 +105,7 @@ fn inside(ui: &mut Ui, tab: &Tab, limits: Option<&Limits>, now: i64) {
         words(ui, no_limits(tab));
     }
     for limit in &current {
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.), Layout::left_to_right(Align::Center), |ui| {
-            ui.add(Label::new(RichText::new(&limit.label).size(13.5)).selectable(false));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(format!("{:.0}%", limit.used_percent)).size(13.5)).selectable(false));
-                if let Some(at) = limit.resets_at {
-                    ui.add(Label::new(RichText::new(resets(at, now)).size(12.).color(dim())).selectable(false));
-                }
-            });
-        });
-        line(ui, limit.used_percent as f32 / 100.);
+        self::limit(ui, limit, now);
         ui.add_space(8.);
     }
     if let Some(at) = limits.map(|l| l.at).filter(|at| !current.is_empty() && now - at > 10 * OLD) {
@@ -122,6 +113,20 @@ fn inside(ui: &mut Ui, tab: &Tab, limits: Option<&Limits>, now: i64) {
     }
     ui.separator();
     words(ui, tokens(tab.tokens.as_ref(), tab.answered(), &tab.agent_name()));
+}
+
+/// The name of a limit, how much of it is used, when it begins anew, and a bar.
+pub(super) fn limit(ui: &mut Ui, limit: &Usage, now: i64) {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 20.), Layout::left_to_right(Align::Center), |ui| {
+        ui.add(Label::new(RichText::new(&limit.label).size(13.5)).selectable(false));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(Label::new(RichText::new(format!("{:.0}%", limit.used_percent)).size(13.5)).selectable(false));
+            if let Some(at) = limit.resets_at {
+                ui.add(Label::new(RichText::new(resets(at, now)).size(12.).color(dim())).selectable(false));
+            }
+        });
+    });
+    line(ui, limit.used_percent as f32 / 100.);
 }
 
 fn line(ui: &mut Ui, part: f32) {
@@ -147,12 +152,17 @@ fn no_limits(tab: &Tab) -> String {
 }
 
 fn resets(at: i64, now: i64) -> String {
+    format!("Resets {}", moment(at, now))
+}
+
+/// "at 3:00 PM", or with the day if that is not soon.
+pub(super) fn moment(at: i64, now: i64) -> String {
     use time::macros::format_description as form;
     let time = message::local(at, form!("[hour repr:12 padding:none]:[minute] [period]"));
     if at - now < 24 * 3600 {
-        format!("Resets at {time}")
+        format!("at {time}")
     } else {
-        format!("Resets {}, {time}", message::local(at, form!("[month repr:short] [day padding:none]")))
+        format!("{}, {time}", message::local(at, form!("[month repr:short] [day padding:none]")))
     }
 }
 

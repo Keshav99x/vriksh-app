@@ -47,10 +47,12 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
 ## What it does
 
 - Find past chats on the left, and open chats as tabs in the title bar. The agent gives each chat a short name with its first answer. Ctrl+Tab goes to the next tab and Ctrl+Shift+Tab to the one before.
+- Press **Ctrl+K** to find a chat, a project, a setting, a skill or something to do. **Settings > Keyboard** lists all shortcuts, and each can be changed there.
 - If you prefer the open chats in a column at the right, choose it under Settings, Look. Drag the edge of a sidebar to resize it, or use its title bar toggle to hide it. Right-click a chat to pin it.
 - **New chat** and **New tab** start a standalone chat. To start a chat in a project, point at the project and click its new chat button.
 - Make projects with the plus beside **Projects**. Give each one a name and choose the primary folder where agents work. Each chat has its own agent, model, effort and approval mode.
 - Press **Shift+Enter** for a new line and **Enter** to send. The send button turns into Stop while an agent works.
+- In an empty message box the up arrow brings back earlier messages. **Ctrl+S** puts a message aside and takes it back. Type **@** to name a file or an earlier chat. A very long paste becomes a file.
 - Write on while an agent works. **Enter** puts the message in line until the agent is done, and **Ctrl+Enter** or **Send now** gives it to Claude Code or Codex at
   once. After a stop or a limit the messages wait for you. What you typed and did not send is still there after a restart.
 - Close the window while an agent works and choose **Keep working**. Vriksh goes on as an icon beside the clock and tells you when a chat is done or has a question.
@@ -58,19 +60,26 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
 - Choose how agents work in **Settings > Agents**: in their own way, or with short answers and the smallest change that does the job.
 - The model and effort lists show real names. A new chat takes the ones you last chose for that agent.
 - The ring beside the model shows how much of the limits is used. Click it for each limit, when it starts again, and the tokens of this chat.
+  **Settings > Usage** shows the limits and tokens of all accounts together.
 - **Settings** at the bottom left opens a page with everything you can set, sorted into sections: look, agents, memory, tools, dictation, browser and about. **Esc** leads back to the chats.
 - Each account is kept apart, and shows who is signed in. The app never switches between accounts by itself.
 - What an agent may do without asking is shown below the message box. Claude Code, OpenCode and Grok Build begin by asking before they change a file.
   Codex begins with **Edit freely**: it changes files in the project without asking, and asks before it goes outside it or online. With **Ask first** it asks before that too.
+- Type **/** at the start of a message to call a skill, the same way with every agent. A list opens, it gets shorter while you type, and **Tab** completes the name.
+- Did a message work well? Press **Save as skill** (the bookmark) below the reply. The agent makes a skill out of your message, and you check it before it is saved. Next time, **/** and its name are enough.
 - Use **+** for files or slash commands. Pictures are saved in `pasted-images` in the chat's working folder. Other files are added to the draft by path.
 - Add Word, Excel, PowerPoint, LibreOffice, RTF, PDF, notebook and e-book files, also those of Office from before 2007, and photos of an iPhone, scans (TIFF) and drawings (SVG). Vriksh gives the agent their text, or a picture that it can open.
 - Formulas and Mermaid diagrams in replies are drawn. A picture from the internet loads only when you click it.
 - **Settings > Look** has a light and a dark window, the size of everything (also **Ctrl** and **+** or **-**), and other letters.
+  It also has colours, one of them with strong contrast, and a switch for less animations.
+- The speaker below a reply reads it aloud with a voice of Windows, on your PC.
 - Right-click a chat and choose **Save as a file** for a page that opens in any browser, or for Markdown.
-- The microphone transcribes locally with Whisper, and shows the first words while you speak. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats while you speak discards the recording. What is already being written down still goes to its own chat.
+- The microphone transcribes locally with Whisper, and shows the first words while you speak. You can also hold **Ctrl+D** while you speak. Press the checkmark to put the text into the draft, or × or **Esc** to discard it. Switching chats while you speak discards the recording. What is already being written down still goes to its own chat.
 - Press the middle mouse button in a chat and move the pointer up or down to scroll. The farther, the faster.
 - Point at a chat on the left for its full name and the day it was last used.
 - Stop ends the agent and everything it started. The next message carries on the same chat.
+- At a limit you can let the chat go on by itself when the limit starts anew. The PC has to be awake and Vriksh open.
+- A dot shows a chat whose agent was done while you were somewhere else. Right-click a chat to put it away when you are done with it. The search still finds it.
 - Switch agents below the message box, including at a limit. The chat keeps its history. The next message shares recent context with the agent you chose.
 - Open the **side chat** with the bubble in the title bar, and ask about the main chat while its agent works: what it does, how far it is, or what a
   word means. Select a part of an answer and press **Ask about this**. The side chat only reads, and never disturbs the main one.
@@ -83,6 +92,9 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
 - Below each reply you see which files the agent changed. Click for the list and for the lines that came and went, and press **Undo** for one file or for all
   of them. **Put back** takes an undo back. The notes in `project.md` about these files go and come with them. It works for 30 days, without Git, and not for files above 10 MB, files that hold keys or what Git ignores.
   **Settings > Files** turns it off.
+- Open the section with the steps to see what a command says while it runs, whether it worked, and what each helper of the agent does.
+- Point at a message of yours and press **Go back to here** to go on from there, with the files as they were then or as they are now. What came later is kept in a chat of its own.
+- Press **Branch from here** below a reply for a new chat that knows all up to there. Any agent can go on with it.
 - In a long task the agent keeps a to-do list, and you see in the chat what is done and what is left. Without a list you see its last steps.
 - Agents can ask each other for help. You are asked each time, or you set a chat to automatic. Write **@** and pick an agent to call it yourself.
 - Like or dislike a reply, and the agent learns it with your next message. How a liked result was made is saved as a recipe.
@@ -94,7 +106,7 @@ in the old folder; get them again in **Settings > Extras**. Then you can delete 
   When a file is downloaded, Vriksh asks where it goes. It is made to ask before something is bought, sent or deleted. It knows such buttons by their words and can miss one, so keep an eye on it when it matters. The browser is the Edge or
   Chrome of this PC with a profile of its own. Vriksh asks before it gets Playwright, and Node.js if you have none.
 - Private notes such as `project.md` and `context.md` stay out of the Git repository of a project by themselves.
-- Add MCP servers and skills once for all agents in **Settings > Tools**, and switch them on for a chat or a project. Vriksh shows the whole
+- Add MCP servers and skills once for all agents in **Settings > Tools**, and switch them on for a chat or a project. A skill can also be on everywhere. Vriksh shows the whole
   command before a server runs for the first time, asks before each use, and keeps keys in the Credential Manager of Windows. Servers that you set up in one agent before can be taken over for all. **Add Blender** has the steps for Blender.
 - **Find a server** looks in the official list of MCP servers, and **Find skills** loads the skills of Anthropic, OpenAI or another place at GitHub, also those inside a plugin. You see what each one
   holds and does before you add it. At servers that want it you sign in with your own browser.

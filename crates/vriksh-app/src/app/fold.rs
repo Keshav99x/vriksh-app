@@ -37,7 +37,7 @@ fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Steps that follow each other, in one section. `at` is the place of the first one.
-pub(super) fn section(ui: &mut Ui, run: &[Shown], at: usize, working: bool, acts: &mut Vec<Act>) {
+pub(super) fn section(ui: &mut Ui, run: &[Shown], at: usize, working: bool, acts: &mut Vec<Act>, sought: &mut Option<(usize, egui::Rect)>) {
     let running = run.iter().rev().find(|m| m.status == Some(ToolStatus::Running));
     let now = running.or(run.last().filter(|_| working));
     let (said, failed) = steps::summary(run);
@@ -62,7 +62,10 @@ pub(super) fn section(ui: &mut Ui, run: &[Shown], at: usize, working: bool, acts
             return;
         }
         for (n, shown) in run.iter().enumerate().filter(|(_, m)| m.is_step()) {
-            ui.push_id(n, |ui| step(ui, shown, at + n, acts));
+            let place = ui.push_id(n, |ui| step(ui, shown, at + n, acts)).response.rect;
+            if let Some((_, rect)) = sought.as_mut().filter(|(which, _)| *which == n) {
+                *rect = place;
+            }
         }
         ui.add_space(4.0);
     });
@@ -91,6 +94,68 @@ fn step(ui: &mut Ui, shown: &Shown, at: usize, acts: &mut Vec<Act>) {
             ui.add(Label::new(RichText::new(detail).monospace()).wrap());
         });
     }
+    inside(ui, shown);
+}
+
+/// What a command says, and what a helper does. While it goes on, the last of it is there without a click.
+fn inside(ui: &mut Ui, shown: &Shown) {
+    const LAST: usize = 5;
+    let running = shown.status == Some(ToolStatus::Running);
+    let (said, did) = (&shown.inside.said, &shown.inside.did);
+    if !shown.open && !running || said.text().is_empty() && did.is_empty() {
+        return;
+    }
+    let margin = Margin { left: (WORDS * 2.0 + 4.0) as i8, right: 8, top: 0, bottom: 8 };
+    Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if !said.text().is_empty() {
+            let (words, colour) = match shown.status {
+                Some(ToolStatus::Running) => ("Its last lines", dim()),
+                Some(ToolStatus::Failed) => ("It failed. The end of what it said", amber()),
+                _ => ("It worked. The end of what it said", dim()),
+            };
+            if shown.open {
+                ui.label(RichText::new(words).small().color(colour));
+            }
+            let text = if shown.open { said.text() } else { said.last(LAST) };
+            Frame::new().fill(look::sunken(70)).corner_radius(look::CORNER).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(RichText::new(text).monospace().color(dim())).wrap());
+            });
+        }
+        if !shown.open {
+            if let Some(did) = shown.inside.last() {
+                helper_did(ui, did, true);
+            }
+            return;
+        }
+        if shown.inside.left_out > 0 {
+            ui.label(RichText::new(format!("{} earlier steps are not kept", shown.inside.left_out)).small().color(dim()));
+        }
+        for did in did {
+            helper_did(ui, did, false);
+        }
+    });
+}
+
+/// One thing that a helper did, or what it said.
+fn helper_did(ui: &mut Ui, did: &crate::tab::inside::Did, short: bool) {
+    let about = steps::about(&did.title, &did.about);
+    if did.title.is_empty() {
+        let words = if short { first_line(&did.about, 160) } else { did.about.clone() };
+        ui.add(Label::new(words).wrap());
+        return;
+    }
+    let mark = if did.running { ("running", ink()) } else if did.failed { ("failed", amber()) } else { ("", dim()) };
+    // The words of a command say enough.
+    let title = if did.title == "Run a command" && !about.is_empty() { "" } else { &did.title };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (words, colour) in [mark, (title, dim())].into_iter().filter(|(words, _)| !words.is_empty()) {
+            ui.label(RichText::new(words).color(colour));
+        }
+        controls::cut(ui, RichText::new(about).color(dim()));
+    });
 }
 
 /// What the next agent gets of the chat: closed one line with its size, and open the whole text, which can be changed.

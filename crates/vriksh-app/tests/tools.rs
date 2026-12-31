@@ -197,7 +197,11 @@ fn a_server_is_added_agreed_to_and_used() {
             if entry.path().is_dir() {
                 folders.push(entry.path());
             } else {
-                let bytes = fs::read(entry.path()).unwrap();
+                // SQLite takes its own small files away when the thread that looks after the chats ends, a moment after the window.
+                let bytes = match fs::read(entry.path()) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    read => read.unwrap(),
+                };
                 assert!(!bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes()), "{}", entry.path().display());
             }
         }
@@ -329,6 +333,22 @@ fn a_skill_that_fits_the_message_is_named_and_waits_for_a_yes() {
     assert!(h.get_by_label("Send").rect().top() - h.get_by_label(words).rect().bottom() < 80., "it is one line above the message box");
     if let Ok(to) = std::env::var("SHOTS") {
         h.render().unwrap().save(format!("{to}fitting-skill.png")).unwrap();
+    }
+    // A dot in the middle of a word is no end. After a full stop or a new line it goes by itself, and stays away in this message.
+    for (draft, seen) in [
+        ("Write a short report about sales.rs", true),
+        ("Write a short report about sales.", false),
+        ("Write a short report about sales. The report is", false),
+        ("", false),
+        ("Write a short report", true),
+        ("Write a short report\n", false),
+        ("Write a short report\nand a short one", false),
+        ("", false),
+        ("Good morning. Write a short report", true),
+    ] {
+        app(&mut h).tabs[0].draft = draft.into();
+        h.run_steps(5);
+        assert_eq!(sees(&h, words), seen, "{draft:?}");
     }
     click(&mut h, "Not here");
     assert!(!sees(&h, words));

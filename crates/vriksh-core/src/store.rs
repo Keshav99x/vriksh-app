@@ -214,11 +214,13 @@ impl Store {
             CREATE TABLE IF NOT EXISTS waiting_memory (id INTEGER PRIMARY KEY, chat INTEGER NOT NULL, project TEXT NOT NULL, entry TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS memory_saves (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, changes TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS page_saves (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, saved TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS sent_memory (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, parts TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS failed_steps (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS added_messages (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS drafts (chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE, saved TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS waiting_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL REFERENCES chats (id) ON DELETE CASCADE, saved TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS step_outputs (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, text TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS helper_steps (message INTEGER PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE, steps TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS job_chats (chat INTEGER PRIMARY KEY REFERENCES chats (id) ON DELETE CASCADE, job INTEGER NOT NULL, place INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS about_me_lines (id INTEGER PRIMARY KEY, chat INTEGER NOT NULL, line TEXT NOT NULL UNIQUE, answered INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS waiting_notes (id INTEGER PRIMARY KEY, project TEXT NOT NULL, entry TEXT NOT NULL);
@@ -240,6 +242,8 @@ impl Store {
         crate::usage::prepare(&change)?;
         crate::own_chats::prepare(&change)?;
         crate::points::prepare(&change)?;
+        crate::forks::prepare(&change)?;
+        crate::look_up::prepare(&change)?;
         change.pragma_update(None, "user_version", VERSION)?;
         change.commit()?;
         let store = Self { db, accounts: Accounts::default() };
@@ -335,6 +339,12 @@ impl Store {
     /// Saves a new chat and returns its id. The `id` in `chat` is not used.
     pub fn add_chat(&self, chat: &Chat) -> Result<i64> {
         let write = self.db.unchecked_transaction()?;
+        let id = self.insert_chat(&write, chat)?;
+        write.commit()?;
+        Ok(id)
+    }
+
+    pub(crate) fn insert_chat(&self, write: &Connection, chat: &Chat) -> Result<i64> {
         // Standalone working folders and notes are keyed by this ID, even after deletion.
         let id = write.query_row(
             "INSERT INTO chats (id, title, project, agent, account, model, effort, mode, conversation, open)
@@ -347,7 +357,6 @@ impl Store {
             ], |row| row.get::<_, i64>(0),
         )?;
         write.execute("INSERT OR REPLACE INTO settings VALUES ('last chat id', ?1)", [id.to_string()])?;
-        write.commit()?;
         Ok(id)
     }
 
@@ -551,6 +560,18 @@ impl Store {
         Ok(rows.into_iter().filter_map(|(id, text)| Some((id, serde_json::from_str(&text).ok()?))).collect())
     }
 
+    /// Keep the redacted text from send time, since the files may change later.
+    pub fn set_sent_memory(&self, message: i64, parts: &[(String, String)]) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO sent_memory VALUES (?1, ?2)", params![message, json(parts)?]).map(drop)
+    }
+
+    pub fn sent_memory(&self, chat: i64, from: i64, to: i64) -> Result<HashMap<i64, Vec<(String, String)>>> {
+        let mut query = self.db.prepare("SELECT message, parts FROM sent_memory JOIN messages ON message = id WHERE chat = ?1 AND id BETWEEN ?2 AND ?3")?;
+        let rows = query.query_map(params![chat, from, to], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+        let rows: Vec<(i64, String)> = rows.collect::<Result<_>>()?;
+        Ok(rows.into_iter().filter_map(|(id, text)| Some((id, serde_json::from_str(&text).ok()?))).collect())
+    }
+
     /// A step of an agent that failed, so that it is still told after a restart.
     pub fn step_failed(&self, message: i64) -> Result<()> {
         self.db.execute("INSERT OR IGNORE INTO failed_steps VALUES (?1)", [message]).map(drop)
@@ -609,6 +630,19 @@ impl Store {
     /// The end of what a command said, for an agent that looks it up later. The caller has hidden what is secret.
     pub fn set_output(&self, message: i64, text: &str) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO step_outputs VALUES (?1, ?2)", params![message, text]).map(drop)
+    }
+
+    pub fn output(&self, message: i64) -> Result<Option<String>> {
+        self.db.query_row("SELECT text FROM step_outputs WHERE message = ?1", [message], |row| row.get(0)).optional()
+    }
+
+    /// What the helper did that a step started, in the words of the app.
+    pub fn set_helper_steps(&self, message: i64, steps: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO helper_steps VALUES (?1, ?2)", params![message, steps]).map(drop)
+    }
+
+    pub fn helper_steps(&self, message: i64) -> Result<Option<String>> {
+        self.db.query_row("SELECT steps FROM helper_steps WHERE message = ?1", [message], |row| row.get(0)).optional()
     }
 
     /// Asks the user about a line for `about-me.md`. After a no it is only asked `again` when they bring it up themselves.
@@ -684,7 +718,7 @@ impl Store {
         write.execute("DELETE FROM settings WHERE name = ?1", [format!("turn {id}")])?;
         write.execute("DELETE FROM settings WHERE name IN (SELECT 'turn ' || chat FROM side_chats WHERE main = ?1)", [id])?;
         write.execute(ITS_SIDE_CHATS, [id])?;
-        write.execute("DELETE FROM settings WHERE name = ?1", [format!("told {id}")])?;
+        write.execute("DELETE FROM settings WHERE name IN (?1, ?2)", [format!("told {id}"), format!("go on {id}")])?;
         write.execute("DELETE FROM chats WHERE id = ?1", [id])?;
         write.commit()
     }
@@ -732,6 +766,17 @@ impl Store {
     }
 
     /// Up to `limit` messages before `before` (or the newest), oldest first.
+    /// The messages from this one on, with a few before it, up to `end`.
+    pub fn messages_since(&self, chat: i64, message: i64, more: usize, end: i64) -> Result<Vec<Message>> {
+        let begin: i64 = self.db.query_row(
+            "SELECT coalesce(min(id), ?2) FROM (SELECT id FROM messages WHERE chat = ?1 AND id <= ?2 ORDER BY id DESC LIMIT ?3)",
+            params![chat, message, i64::try_from(more).unwrap_or_default() + 1],
+            |row| row.get(0),
+        )?;
+        let count: i64 = self.db.query_row("SELECT count(*) FROM messages WHERE chat = ?1 AND id >= ?2 AND id < ?3", params![chat, begin, end], |row| row.get(0))?;
+        self.messages(chat, Some(end), usize::try_from(count).unwrap_or_default())
+    }
+
     pub fn messages(&self, chat: i64, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
         let mut query = self.db.prepare(
             "SELECT id, role, text, images, at, liked, coalesce(told, 0) FROM messages LEFT JOIN likes ON message = id

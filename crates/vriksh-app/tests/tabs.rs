@@ -190,6 +190,20 @@ fn names_the_chat(name: &str) {
     send(&mut h, "say <chat-name>Another</chat-name> Second.");
     let tab = &app(&mut h).tabs[0];
     assert_eq!((tab.chat.title.as_str(), tab.messages.last().unwrap().text.as_str()), ("Export button", "Second."), "only the first one counts");
+    // A light model may repeat it in the wrong form.
+    send(&mut h, "say <export-button>\n\nThird.");
+    assert_eq!(app(&mut h).tabs[0].messages.last().unwrap().text, "Third.");
+    send(&mut h, "say <other-button>\n\nFourth.");
+    assert!(app(&mut h).tabs[0].messages.last().unwrap().text.contains("other-button"), "that is no name of this chat");
+    // It says nothing else, and does something then. So it is a name all the same.
+    let a = app(&mut h);
+    a.tabs[0].busy = true;
+    for (item, text) in [("a", "<other-button>"), ("b", "started")] {
+        a.tabs[0].apply(&a.store, Event::Message { item: item.into(), text: text.into() });
+    }
+    a.tabs[0].apply(&a.store, Event::TurnEnded { outcome: Outcome::Finished, message: String::new() });
+    let last: Vec<&str> = a.tabs[0].messages.iter().rev().take(2).map(|m| m.text.as_str()).collect();
+    assert_eq!(last, ["started", ""]);
 }
 
 #[test]

@@ -143,7 +143,7 @@ fn approvals(ui: &mut Ui, at: Rect, t: &Tab, acts: &mut Vec<Act>) {
     });
 }
 /// The plus, which is a cross while something is recorded: `turned` goes from 0 to 1. Returns whether that was discarded.
-fn attach(ui: &mut Ui, at: Rect, t: &mut Tab, acts: &mut Vec<Act>, voice: &voice::Voice, turned: f32) -> bool {
+fn attach(ui: &mut Ui, at: Rect, t: &mut Tab, acts: &mut Vec<Act>, voice: &voice::Voice, turned: f32, choices: &[slash::Choice]) -> bool {
     let records = voice.records(t.chat.id);
     let label = if records { "Discard recording" } else { "Add" };
     let sense = if voice.just_ended() { Sense::hover() } else { Sense::click() };
@@ -164,24 +164,37 @@ fn attach(ui: &mut Ui, at: Rect, t: &mut Tab, acts: &mut Vec<Act>, voice: &voice
             acts.push(Act::Attach);
             ui.close()
         }
+        if Row::new("Add a folder").show(ui).clicked() {
+            acts.push(Act::AttachFolder);
+            ui.close()
+        }
         if t.side.is_some() {
             return;
+        }
+        if Row::new("Capture a window").show(ui).clicked() {
+            acts.push(Act::CaptureWindow);
+            ui.close()
+        }
+        let writes = !t.draft.trim().is_empty() || !t.images.is_empty();
+        if writes && Row::new("Put this message aside").show(ui).clicked() {
+            acts.push(Act::PutAside);
+            ui.close()
         }
         if !t.in_job && Row::new(jobs::NAME).show(ui).clicked() {
             acts.push(Act::Together);
             ui.close()
         }
         submenu(ui, Row::new("Slash commands"), "", |ui| {
-            let sign = if t.chat.agent == AgentKind::Codex { '$' } else { '/' };
-            if t.skills.is_empty() && Row::new("Type a command").show(ui).clicked() {
-                t.draft.insert(0, sign);
+            if choices.is_empty() && Row::new("Type a command").show(ui).clicked() {
+                t.draft.insert(0, '/');
                 ui.close();
             }
-            for skill in &t.skills {
-                let r = Row::new(&skill.name).show(ui);
-                let r = if skill.description.is_empty() { r } else { hint(r, &skill.description) };
+            for skill in choices {
+                let row = Row::new(&skill.name);
+                let r = if skill.off { row.note("Off here") } else { row }.show(ui);
+                let r = if skill.about.is_empty() { r } else { hint(r, &skill.about) };
                 if r.clicked() {
-                    t.draft = format!("{sign}{} {}", skill.name, t.draft);
+                    t.draft = format!("/{} {}", skill.name, t.draft);
                     ui.close()
                 }
             }
@@ -231,6 +244,16 @@ pub(super) fn draft_id(chat: i64) -> egui::Id {
     egui::Id::unique(("draft", chat))
 }
 
+/// Puts the cursor behind the last letter of the message, and the keyboard into the box.
+pub(super) fn cursor_to_end(ctx: &egui::Context, tab: &Tab) {
+    let id = draft_id(tab.chat.id);
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let end = egui::text::CCursor::new(tab.draft.chars().count());
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+    state.store(ctx, id);
+    ctx.memory_mut(|m| m.request_focus(id));
+}
+
 /// Whether Enter was pressed to send. Shift+Enter is left for the text field, which starts a new line.
 pub(super) fn enter(ui: &Ui, id: egui::Id) -> bool {
     pressed_enter(ui, id, Modifiers::NONE)
@@ -257,7 +280,8 @@ fn pressed_enter(ui: &Ui, id: egui::Id, with: Modifiers) -> bool {
 
 /// The icons, and the text between them. With one line all have one middle. With more, the icons stay at the last one.
 /// While something is recorded, its sound takes the place of the text.
-fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice) {
+fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice, offer: slash::Offer) {
+    let slash::Offer { choices, rest, open } = offer;
     const GAP: f32 = 4.;
     let id = draft_id(t.chat.id);
     let beside = t.side.is_some();
@@ -266,6 +290,9 @@ fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice)
     let moved = moved * moved * (3. - 2. * moved);
     let at_once = !records && t.busy && pressed_enter(ui, id, Modifiers::COMMAND);
     let enter = !records && enter(ui, id);
+    if !records && !open {
+        writing::recall(ui, t);
+    }
     let has_words = |t: &Tab| !t.draft.trim().is_empty() || !t.images.is_empty() || t.quote.is_some();
     let waits = t.busy && has_words(t);
     let around = HEIGHT + 6.;
@@ -282,7 +309,7 @@ fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice)
     // The ring around the last one needs a little more room.
     let from_right = |n: f32| place(all.right() - HEIGHT - n * (HEIGHT + GAP) - if n > 0. { 4. } else { 0. });
 
-    if attach(ui, place(all.left()), t, acts, voice, moved) {
+    if attach(ui, place(all.left()), t, acts, voice, moved, choices) {
         voice.cancel();
     }
     let text = Rect::from_min_size(pos2(all.left() + around, all.top() + pad), vec2(width, words));
@@ -310,9 +337,16 @@ fn line(ui: &mut Ui, t: &mut Tab, acts: &mut Vec<Act>, voice: &mut voice::Voice)
                     .desired_rows(1)
                     .desired_width(width)
                     .frame(Frame::new())
+                    // Tab picks from the list then, and does not go to the next control.
+                    .lock_focus(open)
                     .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
             );
         });
+        let end = text.left() + written.size().x;
+        if !rest.is_empty() && moved == 0. && written.rows.len() == 1 && end < text.right() {
+            let rest = ui.painter().layout_no_wrap(rest.to_owned(), egui::TextStyle::Body.resolve(ui.style()), dim());
+            ui.painter().with_clip_rect(text).galley(pos2(end, text.top()), rest, dim());
+        }
     }
 
     let ready = !t.draft.trim().is_empty() || !t.images.is_empty() || (beside && t.quote.is_some());
@@ -409,6 +443,8 @@ fn waiting(ui: &mut Ui, t: &Tab, acts: &mut Vec<Act>) {
     });
 }
 
+/// Returns the place of the box itself.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compose(
     ui: &mut Ui,
     t: &mut Tab,
@@ -416,11 +452,12 @@ pub(super) fn compose(
     limits: &HashMap<String, Limits>,
     accounts: &HashMap<String, String>,
     voice: &mut voice::Voice,
-) {
+    offer: slash::Offer,
+) -> Rect {
     const INSIDE: i8 = 8;
     waiting(ui, t, acts);
     ui.spacing_mut().item_spacing.x = 4.;
-    Frame::new()
+    let place = Frame::new()
         .fill(look::field())
         .stroke(Stroke::new(1., look::veil(36)))
         .corner_radius(look::CARD_CORNER)
@@ -446,7 +483,7 @@ pub(super) fn compose(
                 let names = t.reading.iter().map(|reading| reading.name.as_str()).collect::<Vec<_>>().join(", ");
                 ui.horizontal(|ui| {
                     ui.add_space(8.);
-                    ui.add(egui::Spinner::new().size(12.));
+                    ui.add(look::Spinner(12.));
                     ui.add(Label::new(RichText::new(format!("Reading {names}{}", if t.sends_then { ", then it is sent" } else { "" })).small().color(dim())).truncate());
                 });
             }
@@ -465,8 +502,10 @@ pub(super) fn compose(
                 }
                 ui.add_space(2.);
             }
-            line(ui, t, acts, voice);
-        });
+            line(ui, t, acts, voice, offer);
+        })
+        .response
+        .rect;
     // In one column with the icons at both ends of the box.
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.;
@@ -480,8 +519,9 @@ pub(super) fn compose(
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(f32::from(INSIDE) - 4.);
-            usage_box::ring(ui, t, limits.get(&t.chat.account));
+            usage_box::ring(ui, t, limits.get(&t.chat.account), acts);
             model_picker(ui, t, acts)
         });
     });
+    place
 }
