@@ -91,7 +91,7 @@ pub struct Terminal {
 }
 
 /// PowerShell 7 if the user has it, or the one of Windows.
-fn shell() -> PathBuf {
+pub(crate) fn shell() -> PathBuf {
     let at = |name: &str, rest: &str| std::env::var_os(name).map(|folder| PathBuf::from(folder).join(rest));
     at("ProgramFiles", "PowerShell\\7\\pwsh.exe").filter(|path| path.is_file()).or(at("SystemRoot", "System32\\WindowsPowerShell\\v1.0\\powershell.exe")).unwrap_or_else(|| "powershell.exe".into())
 }

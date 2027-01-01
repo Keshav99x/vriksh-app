@@ -144,6 +144,22 @@ fn an_agent_is_called_in_with_an_at() {
 }
 
 #[test]
+fn the_user_can_change_the_helpers_model_before_allowing() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path());
+    asked(&mut h, "call claude go");
+    let field = h.get_by_role_and_label(egui::Role::TextInput, "Helper model");
+    field.focus();
+    field.type_text("small");
+    h.run_steps(4);
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}helper-model.png")).unwrap();
+    }
+    click(&mut h, "Allow");
+    assert!(finished(&mut h).contains("did go with small"));
+}
+
+#[test]
 fn automatic_is_a_choice_for_one_chat_and_is_kept() {
     let folder = tempfile::tempdir().unwrap();
     let mut h = open(folder.path());

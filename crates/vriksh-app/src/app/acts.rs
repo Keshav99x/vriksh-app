@@ -6,6 +6,12 @@ use crate::tab::git_setting;
 impl VrikshApp {
     pub(super) fn act(&mut self, act: Act, ctx: &egui::Context) {
         let active = self.active;
+        if matches!(act, Act::Send | Act::SendEdit | Act::Waiting(_, Do::Send | Do::Now | Do::Next) | Act::Wait(_) | Act::Again | Act::GoOnNow | Act::GoOnLater(_) | Act::GoOn(_) | Act::Together | Act::Account(_) | Act::Model(_) | Act::Effort(_) | Act::Mode(_) | Act::Folder) {
+            if let Some(tab) = self.tabs.get_mut(active).filter(|tab| self.workflows.owns(tab.chat.id)) {
+                tab.problem = Some("This chat belongs to a job. Stop the job before changing settings or sending a separate message.".into());
+                return;
+            }
+        }
         self.mark_search();
         self.mark_tools();
         // These lead to a chat.
@@ -236,7 +242,12 @@ impl VrikshApp {
             Act::ShowSide(on) => self.show_side(on),
             Act::ShowPart(part) => self.show_part(part),
             Act::Side(act) => self.act_beside(*act, ctx),
+            Act::Stop if self.tabs.get(active).is_some_and(|tab| self.workflows.active(tab.chat.id)) => {
+                self.stop_workflow(self.tabs[active].chat.id, None);
+            }
             Act::AskBeside(question) => self.ask_beside(question),
+            Act::AddSideToDraft => self.add_side_to_draft(),
+            Act::OpenWorkflows => self.workflows.show = true,
             Act::NewSide => self.new_side(),
             Act::AskGoBack(at) => self.ask_go_back(at),
             Act::Branch(at) => self.branch(at),
@@ -313,6 +324,10 @@ impl VrikshApp {
                 }
             }
             Act::Answer(id, answer) => tab.answer(&self.store, &self.programs, &self.tell, &id, &answer),
+            Act::HelperAnswer(id, answer, model, effort) => {
+                tab.choose_helper(&id, &model, &effort);
+                tab.answer(&self.store, &self.programs, &self.tell, &id, &answer);
+            }
             Act::SignIn => tab.sign_in(&self.programs, &self.tell),
             Act::CancelSignIn => tab.cancel_sign_in(),
             Act::Hide("problem", _) => tab.problem = None,

@@ -492,8 +492,33 @@ pub(super) fn asking(ui: &mut Ui, asking: &mut Asking, fill: Color32, acts: &mut
                         }
                     });
                 }
-                ui.horizontal(|ui| {
-                    let mut answer = |answer| acts.push(Act::Answer(asking.id.clone(), answer));
+                if let Some(choice) = &mut asking.helper_choice {
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label("Helper model");
+                        ui.add(controls::field(&mut choice.model, "Use default").desired_width(150.).char_limit(150)).labelled_by(label.id);
+                        let picker = controls::picker(ui, "Known helper models", None, "Known models", !choice.known.is_empty());
+                        controls::popup(&picker, egui::RectAlign::BOTTOM_START, 300., true, |ui| {
+                            ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                                for (id, name) in &choice.known {
+                                    let label = format!("{name} · {id}");
+                                    if controls::Row::new(&label).fill().show(ui).clicked() {
+                                        choice.model.clone_from(id);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                        let label = ui.label("Effort");
+                        ui.add(controls::field(&mut choice.effort, "Optional").desired_width(85.).char_limit(40)).labelled_by(label.id);
+                    });
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let mut answer = |answer| {
+                        acts.push(match &asking.helper_choice {
+                            Some(choice) => Act::HelperAnswer(asking.id.clone(), answer, choice.model.clone(), choice.effort.clone()),
+                            None => Act::Answer(asking.id.clone(), answer),
+                        });
+                    };
                     if ui.add(look::primary("Allow")).clicked() {
                         answer(Answer::Allow);
                     }

@@ -228,6 +228,7 @@ pub struct Asking {
     pub covered: Option<(String, String)>,
     /// The user wants to see it all the same.
     pub uncovered: bool,
+    pub helper_choice: Option<crate::calls::Choice>,
 }
 
 impl Asking {
@@ -240,7 +241,7 @@ impl Asking {
             }
             Ask::Questions(_) => None,
         };
-        Self { id, ask, chosen: BTreeMap::new(), typed: BTreeMap::new(), covered, uncovered: false }
+        Self { id, ask, chosen: BTreeMap::new(), typed: BTreeMap::new(), covered, uncovered: false, helper_choice: None }
     }
 }
 
@@ -318,6 +319,8 @@ pub struct Tab {
     /// The user lets the chat go on by itself then.
     pub goes_on_at: Option<resets::GoesOn>,
     pub busy: bool,
+    pub(crate) automated: bool,
+    pub(crate) last_outcome: Option<Outcome>,
     pub last_failed: bool,
     pub thinking: bool,
     /// The agent's own to-do list for this turn, if it keeps one.
@@ -531,6 +534,8 @@ impl Tab {
             resets_at: None,
             goes_on_at: None,
             busy: false,
+            automated: false,
+            last_outcome: None,
             last_failed: false,
             thinking: false,
             plan: Vec::new(),
@@ -989,7 +994,7 @@ impl Tab {
         add(&undone);
         let mut news = News { likes: if likes.is_empty() { Vec::new() } else { self.new_likes() }, undone, anew: self.needs_rules(), ..News::default() };
         // Until an agent has answered, the chat has only the first words of the user as its name.
-        let naming = !command && self.side.is_none() && !self.messages.iter().any(|m| m.role == Role::Agent && !m.is_nothing());
+        let naming = !self.automated && !command && self.side.is_none() && !self.messages.iter().any(|m| m.role == Role::Agent && !m.is_nothing());
         if naming {
             add(naming::ASK);
         }
@@ -1153,7 +1158,7 @@ impl Tab {
 
     /// A turn of the agent begins with this message.
     fn begin(&mut self, store: &Store, text: String, images: Vec<PathBuf>) {
-        if self.messages.is_empty() {
+        if self.messages.is_empty() && !self.automated {
             // The user's own words say more than what they selected.
             let words = match side::quote_of(&text) {
                 (Some(quote), "") => quote,
@@ -1427,16 +1432,16 @@ impl Tab {
 
     pub fn event(&mut self, store: &Store, programs: &Programs, tell: &Tell, run: u64, event: Event) {
         if run == self.run {
-            if self.chat.conversation.is_some() && is_forgotten(&event) {
+            if !self.automated && self.chat.conversation.is_some() && is_forgotten(&event) {
                 return self.start_over(store, programs, tell);
             }
             let signed_in = matches!(event, Event::Account { signed_in: true, .. });
             self.apply(store, event);
             let again = std::mem::take(&mut self.again);
-            if again && self.may_try_again() {
+            if again && !self.automated && self.may_try_again() {
                 // The agent that ended had the message, but not begun with it.
                 self.try_again(store, programs, tell);
-            } else if again || signed_in && self.session_project != self.place() {
+            } else if (again || signed_in && self.session_project != self.place()) && !(self.automated && self.busy) {
                 self.connect(programs, tell);
             }
         } else {
@@ -1653,6 +1658,7 @@ impl Tab {
             return;
         }
         self.last_failed = outcome == Outcome::Failed;
+        self.last_outcome = Some(outcome);
         self.hold_after(outcome);
         // A list that is done makes room for the answer.
         self.plan_folded |= self.plan.iter().all(|point| point.status == Some(ToolStatus::Done));

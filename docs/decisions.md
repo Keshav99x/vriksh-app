@@ -819,6 +819,13 @@ Animations are one switch, off at first, so everything moves. A third choice tha
 
 A colour changes only the grounds and the strongest buttons. Warnings, errors and the colours of code stay. A test measures every colour, dark and light, over every desktop: 4.5 at least, and 7 for dim text with strong contrast.
 
+## Scheduled jobs
+
+- Each job gets a separate chat with its selected account, model, approval mode and project. Jobs due while Vriksh is closed are marked missed. A restart pauses interrupted work before it can repeat a step.
+- A job advances after a completed turn. It cannot send another turn after its turn limit, elapsed time limit or reported token limit. The job pauses before spending more if a configured token limit cannot be checked from the agent's reports.
+- A project job can run an optional check command approved when the user creates it. It runs in that project with the user's Windows permissions. Exit code zero completes the goal. Other codes can retry the last step within the limits. Agents cannot supply the command. The form warns that a check can execute code changed by the agent.
+- Helpers still ask for approval in jobs. The approval card lets the user change the helper's model and effort. The side chat can put a recent excerpt into the main draft.
+
 ## Code review and screenshots
 
 - The Git panel and chat share the same coloured diff. Side-by-side view pairs deleted and added lines. A line click adds a reference to the chat draft. The comparison between copies shows line numbers for each copy.

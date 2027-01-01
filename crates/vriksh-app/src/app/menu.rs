@@ -147,6 +147,7 @@ impl VrikshApp {
         let mut act = |icon, name: &str, also: &str, make: &dyn Fn() -> Act| add(name, also, &|| item(icon, name, "", To::Act(make())));
         act(Icon::Folder, "New project", "create folder", &|| Act::NewProject);
         act(Icon::Person, "Add an agent", "account sign in", &|| Act::Add(None));
+        act(Icon::Blocks, "Scheduled jobs", "schedule automation goal steps tasks", &|| Act::OpenWorkflows);
         let Some(tab) = self.tabs.get(self.active) else { return };
         let (id, own) = (tab.chat.id, !tab.chat.project.is_empty());
         act(Icon::Globe, "Open the browser", "web page", &|| Act::ShowBrowser(true));

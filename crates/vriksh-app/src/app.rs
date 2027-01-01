@@ -57,6 +57,7 @@ mod updates;
 mod usage_box;
 mod glide;
 pub mod jobs;
+mod workflows;
 mod at;
 mod save_skill;
 mod compact;
@@ -292,6 +293,7 @@ enum Act {
     ReadAloud(usize),
     DropImage(usize),
     Answer(String, Answer),
+    HelperAnswer(String, Answer, String, String),
     SignIn,
     CancelSignIn,
     SignOut(String),
@@ -339,6 +341,8 @@ enum Act {
     Side(Box<Act>),
     /// Sends this question in the side chat.
     AskBeside(&'static str),
+    AddSideToDraft,
+    OpenWorkflows,
     /// A new side chat takes the place of the old one.
     NewSide,
     /// What the user selected goes with their next message, in the side chat or in the chat itself.
@@ -486,6 +490,7 @@ pub struct VrikshApp {
     pull_requests: Option<pull_requests::Pulls>,
     pub terminals: terminal_page::Terminals,
     jobs: jobs::Jobs,
+    workflows: workflows::Workflows,
     /// The memory of all projects. Tests that are not about it have none.
     memory: Option<Arc<Everywhere>>,
     /// Copies of the files that agents change. Tests that are not about it have none.
@@ -586,6 +591,7 @@ impl VrikshApp {
             pull_requests: None,
             terminals: Default::default(),
             jobs: jobs::Jobs::load(&store, programs.data.as_deref()),
+            workflows: workflows::Workflows::load(&store, now_seconds()),
             memory,
             snapshots: None,
             page: None,
@@ -973,6 +979,7 @@ impl VrikshApp {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         self.update_marks(&turns_over, ctx);
+        self.tick_workflows(ctx);
         self.go_on(ctx);
         self.look_outside(ctx);
     }
@@ -1010,7 +1017,7 @@ impl VrikshApp {
     }
 
     fn working(&self) -> usize {
-        self.tabs.iter().chain(self.sides.values()).filter(|t| t.busy).count()
+        self.tabs.iter().chain(self.sides.values()).filter(|t| t.busy).count() + self.workflows.checking()
     }
 
     /// Whether something would be lost with the window. What is typed or attached is kept.
@@ -1025,6 +1032,7 @@ impl VrikshApp {
         }
         let mut sent = false;
         for tab in &mut self.tabs {
+            if self.workflows.owns(tab.chat.id) || self.workflows.check_at(&tab.place()).is_some() { continue; }
             let Some(id) = tab.next_waiting() else { continue };
             if let Some(why) = tab.missing_rules() {
                 // The user decides about this, as with every other message.
@@ -1054,6 +1062,7 @@ impl VrikshApp {
         let (now, mut sent) = (now_seconds(), false);
         for at in 0..self.tabs.len() {
             let tab = &mut self.tabs[at];
+            if self.workflows.owns(tab.chat.id) { continue; }
             if tab.limit.is_some() && tab.resets_at.is_none() {
                 // Codex tells it apart from the limit. All that are used up have to start anew.
                 let used_up = self.limits.get(&tab.chat.account).into_iter().flat_map(|limits| limits.current(now)).filter(|u| u.used_percent >= 99.5);
@@ -1092,6 +1101,7 @@ impl VrikshApp {
         let same = |a: &str, b: &str| a.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']));
         let other = |t: &&Tab| t.chat.id != tab.chat.id && t.busy && t.may_write() && same(&t.place(), &tab.place());
         tab.may_write().then(|| self.tabs.iter().find(other)).flatten().map(|t| t.chat.title.as_str())
+            .or_else(|| self.workflows.check_at(&tab.place()))
     }
 
     /// Sends unless the agent would begin without rules that are there but cannot be read.
@@ -1158,6 +1168,7 @@ impl VrikshApp {
     }
 
     fn close_tab(&mut self, chat: i64) {
+        if self.workflows.active(chat) { self.stop_workflow(chat, Some("The job chat was closed.")); }
         let Some(at) = self.tabs.iter().position(|t| t.chat.id == chat) else { return };
         self.closed.push(chat);
         // Dropping the tab ends its agent.
@@ -1279,6 +1290,7 @@ impl VrikshApp {
         self.capture_dialog(&ctx);
         self.browsing.mark_dialog(&ctx, self.tabs.get(self.active).map(|t| t.chat.id), &mut self.acts);
         self.pull_dialog(&ctx);
+        self.workflow_dialog(&ctx);
         glide::draw(&self.glide, &ctx);
 
         for act in std::mem::take(&mut self.acts) {

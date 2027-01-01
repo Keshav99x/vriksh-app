@@ -161,6 +161,24 @@ fn it_knows_how_the_main_chat_stands_while_that_one_works() {
 }
 
 #[test]
+fn the_side_conversation_can_be_added_to_an_unsent_main_draft() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut h = open(folder.path());
+    click(&mut h, "Open side chat");
+    ask(&mut h, "say Check the compost");
+    app(&mut h).tabs[0].draft = "My next instruction".into();
+    h.run_steps(4);
+    click(&mut h, "Add side chat to draft");
+    let a = app(&mut h);
+    assert!(!a.tabs[0].busy && !a.tabs[0].started());
+    assert!(a.tabs[0].draft.starts_with("My next instruction"));
+    assert!(a.tabs[0].draft.contains("[Side agent] Check the compost"));
+    if let Ok(to) = std::env::var("SHOTS") {
+        h.render().unwrap().save(format!("{to}side-to-draft.png")).unwrap();
+    }
+}
+
+#[test]
 fn its_agent_starts_light_and_cannot_change_anything() {
     let folder = tempfile::tempdir().unwrap();
     let mut h = open(folder.path());

@@ -116,6 +116,36 @@ fn questions(main: &Tab) -> [&'static str; 3] {
     }
 }
 
+fn side_excerpt(messages: &[vriksh_core::store::Message]) -> Option<String> {
+    const MAX: usize = 16_000;
+    let mut included = Vec::new();
+    let mut size = 0;
+    let mut omitted = messages.len() >= 120;
+    for message in messages.iter().rev() {
+        let role = match message.role {
+            Role::User => "User", Role::Agent => "Side agent", _ => continue,
+        };
+        let words = message.text.trim();
+        if words.is_empty() { continue; }
+        let words = vriksh_core::secrets::hide_typed(words);
+        if size + words.len() + role.len() > MAX {
+            omitted = true;
+            if included.is_empty() {
+                let mut end = MAX - 24;
+                while !words.is_char_boundary(end) { end -= 1; }
+                included.push(format!("[{role}] {}…", &words[..end]));
+            }
+            break;
+        }
+        size += words.len() + role.len();
+        included.push(format!("[{role}] {words}"));
+    }
+    if included.is_empty() { return None; }
+    included.reverse();
+    let prefix = if omitted { "Recent side chat context (earlier text omitted)" } else { "Side chat context" };
+    Some(format!("{prefix}\n\n{}\n\nEnd of side chat context.", included.join("\n\n")))
+}
+
 impl VrikshApp {
     /// The chat on screen.
     fn main(&self) -> Option<i64> {
@@ -166,6 +196,17 @@ impl VrikshApp {
         side.disconnect();
         if !side.started() {
             let _ = self.store.delete_if_empty(side.chat.id);
+        }
+    }
+
+    pub(super) fn add_side_to_draft(&mut self) {
+        let Some(main) = self.main() else { return };
+        let Some(side) = self.sides.get(&main).filter(|side| !side.busy) else { return };
+        match self.store.messages(side.chat.id, None, 120) {
+            Ok(messages) => {
+                if let Some(text) = side_excerpt(&messages) { self.into_draft(&text); }
+            }
+            Err(error) => self.tell_problem(format!("The side chat could not be read. {error}")),
         }
     }
 
@@ -382,7 +423,13 @@ impl VrikshApp {
         // The browser stays in view above the chat, as large as the chat has room for it.
         let mut top = ui.new_child(egui::UiBuilder::new().id_salt("card").max_rect(area.shrink2(vec2(12., 0.))));
         let high = area.height() * if side.started() { 0.3 } else { 0.42 };
-        if self.browsing.small(&mut top, main, high, &mut self.acts) {
+        let browser = self.browsing.small(&mut top, main, high, &mut self.acts);
+        if side.started() && !side.busy
+            && hint(top.add(quiet("Add side chat to draft")), "Copies the recent side conversation into the main draft for you to review.").clicked()
+        {
+            self.acts.push(Act::AddSideToDraft);
+        }
+        if browser || side.started() && !side.busy {
             area.min.y = top.min_rect().bottom() + 8.;
         }
         let height_id = Id::unique(("side height", id));

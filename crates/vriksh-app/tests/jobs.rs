@@ -111,6 +111,43 @@ fn idle(a: &VrikshApp) -> bool {
 }
 
 #[test]
+fn a_goal_retries_the_last_step_after_a_real_check_fails() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = garden(folder.path());
+    let mut h = open(folder.path(), false, [1280., 820.]);
+    app(&mut h).choose_folder(&project);
+    let steps = "Plan the garden\nPrepare the garden";
+    app(&mut h).tabs[0].draft = steps.into();
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+    h.run_steps(5);
+    h.event(egui::Event::Text("Scheduled jobs".into()));
+    h.run_steps(6);
+    click(&mut h, "Scheduled jobs");
+    shot(&mut h, "schedule-empty");
+    click(&mut h, "New job");
+    shot(&mut h, "schedule-form");
+    let command = "if (!(Test-Path first-check.txt)) { Set-Content first-check.txt sample; exit 7 } else { exit 0 }";
+    let check = h.get_by_role_and_label(egui::Role::TextInput, "Goal check command");
+    check.focus();
+    check.type_text(command);
+    h.run_steps(5);
+    click(&mut h, "Run this command in the project with my Windows permissions.");
+    shot(&mut h, "schedule-goal");
+    click(&mut h, "Start job");
+    see(&mut h, "The check passed.");
+    shot(&mut h, "schedule-passed");
+    click(&mut h, "Open job chat");
+    let a = app(&mut h);
+    let requests: Vec<_> = a.tabs[1].messages.iter().filter(|msg| msg.role == Role::User).map(|msg| msg.text.as_str()).collect();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].contains("Plan the garden") && requests[1].contains("Prepare the garden"));
+    assert!(requests[2].contains("Prepare the garden") && requests[2].contains("code 7"));
+    assert_eq!(a.tabs[0].draft, steps);
+    assert_eq!(a.tabs[1].chat.title, "Plan the garden");
+    assert!(project.join("first-check.txt").is_file());
+}
+
+#[test]
 fn two_agents_work_in_copies_and_the_user_takes_files_of_both() {
     let folder = tempfile::tempdir().unwrap();
     let garden = garden(folder.path());

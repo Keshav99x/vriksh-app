@@ -952,6 +952,45 @@ mod check {
         }
     }
 
+    /// A job of two steps whose goal check fails first, so the agent has to fix its file in a third turn.
+    fn goal(l: &mut Live) {
+        if !l.choose(CLAUDE) || !l.mode("Edit freely", "acceptEdits") {
+            return;
+        }
+        l.tab().draft = "Create oaks.txt with the word tall. Then reply: done\n\
+                         Create ferns.txt with only the word blue. If a check failed, write the word that the check wants instead. Run no commands. Then reply: done".into();
+        l.h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::K);
+        l.h.run_steps(5);
+        l.h.event(egui::Event::Text("Scheduled jobs".into()));
+        l.h.run_steps(6);
+        l.click("Scheduled jobs");
+        l.click("New job");
+        let check = l.h.get_by_role_and_label(egui::Role::TextInput, "Goal check command");
+        check.focus();
+        check.type_text("if ((Get-Content ferns.txt -Raw).Trim() -ne 'green') { exit 7 }");
+        l.h.run_steps(5);
+        l.click("Run this command in the project with my Windows permissions.");
+        l.shot("form");
+        l.click("Start job");
+        let end = Instant::now() + Duration::from_secs(120);
+        while l.h.query_by_label("Stop job").is_some() && l.h.query_by_label("Waiting for your approval or answer.").is_none() && Instant::now() < end {
+            l.h.step();
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let passed = l.h.query_by_label("The check passed.").is_some();
+        l.check("the job ends with a passed check", passed);
+        l.shot("end");
+        l.click("Open job chat");
+        let sent: Vec<String> = l.tab().messages.iter().filter(|m| m.role == Role::User).map(|m| m.text.clone()).collect();
+        l.note(&sent.join("\n---\n"));
+        l.check("the last step was sent again after the failed check", sent.len() == 3 && sent[2].contains("code 7"));
+        let model = l.tab().model().map(|m| m.name.clone()).unwrap_or_default();
+        l.check(&format!("the job kept the light model ({model})"), model.contains(CLAUDE.1));
+        let (oaks, ferns) = (l.read("oaks.txt"), l.read("ferns.txt"));
+        l.check(&format!("both files are right ({oaks:?}, {ferns:?})"), oaks.as_deref() == Some("tall") && ferns.as_deref() == Some("green"));
+        l.shot("chat");
+    }
+
     /// The programs that this check has started, with the memory that only they use.
     fn processes() -> String {
         let script = format!("$all = Get-CimInstance Win32_Process; $mine = @({0}); do {{ $n = $mine.Count; $mine += $all | Where-Object {{ $mine -contains $_.ParentProcessId -and $mine -notcontains $_.ProcessId }} | ForEach-Object ProcessId }} while ($mine.Count -gt $n); \
@@ -990,7 +1029,7 @@ mod check {
         assert_eq!(vriksh_app::programs::data_folder(), folder.join("data"));
 
         type Scene = (&'static str, fn(&mut Live));
-        let scenes: &[Scene] = if mode == "look" { &[("look", look)] } else { &[("work", work), ("rules", rules), ("stopped", stopped), ("together", together), ("others", others), ("steer", steer), ("job", job), ("seen", seen), ("back", back), ("pause", pause), ("light", light)] };
+        let scenes: &[Scene] = if mode == "look" { &[("look", look)] } else { &[("work", work), ("rules", rules), ("stopped", stopped), ("together", together), ("others", others), ("steer", steer), ("job", job), ("seen", seen), ("back", back), ("pause", pause), ("light", light), ("goal", goal)] };
         let mut failed = 0;
         for (name, scene) in scenes.iter().filter(|(name, _)| args.get(2).map_or(!["pause", "light"].contains(name), |only| only == name)) {
             let mut l = Live::new(&folder, name);

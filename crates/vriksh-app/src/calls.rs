@@ -25,6 +25,12 @@ const BRIEF: &str = "Another AI agent asked you for help with this project, insi
     task you are given, and keep to the user's rules that come with it. Open project.md only if the task needs to know what was done before, and do not change it. \
     Your last message is your answer to that agent: say what you did or found, and which files you changed.";
 
+pub struct Choice {
+    pub model: String,
+    pub effort: String,
+    pub known: Vec<(String, String)>,
+}
+
 pub struct Helper {
     account: String,
     name: String,
@@ -135,7 +141,7 @@ impl Tab {
             return call.reply.send(Err(refused.unwrap_or_default()));
         };
         // Once an account has run out, using another one of its kind is always the user's choice.
-        let must_ask = self.ran_out.contains(&kind);
+        let must_ask = self.automated || self.ran_out.contains(&kind);
         let changes_freely = self.asks_first() && !asks_first(kind, first_mode(kind));
         // The user has named it themselves, so a second yes would say nothing new.
         let called_in = self.called_in.iter().position(|called| *called == id).filter(|_| !must_ask && !changes_freely);
@@ -145,17 +151,32 @@ impl Tab {
         if self.auto_calls && !must_ask || called_in.is_some() {
             return self.help(store, programs, tell, call);
         }
-        let model = call.model.clone().unwrap_or_else(|| format!("the model that is set in {name}"));
-        let effort = call.effort.as_deref().map_or(String::new(), |e| format!(", {e} effort"));
         let free = if changes_freely { format!(" {name} changes files in this project without asking.") } else { String::new() };
         let ask = Ask::Permission {
             title: format!("Let {} ask {name} for help", self.agent_name()),
             detail: call.task.clone(),
-            reason: format!("With {model}{effort}. This uses {name}'s limit.{free}"),
+            reason: format!("This uses {name}'s limit.{free}"),
             can_remember: !must_ask,
         };
-        self.asks.push(Asking::new(CALL.into(), ask));
+        let mut known: Vec<_> = store.model_names(kind).unwrap_or_default().into_iter().collect();
+        known.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+        let mut asking = Asking::new(CALL.into(), ask);
+        asking.helper_choice = Some(Choice {
+            model: call.model.clone().unwrap_or_default(),
+            effort: call.effort.clone().unwrap_or_default(),
+            known,
+        });
+        self.asks.push(asking);
         self.waiting = Some(call);
+    }
+
+    pub(crate) fn choose_helper(&mut self, id: &str, model: &str, effort: &str) {
+        if id == CALL {
+            if let Some(call) = &mut self.waiting {
+                call.model = (!model.trim().is_empty()).then(|| model.trim().to_owned());
+                call.effort = (!effort.trim().is_empty()).then(|| effort.trim().to_owned());
+            }
+        }
     }
 
     /// Answers a question that belongs to a call. Returns false if it belongs to the chat's own agent.

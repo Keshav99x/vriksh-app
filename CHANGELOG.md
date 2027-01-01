@@ -5,6 +5,13 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.41.0 - 2026-12-31
+
+- Schedule a job in its own chat, run its steps in order and set limits for turns, time and reported tokens.
+- Check a goal with a command you approve. A failed check can retry the last step while there is budget left.
+- Choose the helper's model and effort when approving a call.
+- Add a recent side conversation to the main chat draft.
+
 ## 0.40.0 - 2026-12-31
 
 - Review changes in colour or side by side. Click a line number to add a reference to the chat draft.
