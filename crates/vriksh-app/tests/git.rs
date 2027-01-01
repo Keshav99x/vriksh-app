@@ -150,7 +150,12 @@ fn a_terminal_runs_commands_and_ends_with_all_it_started() {
     terminal.resize(Size { columns: 90, lines: 20 });
     terminal.write("ping -n 60 127.0.0.1\r");
     until(&terminal, "127.0.0.1");
-    assert!(terminal.works());
+    // The typed command already holds the address, so ping may not run yet.
+    let end = Instant::now() + Duration::from_secs(20);
+    while !terminal.works() {
+        assert!(Instant::now() < end, "ping did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     terminal.write([3]);
     terminal.write("exit\r");
     let end = Instant::now() + Duration::from_secs(20);

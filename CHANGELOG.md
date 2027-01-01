@@ -5,6 +5,10 @@ All notable changes to Vriksh, newest first. The app was called **CombiAgent** u
 The first 16 numbers were given afterwards, from the Git history. Each one stands for changes that were finished
 together. Dates are in Indian time.
 
+## 0.41.1 - 2027-01-02
+
+- The app is the same as 0.41.0. A terminal test now waits until its program runs, so that GitHub can build the download.
+
 ## 0.41.0 - 2026-12-31
 
 - Schedule a job in its own chat, run its steps in order and set limits for turns, time and reported tokens.
